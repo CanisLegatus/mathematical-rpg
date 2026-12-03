@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="EnemyProfile" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://game/entities/enemy_profile.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+title = "Усиленный скелет"
+level = 3
+health = 43
+damage = 7
+detection = 8
+challenge_modifier = 1
+experience = 18

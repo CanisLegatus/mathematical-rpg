@@ -1,0 +1,11 @@
+[gd_resource type="Resource" script_class="DungeonSettings" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://game/world/dungeon_settings.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+size = Vector2i(40, 48)
+room_count = 12
+density = 0.74
+connectivity = 0.32
+enemy_count = 8

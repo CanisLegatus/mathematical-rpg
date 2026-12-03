@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="MathSettings" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://game/math/math_settings.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+minimum_operand = 1
+addition_start = 5
+addition_step = 6
+factor_start = 2
+factor_step = 2
+multiplication_difficulty = 2
+division_difficulty = 3

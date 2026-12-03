@@ -1,0 +1,300 @@
+extends Control
+
+const BALANCE: GameBalance = preload("res://data/balance.tres")
+const DUNGEON: DungeonSettings = preload("res://data/dungeon.tres")
+const ARITHMETIC: MathSettings = preload("res://data/arithmetic.tres")
+const SKELETON: EnemyProfile = preload("res://data/skeleton.tres")
+const ELITE: EnemyProfile = preload("res://data/elite.tres")
+const DIRECTIONS_BY_KEY: Dictionary = {
+	KEY_W: Vector2i.UP, KEY_UP: Vector2i.UP,
+	KEY_S: Vector2i.DOWN, KEY_DOWN: Vector2i.DOWN,
+	KEY_A: Vector2i.LEFT, KEY_LEFT: Vector2i.LEFT,
+	KEY_D: Vector2i.RIGHT, KEY_RIGHT: Vector2i.RIGHT,
+}
+
+var _turns: TurnSystem
+var _menu: VBoxContainer
+var _game: VBoxContainer
+var _battle: BattleView
+var _dungeon_view: DungeonView
+var _seed_input: LineEdit
+var _menu_title: Label
+var _menu_summary: Label
+var _floor_label: Label
+var _floor_seed: Label
+var _health_label: Label
+var _experience_label: Label
+var _stats: Label
+var _status: Label
+var _health: ProgressBar
+var _experience: ProgressBar
+var _feedback: String = ""
+
+
+func _ready() -> void:
+	theme = DungeonStyle.make_theme()
+	var backdrop: TextureRect = DungeonStyle.image_rect(DungeonStyle.BACKDROP, true)
+	add_child(backdrop)
+	backdrop.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	var shade: ColorRect = DungeonStyle.shade(Color(0.039, 0.052, 0.068, 0.53))
+	add_child(shade)
+	shade.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_build_menu()
+	_build_exploration()
+	_battle = BattleView.new()
+	add_child(_battle)
+	_battle.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_battle.action_chosen.connect(_choose)
+	_battle.submitted.connect(_answer)
+
+
+func _build_menu() -> void:
+	_menu = DungeonStyle.column(18)
+	add_child(_menu)
+	_menu.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_menu.offset_left = 30
+	_menu.offset_right = -30
+	_menu.offset_top = 34
+	_menu.offset_bottom = -36
+	var brand: Label = DungeonStyle.label("MATHEMATICAL RPG   /   0.1", 14, DungeonStyle.GOLD)
+	_menu.add_child(brand)
+	_menu_title = DungeonStyle.label("Первое\nподземелье", 44, DungeonStyle.PAPER, true)
+	_menu_title.add_theme_constant_override("line_spacing", -8)
+	_menu.add_child(_menu_title)
+	var illustration: TextureRect = DungeonStyle.image_rect(BattleView.ELITE_PORTRAIT, false)
+	illustration.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_menu.add_child(illustration)
+	var frame := PanelContainer.new()
+	frame.add_theme_stylebox_override("panel", DungeonStyle.art_panel())
+	_menu.add_child(frame)
+	var entry: VBoxContainer = DungeonStyle.column(12)
+	frame.add_child(entry)
+	_menu_summary = DungeonStyle.label("Решайте задачи в бою и ищите лестницу на следующий этаж.", 16, DungeonStyle.PAPER)
+	_menu_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	entry.add_child(_menu_summary)
+	_seed_input = LineEdit.new()
+	_seed_input.placeholder_text = "Код подземелья (необязательно)"
+	_seed_input.max_length = 11
+	_seed_input.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
+	_seed_input.custom_minimum_size.y = 48
+	_seed_input.text_submitted.connect(func(_value: String) -> void: _start())
+	entry.add_child(_seed_input)
+	var start: Button = DungeonStyle.button("Начать забег", 56, 20)
+	start.add_theme_stylebox_override("normal", DungeonStyle.box(Color("#4b3224"), DungeonStyle.GOLD))
+	start.pressed.connect(_start)
+	entry.add_child(start)
+	var instructions: String = "Стрелки / WASD — ход · 1–3 — действие"
+	if OS.has_feature("mobile"):
+		instructions = "Стрелки на экране — ход по клеткам"
+	var keys: Label = DungeonStyle.label(instructions, 13, DungeonStyle.MUTED)
+	keys.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_menu.add_child(keys)
+
+
+func _build_exploration() -> void:
+	_game = DungeonStyle.column(12)
+	add_child(_game)
+	_game.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_game.offset_left = 18
+	_game.offset_right = -18
+	_game.offset_top = 13
+	_game.offset_bottom = -15
+	_game.hide()
+
+	var banner := HBoxContainer.new()
+	banner.alignment = BoxContainer.ALIGNMENT_BEGIN
+	_game.add_child(banner)
+	_floor_label = DungeonStyle.label("", 29, DungeonStyle.PAPER, true)
+	_floor_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	banner.add_child(_floor_label)
+	_floor_seed = DungeonStyle.label("", 13, DungeonStyle.GOLD)
+	_floor_seed.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	banner.add_child(_floor_seed)
+
+	var status_frame := PanelContainer.new()
+	status_frame.add_theme_stylebox_override("panel", DungeonStyle.box(DungeonStyle.PANEL, DungeonStyle.LINE, 10))
+	_game.add_child(status_frame)
+	var status_layout: VBoxContainer = DungeonStyle.column(7)
+	status_frame.add_child(status_layout)
+	var meters := HBoxContainer.new()
+	meters.add_theme_constant_override("separation", 12)
+	status_layout.add_child(meters)
+	var health_column: VBoxContainer = DungeonStyle.column(4)
+	health_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	meters.add_child(health_column)
+	_health_label = DungeonStyle.label("", 14)
+	health_column.add_child(_health_label)
+	_health = DungeonStyle.bar(DungeonStyle.RED, 6)
+	health_column.add_child(_health)
+	var experience_column: VBoxContainer = DungeonStyle.column(4)
+	experience_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	meters.add_child(experience_column)
+	_experience_label = DungeonStyle.label("", 14)
+	experience_column.add_child(_experience_label)
+	_experience = DungeonStyle.bar(DungeonStyle.GOLD, 6)
+	experience_column.add_child(_experience)
+	_stats = DungeonStyle.label("", 13, DungeonStyle.MUTED)
+	status_layout.add_child(_stats)
+
+	_dungeon_view = DungeonView.new()
+	_game.add_child(_dungeon_view)
+	_status = DungeonStyle.label("", 15, DungeonStyle.GOLD)
+	_status.custom_minimum_size.y = 44
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_game.add_child(_status)
+	var gap := Control.new()
+	gap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_game.add_child(gap)
+
+	var dpad := GridContainer.new()
+	dpad.columns = 3
+	dpad.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	dpad.add_theme_constant_override("h_separation", 7)
+	dpad.add_theme_constant_override("v_separation", 5)
+	_game.add_child(dpad)
+	dpad.add_child(Control.new())
+	_add_direction(dpad, "↑", "Вверх", Vector2i.UP)
+	dpad.add_child(Control.new())
+	_add_direction(dpad, "←", "Влево", Vector2i.LEFT)
+	_add_direction(dpad, "↓", "Вниз", Vector2i.DOWN)
+	_add_direction(dpad, "→", "Вправо", Vector2i.RIGHT)
+
+
+func _add_direction(dpad: GridContainer, caption: String, tip: String, direction: Vector2i) -> void:
+	var button: Button = DungeonStyle.button(caption, 52, 26)
+	button.custom_minimum_size.x = 76
+	button.tooltip_text = tip
+	button.pressed.connect(_move.bind(direction))
+	dpad.add_child(button)
+
+
+func _start() -> void:
+	var code: String = _seed_input.text.strip_edges()
+	if not code.is_empty() and (not code.is_valid_int() or code.to_int() < -2147483648 or code.to_int() > 2147483647):
+		_menu_summary.text = "Введите целое число от −2 147 483 648 до 2 147 483 647."
+		return
+	_seed_input.release_focus()
+	_seed_input.text = ""
+	var run_seed: int = randi_range(0, 2147483647) if code.is_empty() else code.to_int()
+	var world := WorldState.new(run_seed, BALANCE, DUNGEON, SKELETON, ELITE)
+	_turns = TurnSystem.new(world, ARITHMETIC)
+	_feedback = "Найдите лестницу в глубину."
+	_menu.hide()
+	_refresh()
+
+
+func _move(direction: Vector2i) -> void:
+	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+		return
+	var previous_floor: int = _turns.world.floor_number
+	if _turns.move(direction, Time.get_ticks_msec()):
+		_feedback = ""
+		if _turns.world.floor_number != previous_floor:
+			_feedback = "Вы спустились глубже и перевели дух."
+		_refresh()
+
+
+func _choose(action: CombatSystem.Action) -> void:
+	if _turns != null and _turns.phase == TurnSystem.Phase.COMBAT and _turns.combat.choose(action, Time.get_ticks_msec()):
+		var labels: PackedStringArray = ["Обычная атака", "Мощная атака", "Защита"]
+		_battle.present(_turns.combat, _turns.world.player, labels[action])
+
+
+func _answer(input: String) -> void:
+	var previous_floor: int = _turns.world.floor_number
+	var result: CombatSystem.Round = _turns.answer(input, Time.get_ticks_msec())
+	if result == null:
+		return
+	_feedback = _round_description(result)
+	if _turns.world.floor_number != previous_floor:
+		_feedback += " Новый этаж."
+	_refresh()
+
+
+func _round_description(result: CombatSystem.Round) -> String:
+	var parts := PackedStringArray()
+	match result.answer:
+		MathEngine.Outcome.CORRECT:
+			if result.damage_dealt > 0:
+				parts.append("Урон врагу %d" % result.damage_dealt)
+			else:
+				parts.append("Вы защитились")
+		MathEngine.Outcome.WRONG:
+			parts.append("Неверный ответ")
+		MathEngine.Outcome.TIMEOUT:
+			parts.append("Время вышло")
+	if result.damage_received > 0:
+		parts.append("−%d здоровья" % result.damage_received)
+	if result.experience > 0:
+		parts.append("+%d опыта" % result.experience)
+	if result.levels > 0:
+		parts.append("Новый уровень!")
+	return " · ".join(parts)
+
+
+func _refresh() -> void:
+	var world: WorldState = _turns.world
+	var player: PlayerState = world.player
+	if _turns.phase == TurnSystem.Phase.FINISHED:
+		_battle.dismiss()
+		_game.hide()
+		_menu_title.text = "Забег\nокончен"
+		_menu_summary.text = "Этаж %d · Уровень %d · Ходов %d\nКод подземелья %d" % [
+			world.floor_number, player.level, _turns.turn_count, world.seed_value
+		]
+		_menu.show()
+		return
+	var full_combat: bool = _turns.phase == TurnSystem.Phase.COMBAT and not _turns.combat.quick
+	_game.visible = not full_combat
+	if not full_combat:
+		_floor_label.text = "Этаж %d" % world.floor_number
+		_floor_seed.text = "Код %d" % world.seed_value
+		_health_label.text = "Здоровье  %d/%d" % [player.hp, player.max_hp]
+		_experience_label.text = "Ур. %d    Опыт %d/%d" % [player.level, player.experience, player.experience_target]
+		_stats.text = "Сила %d     Защита %d     Ловкость %d     Интеллект %d" % [player.strength, player.defense, player.agility, player.intellect]
+		_health.max_value = player.max_hp
+		_health.value = player.hp
+		_experience.max_value = player.experience_target
+		_experience.value = player.experience
+		_status.text = _feedback if not _feedback.is_empty() else "Шагов %d" % _turns.turn_count
+		_dungeon_view.draw_state(world)
+	if _turns.phase == TurnSystem.Phase.COMBAT:
+		_battle.present(_turns.combat, player, _feedback)
+	else:
+		_battle.dismiss()
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	var key := event as InputEventKey
+	if not key.pressed:
+		return
+	if _menu.visible:
+		if key.keycode in [KEY_ENTER, KEY_KP_ENTER] and not key.echo:
+			_start()
+			get_viewport().set_input_as_handled()
+		return
+	if _turns.phase == TurnSystem.Phase.COMBAT:
+		_combat_key(key)
+	elif DIRECTIONS_BY_KEY.has(key.physical_keycode):
+		_move(DIRECTIONS_BY_KEY[key.physical_keycode])
+		get_viewport().set_input_as_handled()
+
+
+func _combat_key(key: InputEventKey) -> void:
+	if key.echo:
+		return
+	var digit: int = -1
+	if key.keycode >= KEY_0 and key.keycode <= KEY_9:
+		digit = key.keycode - KEY_0
+	elif key.keycode >= KEY_KP_0 and key.keycode <= KEY_KP_9:
+		digit = key.keycode - KEY_KP_0
+	if digit >= 0:
+		if _turns.combat.trial != null:
+			_battle.append_digit(str(digit))
+		elif digit in [1, 2, 3]:
+			_choose(BattleView.ACTIONS[digit - 1])
+	elif key.keycode == KEY_BACKSPACE:
+		_battle.erase()
+	elif key.keycode in [KEY_ENTER, KEY_KP_ENTER]:
+		_battle.confirm()
+	get_viewport().set_input_as_handled()

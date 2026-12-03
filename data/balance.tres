@@ -1,0 +1,38 @@
+[gd_resource type="Resource" script_class="GameBalance" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://game/combat/game_balance.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+initial_health = 52
+initial_strength = 9
+initial_defense = 2
+initial_agility = 1
+initial_intellect = 1
+health_growth = 10
+strength_growth = 2
+defense_growth = 1
+agility_growth = 1
+intellect_growth = 1
+initial_experience_target = 24
+experience_target_growth = 10
+elite_interval = 4
+enemy_health_per_floor = 2
+enemy_damage_per_floor = 1
+enemy_experience_per_floor = 2
+recovery_per_floor = 14
+base_difficulty = 1
+difficulty_limit = 8
+levels_per_difficulty = 2
+intellect_per_difficulty = 3
+max_intellect_reduction = 3
+power_difficulty = 2
+base_seconds = 10.0
+seconds_per_difficulty = 1.35
+seconds_per_agility = 0.55
+max_agility_seconds = 5.0
+fast_fraction = 0.35
+fast_bonus = 2
+power_multiplier = 1.7
+guard_multiplier = 0.4
+minimum_damage = 1
