@@ -4,8 +4,8 @@ MVP 0.1 двухмерной пошаговой RPG. Исследуйте под
 
 ## Запуск
 
-- **Android** — установите `builds/MathematicalRPG-0.1.0.apk`. APK подписан ключом отладочной сборки. Поддерживаются Android 7.0 и выше, ABI arm64-v8a, armeabi-v7a и x86_64.
-- **Linux x86_64** — распакуйте `builds/MathematicalRPG-0.1.0-Linux-x86_64.zip` и запустите `./MathematicalRPG.x86_64`. Если при распаковке потерялось право запуска, выполните `chmod +x MathematicalRPG.x86_64`.
+- **Android** — установите `MathematicalRPG-0.1.0.apk` из [GitHub Releases](https://github.com/CanisLegatus/mathematical-rpg/releases). APK подписан ключом проекта. Поддерживаются Android 7.0 и выше, ABI arm64-v8a, armeabi-v7a и x86_64.
+- **Linux x86_64** — распакуйте `MathematicalRPG-0.1.0-Linux-x86_64.zip` из того же релиза и запустите `./MathematicalRPG.x86_64`. Если при распаковке потерялось право запуска, выполните `chmod +x MathematicalRPG.x86_64`.
 - **Из исходников** — импортируйте `project.godot` в Godot **4.7.2 stable** и запустите проект клавишей F5. Для запуска из терминала после импорта выполните `godot --path .`.
 
 На Android используйте стрелки и клавиатуру на экране. На Linux работают стрелки или WASD, цифры 1–3 для выбора действия, цифры и Backspace для ввода. Enter подтверждает ответ. Пустой код подземелья создаёт случайный забег. Целочисленный код воспроизводит этажи при тех же настройках и версии игры.
@@ -35,16 +35,22 @@ godot --headless --editor --path . --import
 godot --headless --path . --script tests/run.gd
 ```
 
-Для экспорта установите шаблоны Godot 4.7.2. Для Android в настройках редактора укажите путь к JDK 17, Android SDK и отладочному ключу. Преднастроенный Android-шаблон Godot поддерживает экспорт APK без проекта Gradle.
+Для экспорта установите шаблоны Godot 4.7.2. Для Android в настройках редактора укажите путь к JDK 17 и Android SDK. Для локального APK можно использовать отладочный ключ. Релизный APK собирается через `--export-release` с параметрами подписания проекта, заданными в настройках экспорта или переменных окружения Godot. Преднастроенный Android-шаблон Godot поддерживает экспорт APK без проекта Gradle.
 
 ```sh
 mkdir -p builds
 godot --headless --path . --export-release Linux builds/MathematicalRPG.x86_64
 godot --headless --path . --export-debug Android builds/MathematicalRPG-0.1.0.apk
 zip -j builds/MathematicalRPG-0.1.0-Linux-x86_64.zip \
-  builds/MathematicalRPG.x86_64 licenses/*.txt assets/NOTO-LICENSE.txt
+  builds/MathematicalRPG.x86_64 LICENSE licenses/*.txt assets/NOTO-LICENSE.txt
 ```
+
+Если у вас установлен тестовый APK с отладочной подписью, для установки релизного APK сначала удалите тестовый APK.
 
 Бинарные сборки лежат в локальной папке `builds/` и исключены из Git. Параметры экспорта находятся в `export_presets.cfg`. Официальные инструкции приведены в документации. [Godot · экспорт Android](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_android.html)
 
 [Отчёт о реализации](docs/IMPLEMENTATION.md) · [Проверки, проблемы и ограничения](docs/LIMITATIONS.md)
+
+## Лицензия
+
+Код и оригинальные материалы проекта распространяются на условиях [GNU GPL версии 3 или любой более поздней версии](LICENSE). Лицензии Godot и шрифтов Noto прилагаются в [licenses/](licenses/) и [assets/NOTO-LICENSE.txt](assets/NOTO-LICENSE.txt).
