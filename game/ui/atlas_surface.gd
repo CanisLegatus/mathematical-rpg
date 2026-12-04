@@ -22,6 +22,8 @@ var _layer := 0
 var _selected := Vector3i(-1, -1, -1)
 var _sectors: Array[Dictionary] = []
 var _explored: Dictionary = {}
+var _in_sight: Dictionary = {}
+var _remembered_doors: Dictionary = {}
 var _local_bounds := Rect2()
 var _focus := Vector2.ZERO
 var _zoom := 1.0
@@ -44,9 +46,13 @@ func synchronize(world: WorldState, z: int, chosen: Vector3i, local: bool, reset
 	mouse_default_cursor_shape = CURSOR_DRAG if local else CURSOR_POINTING_HAND
 	_sectors.clear()
 	_explored.clear()
+	_in_sight.clear()
+	_remembered_doors.clear()
 	if world != null:
 		if local:
 			_explored = world.explored_cells().duplicate()
+			_in_sight = world.visible_cells().duplicate()
+			_remembered_doors = world.remembered_doors().duplicate()
 			_local_bounds = Rect2(Vector2(world.player.cell), Vector2.ONE)
 			for cell: Vector2i in _explored:
 				if world.map.is_surface(cell):
@@ -199,7 +205,7 @@ func _draw_local() -> void:
 		var fill := tint if map.room_index_at.has(cell) else Color("#303735")
 		if map.object_at(cell) != null:
 			fill = fill.darkened(0.18)
-		draw_rect(cell_rect, fill)
+		draw_rect(cell_rect, fill.lightened(0.21) if _in_sight.has(cell) else fill)
 		for dir in DungeonMap.DIRECTIONS:
 			var adjacent := cell + dir
 			var n := Vector2(dir)
@@ -229,7 +235,7 @@ func _draw_local() -> void:
 	if not thresholds.is_empty():
 		draw_multiline(thresholds, Color("#32291f"), 3.2, true)
 		draw_multiline(thresholds, Color("#e3c28a"), 1.0, true)
-	for cell: Vector2i in map.doors:
+	for cell: Vector2i in _remembered_doors:
 		if not _explored.has(cell):
 			continue
 		var point := _local_point(Vector2(cell) + Vector2(0.5, 0.5))
@@ -238,7 +244,7 @@ func _draw_local() -> void:
 		var door: DungeonDoor = map.doors[cell]
 		var tangent := Vector2(door.axis).orthogonal() * clampf(unit * 0.45, 3.0, 9.0)
 		var outward := Vector2(door.axis) * clampf(unit * 0.42, 3.0, 8.0)
-		match door.state:
+		match _remembered_doors[cell]:
 			DungeonDoor.State.LOCKED:
 				draw_line(point - tangent, point + tangent, Color("#f0a584"), 2.4, true)
 				_diamond(point, 3.0, BRASS)
@@ -267,9 +273,9 @@ func _draw_local() -> void:
 			continue
 		var at: Vector3i = map.portals[cell]
 		var direction := direction_label(_world.coordinates, at)
-		var door: DungeonDoor = map.doors.get(cell)
-		if door != null and not door.passable():
-			direction += " · заперто" if door.state == DungeonDoor.State.LOCKED else " · закрыто"
+		var door_state: int = _remembered_doors.get(cell, DungeonDoor.State.OPEN)
+		if door_state in [DungeonDoor.State.CLOSED, DungeonDoor.State.LOCKED]:
+			direction += " · заперто" if door_state == DungeonDoor.State.LOCKED else " · закрыто"
 		gates.append({"at": point, "caption": direction})
 		occupied.append(Rect2(point - Vector2.ONE * (radius + 2.0), Vector2.ONE * (radius * 2.0 + 4.0)))
 	for gate in gates:

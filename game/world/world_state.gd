@@ -25,6 +25,8 @@ var _charted: Dictionary[Vector3i, int] = {}
 var _known_links: Dictionary[Vector3i, Array] = {}
 var _known_cells: Dictionary[Vector3i, Dictionary] = {}
 var _visible: Dictionary[Vector2i, bool] = {}
+var _known_doors: Dictionary[Vector3i, Dictionary] = {}
+var sight_revision := 0
 var _arrival_hold := NO_EXIT
 
 
@@ -124,16 +126,24 @@ func visible_cells() -> Dictionary:
 	return _visible
 
 
+func remembered_doors() -> Dictionary:
+	return _known_doors.get(coordinates, {})
+
+
 func reveal_from_player(radius: int = FOG_RADIUS) -> void:
 	if global_map == null or map == null:
 		return
 	if player.cell != _arrival_hold:
 		_arrival_hold = NO_EXIT
 	radius = clampi(radius, 0, 12)
+	sight_revision += 1
 	_visible.clear()
 	if not _known_cells.has(coordinates):
 		_known_cells[coordinates] = {}
 	var known: Dictionary = _known_cells[coordinates]
+	if not _known_doors.has(coordinates):
+		_known_doors[coordinates] = {}
+	var doors_seen: Dictionary = _known_doors[coordinates]
 	var hero := player.cell
 	for y in range(hero.y - radius, hero.y + radius + 1):
 		for x in range(hero.x - radius, hero.x + radius + 1):
@@ -144,30 +154,37 @@ func reveal_from_player(radius: int = FOG_RADIUS) -> void:
 				continue
 			_visible[cell] = true
 			known[cell] = true
+			var door := map.door_at(cell)
+			if door != null:
+				doors_seen[cell] = int(door.state)
 			if map.portals.has(cell):
 				_learn_link(coordinates, map.portals[cell])
 
 
 func _visible_from(a: Vector2i, b: Vector2i) -> bool:
+	# Trace the center-to-center ray by crossing actual tile boundaries.
+	# Integer comparison makes mirrored rays behave identically; an opaque
+	# target itself remains visible, unlike everything behind it.
 	var cell := a
-	var magnitude := (b - a).abs()
+	var span := (b - a).abs()
 	var direction := (b - a).sign()
-	var error := magnitude.x - magnitude.y
+	var crossed := Vector2i.ZERO
 	while cell != b:
-		var previous := cell
-		var doubled := 2 * error
-		if doubled > -magnitude.y:
-			error -= magnitude.y
-			cell.x += direction.x
-		if doubled < magnitude.x:
-			error += magnitude.x
-			cell.y += direction.y
-		var step := cell - previous
-		if step.x != 0 and step.y != 0:
-			var flank_x := previous + Vector2i(step.x, 0)
-			var flank_y := previous + Vector2i(0, step.y)
+		var x_edge := (2 * crossed.x + 1) * span.y if span.x != 0 else 0x7fffffff
+		var y_edge := (2 * crossed.y + 1) * span.x if span.y != 0 else 0x7fffffff
+		if x_edge == y_edge:
+			var flank_x := cell + Vector2i(direction.x, 0)
+			var flank_y := cell + Vector2i(0, direction.y)
 			if not map.is_floor(flank_x) and not map.is_floor(flank_y):
 				return false
+			cell += direction
+			crossed += Vector2i.ONE
+		elif x_edge < y_edge:
+			cell.x += direction.x
+			crossed.x += 1
+		else:
+			cell.y += direction.y
+			crossed.y += 1
 		if cell != b and not map.is_floor(cell):
 			return false
 	return true
@@ -545,7 +562,7 @@ func save_expedition(turn_count: int, path: String = DEFAULT_SAVE_PATH) -> Error
 	return ExpeditionSave.write(path, {
 		"seed": seed_value, "coordinates": coordinates, "turn_count": turn_count,
 		"player": ExpeditionSave.encode_player(player), "locals": locals,
-		"charted": _charted, "links": _known_links, "known_cells": _known_cells,
+		"charted": _charted, "links": _known_links, "known_cells": _known_cells, "known_doors": _known_doors,
 	})
 
 
@@ -591,6 +608,23 @@ static func load_expedition(rules: GameBalance, settings: DungeonSettings, regul
 			if cell is Vector2i:
 				known[cell] = true
 		world._known_cells[sector] = known
+	var raw_doors: Variant = data.get("known_doors")
+	for sector: Vector3i in world._known_cells:
+		var known: Dictionary = world._known_cells[sector]
+		var remembered := {}
+		if raw_doors is Dictionary and raw_doors.get(sector) is Dictionary:
+			for cell: Variant in raw_doors[sector]:
+				var state: Variant = raw_doors[sector][cell]
+				if known.has(cell) and state is int and state >= DungeonDoor.State.OPEN and state <= DungeonDoor.State.LOCKED:
+					remembered[cell] = state
+		elif raw_doors == null:
+			# Old saves had no door memory. Door changes were player-only.
+			var legacy: Variant = world._snapshots[sector].get("doors", [])
+			if legacy is Array:
+				for entry: Variant in legacy:
+					if entry is Dictionary and known.has(entry.get("cell")) and entry.get("state") is int:
+						remembered[entry["cell"]] = entry["state"]
+		world._known_doors[sector] = remembered
 	var active := world._get_sector(at)
 	if active.is_empty() or not ExpeditionSave.decode_player(world.player, data.get("player"), active["map"]):
 		return {}

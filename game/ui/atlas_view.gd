@@ -268,7 +268,7 @@ func _refresh() -> void:
 			directions.append(AtlasSurface.direction_label(position, to))
 		_connections.visible = not directions.is_empty()
 		_connections.text = "Переходы: " + ", ".join(directions)
-	_legend.text = "◆ Игрок     ◇ Выход     ↑↓ Лестницы\nСвайп — сдвиг · щипок — масштаб" if _local else (
+	_legend.text = "◆ Игрок     ◇ Выход     ↑↓ Лестницы\nСветлое — в поле зрения · тёмное — разведано\nСвайп — сдвиг · щипок — масштаб" if _local else (
 		"? Неизвестно   ◌ Обнаружено   ◆ Посещено   ↑↓ Лестницы"
 	)
 

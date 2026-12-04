@@ -80,10 +80,22 @@ static func route(world: WorldState, target: Vector2i) -> Array[Vector2i]:
 	return path(world.map, world.player.cell, target, world.enemy_occupancy(), true, world.map.portals)
 
 
+# Mobile taps plan only over explored cells, and don't route around
+# invisible actors as if the player already knew where they stood.
+static func charted_route(world: WorldState, target: Vector2i) -> Array[Vector2i]:
+	if world.global_map == null:
+		return route(world, target)
+	var spotted := {}
+	for enemy in world.enemies:
+		if enemy.hp > 0 and world.visible_cells().has(enemy.cell):
+			spotted[enemy.cell] = true
+	return path(world.map, world.player.cell, target, spotted, true, world.map.portals, world.explored_cells())
+
+
 # Each permitted step consumes one turn, diagonal or cardinal. Stable
 # direction order breaks ties; either type can be selected in a shortest route.
 static func path(map: DungeonMap, start: Vector2i, target: Vector2i, occupied: Dictionary = {},
-		allow_occupied_goal := false, forbidden_intermediate: Dictionary = {}) -> Array[Vector2i]:
+		allow_occupied_goal := false, forbidden_intermediate: Dictionary = {}, knowledge: Variant = null) -> Array[Vector2i]:
 	var result: Array[Vector2i] = []
 	if target == start or not map.is_floor(target):
 		return result
@@ -95,6 +107,12 @@ static func path(map: DungeonMap, start: Vector2i, target: Vector2i, occupied: D
 		cursor += 1
 		for dir in DungeonMap.MOVE_DIRECTIONS:
 			var next := cell + dir
+			if knowledge != null:
+				if not knowledge.has(next):
+					continue
+				if dir.x != 0 and dir.y != 0 and (not knowledge.has(cell + Vector2i(dir.x, 0))
+						or not knowledge.has(cell + Vector2i(0, dir.y))):
+					continue
 			if next != target and forbidden_intermediate.has(next):
 				continue
 			if not parent.has(next) and map.can_step(cell, next, occupied, allow_occupied_goal and next == target):

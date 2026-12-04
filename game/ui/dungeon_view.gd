@@ -29,6 +29,8 @@ const SPACE_TONES: Array[Color] = [
 ]
 
 var _last_map: DungeonMap
+var _fog := FieldFog.new()
+var _reveal_at_impact: WorldState
 var _tiles := TileMapLayer.new()
 var _motifs := TileMapLayer.new()
 var _room_markings := RoomMarkings.new()
@@ -105,6 +107,7 @@ func _ready() -> void:
 	_viewport.add_child(_mist)
 	_viewport.add_child(_door_layer)
 	_viewport.add_child(_actors)
+	_viewport.add_child(_fog)
 	_viewport.add_child(_camera)
 	_camera.set_raster_scale(RASTER)
 	_camera.world_tapped.connect(_world_tapped)
@@ -157,15 +160,15 @@ func draw_state(world: WorldState, biome: int = 0, striker_origin := Exploration
 		_set_tileset(biome)
 	if rebuilt:
 		_rebuild(world)
+	if rebuilt or striker_origin == ExplorationMap.INVALID:
+		_reveal_at_impact = null
+		_refresh_visibility(world, rebuilt)
+	else:
+		_reveal_at_impact = world
 	for cell: Vector2i in _door_sprites:
-		if world.map.doors.has(cell):
+		if world.map.doors.has(cell) and _fog.sees(cell):
 			var strike := Vector2(cell - striker_origin) if cell == world.player.cell and striker_origin != ExplorationMap.INVALID else Vector2.ZERO
 			_door_sprites[cell].sync(world.map.doors[cell], true, strike)
-	for i in range(world.enemies.size()):
-		var enemy: EnemyState = world.enemies[i]
-		var sprite: Sprite2D = _enemy_sprites[i]
-		sprite.visible = enemy.hp > 0
-		_move_sprite(sprite, _tile_position(enemy.cell), rebuilt)
 	var target := _tile_position(world.player.cell)
 	if rebuilt:
 		_hero_route_rendering = false
@@ -174,6 +177,26 @@ func draw_state(world: WorldState, biome: int = 0, striker_origin := Exploration
 	if rebuilt:
 		_marker.position = target
 		_camera.reset_to(target, Rect2(Vector2.ZERO, Vector2(world.map.size * CELL)))
+
+
+func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
+	_fog.synchronize(world, CELL)
+	for i in range(world.enemies.size()):
+		var enemy: EnemyState = world.enemies[i]
+		var sprite: Sprite2D = _enemy_sprites[i]
+		var spotted := enemy.hp > 0 and _fog.sees(enemy.cell)
+		if spotted:
+			_move_sprite(sprite, _tile_position(enemy.cell), rebuilt or not sprite.visible)
+		sprite.visible = spotted
+	for resident in _residents.get_children():
+		resident.visible = _fog.sees(resident.get_meta(&"cell"))
+	for effect in _ambient_objects.get_children():
+		var seen := false
+		var area: Rect2i = effect.get_meta(&"footprint")
+		for y in range(area.position.y, area.end.y):
+			for x in range(area.position.x, area.end.x):
+				seen = seen or _fog.sees(Vector2i(x, y))
+		effect.visible = seen
 
 
 func focus_on(cell: Vector2i) -> void:
@@ -391,7 +414,14 @@ func _rebuild(world: WorldState) -> void:
 		_door_layer.add_child(marker)
 		marker.kicked.connect(_impact_recoil)
 		marker.winding_up.connect(_wind_up_strike.bind(cell))
-		marker.setup(map.doors[cell], _biome, CELL)
+		var door := map.doors[cell]
+		if world.global_map != null and not world.visible_cells().has(cell):
+			var memory: Dictionary = world.remembered_doors()
+			if memory.has(cell):
+				var recorded := DungeonDoor.new(cell, door.axis, memory[cell] as DungeonDoor.State)
+				recorded.swing_direction = door.swing_direction
+				door = recorded
+		marker.setup(door, _biome, CELL)
 		_door_sprites[cell] = marker
 	for cell: Vector2i in map.portals:
 		# New horizontal gateways already have a physical door. Keep old
@@ -469,6 +499,9 @@ func _wind_up_strike(away: Vector2, cell: Vector2i) -> void:
 
 
 func _impact_recoil(away: Vector2) -> void:
+	if _reveal_at_impact != null:
+		_refresh_visibility(_reveal_at_impact)
+		_reveal_at_impact = null
 	_kick_dir = away.normalized()
 	_kick_time = RAM_RECOIL_SECONDS
 	_ram_lens.set_shader_parameter("axis", _kick_dir)
@@ -642,6 +675,7 @@ func _place_object(object: FieldObject, glow: GradientTexture2D) -> void:
 	var effect := AmbientAnimations.object_effect(object.biome, object.kind, Vector2(footprint) * CELL, Color.WHITE, art)
 	if effect != null:
 		effect.position = center
+		effect.set_meta(&"footprint", object.footprint)
 		_ambient_objects.add_child(effect)
 
 

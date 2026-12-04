@@ -621,8 +621,10 @@ func _reset_route_motion() -> void:
 func _route_to(cell: Vector2i) -> void:
 	if _door_strike_pending or _atlas_view.visible or _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
-	_cancel_route()
 	var world := _turns.world
+	if world.global_map != null and not world.explored_cells().has(cell):
+		return
+	_cancel_route()
 	if cell == world.player.cell and _turns.can_cross_broken_gateway():
 		_cross_current_gate()
 		return
@@ -635,11 +637,11 @@ func _route_to(cell: Vector2i) -> void:
 			# Do not route into another district while approaching a closed gate.
 			if world.map.portals.has(candidate):
 				continue
-			var approach := ExplorationMap.route(world, candidate)
+			var approach := ExplorationMap.charted_route(world, candidate)
 			if not approach.is_empty() and (_path.is_empty() or approach.size() < _path.size()):
 				_path = approach
 	else:
-		_path = ExplorationMap.route(world, cell)
+		_path = ExplorationMap.charted_route(world, cell)
 	if _path.is_empty():
 		return
 	_dungeon_view.mark_destination(_path.back())
