@@ -21,6 +21,9 @@ func _run() -> void:
 	_assert_fog()
 	_assert_depth_transition()
 	_assert_gate_approaches()
+	_assert_exterior_door_placement()
+	_assert_closed_return_gate()
+	_assert_saved_rammed_gate()
 	_assert_trip_and_save()
 	if _failures == 0:
 		print("WORLD_EXPEDITION_OK: %s checks" % _checks)
@@ -172,6 +175,11 @@ func _assert_gate_approaches() -> void:
 	var at := Vector3i(1, 3, 2)
 	var local := world._get_sector(at)
 	var map: DungeonMap = local["map"]
+	_open_internal_doors(map)
+	_assert_portal_routes(world, at, map)
+
+
+func _assert_portal_routes(world: WorldState, at: Vector3i, map: DungeonMap) -> void:
 	var blocked := map.portals
 	var seen: Dictionary[Vector2i, bool] = {map.start: true}
 	var queue: Array[Vector2i] = [map.start]
@@ -184,7 +192,7 @@ func _assert_gate_approaches() -> void:
 			if not seen.has(q) and not blocked.has(q) and map.is_floor(q):
 				seen[q] = true
 				queue.append(q)
-	_check(blocked.size() == world.global_map.neighbors(at).size(), "All gates still exist in former bottleneck sector")
+	_check(blocked.size() == world.global_map.neighbors(at).size(), "All valid local links have one gate")
 	for gate: Vector2i in blocked:
 		var has_approach := false
 		for direction in DungeonMap.DIRECTIONS:
@@ -194,6 +202,157 @@ func _assert_gate_approaches() -> void:
 	for distance in map.distances(map.start):
 		accessible += int(distance >= 0)
 	_check(seen.size() + blocked.size() == accessible, "Gate reservations never split the rest of the walkable sector")
+
+
+func _assert_exterior_door_placement() -> void:
+	var world := _new_world()
+	var tested := 0
+	var with_internal := 0
+	for z in range(WorldAtlas.SIZE.z):
+		for y in range(WorldAtlas.SIZE.y):
+			for x in range(WorldAtlas.SIZE.x):
+				var sector := Vector3i(x, y, z)
+				if not world.global_map.has_sector(sector):
+					continue
+				tested += 1
+				var local := world._get_sector(sector)
+				if not _check(not local.is_empty(), "Every occupied sector generates local door geometry"):
+					continue
+				var layout: DungeonMap = local["map"]
+				var original := SectorLayouts.generate(layout.biome, 1 + z * 2,
+					world.global_map.local_seed(sector), sector == WorldAtlas.ORIGIN)
+				with_internal += int(_assert_doors_in_sector(layout, original, sector))
+				_open_internal_doors(layout)
+				_assert_portal_routes(world, sector, layout)
+				if sector != world.coordinates:
+					world._residents.erase(sector)
+	_check(tested > 100 and with_internal > tested / 3.0, "Suitable corridor thresholds have doors across the seeded world")
+
+
+func _assert_doors_in_sector(layout: DungeonMap, original: DungeonMap, sector: Vector3i) -> bool:
+	var linked: Dictionary[Vector3i, bool] = {}
+	var carved := 0
+	var regular := 0
+	var closed := 0
+	for gate: Vector2i in layout.portals:
+		var linked_sector: Vector3i = layout.portals[gate]
+		_check(not linked.has(linked_sector), "Each linked sector has exactly one local transition")
+		linked[linked_sector] = true
+		var door := layout.door_at(gate)
+		if linked_sector.z != sector.z:
+			_check(door == null and original.is_floor(gate), "Up/down transitions remain stairs on existing floor")
+			continue
+		carved += 1
+		if not _check(door != null and door.state == DungeonDoor.State.OPEN, "New horizontal gateways are real open doors"):
+			continue
+		var outward := Vector2i(linked_sector.x - sector.x, linked_sector.y - sector.y)
+		var tangent := Vector2i(-outward.y, outward.x)
+		_check(door.axis == outward and not original.is_surface(gate) and original.is_floor(gate - outward)
+			and not layout.is_surface(gate + outward) and not layout.is_surface(gate + tangent)
+			and not layout.is_surface(gate - tangent), "Exterior door carves a solid boundary wall with exactly one inward approach")
+		_check(not layout.portals.has(gate - outward) and gate - outward not in layout.enemy_spawns,
+			"The inward step is neither another automatic gateway nor an enemy spawn")
+	var changed := 0
+	for i in range(layout.tiles.size()):
+		changed += int(layout.tiles[i] != original.tiles[i])
+	_check(changed == carved, "Only the horizontal gateways carve; there are no unrelated feeder tiles")
+	for cell: Vector2i in layout.doors:
+		if layout.portals.has(cell):
+			continue
+		regular += 1
+		var door := layout.door_at(cell)
+		closed += int(door.state == DungeonDoor.State.CLOSED)
+		var tangent := Vector2i(-door.axis.y, door.axis.x)
+		_check(cell not in layout.enemy_spawns and cell != layout.start and not original.room_index_at.has(cell)
+			and original.is_floor(cell) and original.is_floor(cell + door.axis) and original.is_floor(cell - door.axis)
+			and not original.is_surface(cell + tangent) and not original.is_surface(cell - tangent),
+			"Interior doors occupy natural one-wide corridor thresholds, not room/decor tiles")
+	_check(regular <= 3 and (regular == 0 or closed > 0) and layout.is_floor(layout.start),
+		"Ordinary doors are occasional and include closed examples without occupying the start")
+	return regular > 0
+
+
+func _assert_closed_return_gate() -> void:
+	var world := _new_world()
+	var entry := WorldState.NO_EXIT
+	for gate: Vector2i in world.map.portals:
+		if world.map.door_at(gate) != null:
+			entry = gate
+			break
+	if not _check(entry != WorldState.NO_EXIT, "Initial site has a horizontal gateway"):
+		return
+	var origin := world.coordinates
+	var dest: Vector3i = world.map.portals[entry]
+	var destination := world._get_sector(dest)
+	var layout: DungeonMap = destination["map"]
+	var paired := WorldState.NO_EXIT
+	for gate: Vector2i in layout.portals:
+		if layout.portals[gate] == origin:
+			paired = gate
+			break
+	var door := layout.door_at(paired)
+	if not _check(door != null, "Destination has a paired horizontal gateway to close"):
+		return
+	var landing: Vector2i = paired - door.axis
+	for enemy: EnemyState in destination["enemies"]:
+		enemy.hp = 0
+		enemy.behavior = EnemyState.Behavior.DEAD
+	door.state = DungeonDoor.State.CLOSED
+	world._snapshots[dest] = ExpeditionSave.encode_local(layout, destination["enemies"])
+	world._residents.erase(dest)
+	_disable_enemies(world)
+	var turns := TurnSystem.new(world, MATH)
+	world.player.cell = entry - world.map.door_at(entry).axis
+	world.reveal_from_player()
+	if not _check(turns.move(entry - world.player.cell, 501) and world.coordinates == dest,
+			"An open departure travels exactly once into the saved destination"):
+		return
+	_check(turns.turn_count == 1 and world.player.cell == landing and world.map.is_floor(landing)
+		and world.map.door_at(paired).state == DungeonDoor.State.CLOSED and not world.transition_via(landing),
+		"Closed paired door stays closed and places the player safely inside, with no bounce")
+	_check(not turns.move(paired - landing, 502) and turns.turn_count == 1, "Closed return door blocks movement without consuming a turn")
+	_check(turns.act_on_door(paired, DungeonDoor.Action.OPEN, 503)
+		and turns.turn_count == 2 and world.coordinates == dest,
+		"Opening the paired gate is its own action and never auto-traverses")
+	_check(turns.move(paired - landing, 504) and turns.turn_count == 3 and world.coordinates == origin,
+		"Moving through the opened gate returns to the previous sector once")
+
+
+func _assert_saved_rammed_gate() -> void:
+	var world := _new_world()
+	_disable_enemies(world)
+	var origin := world.coordinates
+	for cell: Vector2i in world.map.portals:
+		var door := world.map.door_at(cell)
+		if door == null:
+			continue
+		var destination := world.map.portals[cell]
+		world.player.cell = cell - door.axis
+		door.state = DungeonDoor.State.CLOSED
+		var turns := TurnSystem.new(world, MATH)
+		_check(turns.act_on_door(cell, DungeonDoor.Action.BREAK, 0)
+			and turns.turn_count == 1 and world.player.cell == cell and world.coordinates == origin,
+			"Ramming spends one turn and lands on the gateway without crossing")
+		var path := "user://world-expedition-ram-%d.save" % Time.get_ticks_usec()
+		var saved := world.save_expedition(turns.turn_count, path)
+		var loaded := WorldState.load_expedition(RULES, DUNGEON, REGULAR, ELITE, path)
+		WorldState.clear_saved_expedition(path)
+		if not _check(saved == OK and loaded.has("world"), "Save and resume while standing on a breached gateway"):
+			return
+		var restored: WorldState = loaded["world"]
+		_check(not restored.transition_via(cell), "A reload does not silently bounce through a gateway")
+		var resumed_turns := TurnSystem.new(restored, MATH)
+		resumed_turns.turn_count = int(loaded["turn_count"])
+		_check(resumed_turns.cross_broken_gateway() and restored.coordinates == destination
+			and resumed_turns.turn_count == 2, "Deliberate crossing remains available after save and reload")
+		return
+	_check(false, "Starting sector has a ram test gateway")
+
+
+func _open_internal_doors(map: DungeonMap) -> void:
+	for cell: Vector2i in map.doors:
+		if not map.portals.has(cell):
+			map.doors[cell].state = DungeonDoor.State.OPEN
 
 
 func _assert_trip_and_save() -> void:
@@ -218,6 +377,7 @@ func _assert_trip_and_save() -> void:
 					unknown_seen = unknown_seen or world.global_map.has_sector(at)
 					blank_seen = blank_seen or not world.global_map.has_sector(at)
 	_check(unknown_seen and blank_seen and world.generated_sector_count() == 1, "Browsing the atlas neither reveals nor generates any sector")
+	_open_internal_doors(world.map)
 	var distances := world.map.distances(world.player.cell)
 	for gate: Vector2i in world.map.portals:
 		_check(world.map.is_floor(gate) and distances[world.map.index(gate)] >= 1 and world.enemy_at(gate) == null,

@@ -144,9 +144,11 @@ func _run() -> void:
 	game._start(false)
 	await process_frame
 	var ordinary: WorldState = game._turns.world
-	var semantic_count := ordinary.map.room_types.size() - ordinary.map.room_types.count(RoomDungeon.EMPTY_TYPE)
-	_check(ordinary.map.biome == 0 and semantic_count >= 7 and semantic_count <= 10,
-		"Ordinary expedition did not preserve the semantic room-count band")
+	var hall_count := ordinary.map.room_types.count(RoomDungeon.EMPTY_TYPE)
+	var semantic_count := ordinary.map.room_types.size() - hall_count
+	var starting_range := RoomDungeon.PHASE_COUNTS[0]
+	_check(ordinary.map.biome == 0 and semantic_count >= starting_range.x and semantic_count <= starting_range.y \
+			and hall_count >= 2, "Ordinary expedition lacks sparse themed chambers or actual vacant halls")
 	_check(not ordinary.enemies.is_empty(), "Ordinary expedition unexpectedly has no encounters")
 	for i in range(8):
 		ordinary.descend()

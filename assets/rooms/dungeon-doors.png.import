@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://dyxq4n0vbg65p"
-path="res://.godot/imported/slate-interior.webp-a1e288eca1c72b5764de62c34d967d2e.ctex"
+uid="uid://uyyx5wojprlj"
+path="res://.godot/imported/dungeon-doors.png-9602c35f53f459657cad3f299f8faf7b.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/maps/slate-interior.webp"
-dest_files=["res://.godot/imported/slate-interior.webp-a1e288eca1c72b5764de62c34d967d2e.ctex"]
+source_file="res://assets/rooms/dungeon-doors.png"
+dest_files=["res://.godot/imported/dungeon-doors.png-9602c35f53f459657cad3f299f8faf7b.ctex"]
 
 [params]
 

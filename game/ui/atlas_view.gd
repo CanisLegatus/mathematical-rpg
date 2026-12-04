@@ -43,14 +43,6 @@ func _ready() -> void:
 	add_child(base)
 	base.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 
-	var art := DungeonStyle.image_rect(AtlasSurface.TERRITORY_ART, true)
-	art.modulate = Color(0.49, 0.49, 0.46)
-	add_child(art)
-	art.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	var veil := DungeonStyle.shade(Color("#0c131aab"))
-	add_child(veil)
-	veil.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-
 	var margin := MarginContainer.new()
 	margin.mouse_filter = MOUSE_FILTER_IGNORE
 	for side in ["top", "bottom", "left", "right"]:

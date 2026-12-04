@@ -16,6 +16,7 @@ var enemy_spawns: Array[Vector2i] = []
 var start: Vector2i
 var exit: Vector2i
 var portals: Dictionary[Vector2i, Vector3i] = {}
+var doors: Dictionary[Vector2i, DungeonDoor] = {}
 
 # Semantic rooms are optional: legacy maps retain biome -1 and empty metadata.
 var biome: int = -1
@@ -42,13 +43,37 @@ func index(cell: Vector2i) -> int:
 	return cell.y * size.x + cell.x
 
 
-# Terrain remains floor under a solid object. Only movement checks occupancy.
+# Ground art remains under both furniture and a closed door.
 func is_surface(cell: Vector2i) -> bool:
 	return contains(cell) and tiles[index(cell)] == 1
 
 
 func is_floor(cell: Vector2i) -> bool:
-	return is_surface(cell) and not _objects_by_cell.has(cell)
+	if not is_surface(cell) or _objects_by_cell.has(cell):
+		return false
+	var door: DungeonDoor = doors.get(cell)
+	return door == null or door.passable()
+
+
+func door_at(cell: Vector2i) -> DungeonDoor:
+	return doors.get(cell)
+
+
+func adjacent_door(cell: Vector2i) -> DungeonDoor:
+	for direction in DIRECTIONS:
+		var candidate: DungeonDoor = doors.get(cell + direction)
+		if candidate != null:
+			return candidate
+	return null
+
+
+func add_door(door: DungeonDoor) -> bool:
+	if door == null or not is_surface(door.cell) or _objects_by_cell.has(door.cell) or doors.has(door.cell):
+		return false
+	if not DIRECTIONS.has(door.axis) or door.state < DungeonDoor.State.OPEN or door.state > DungeonDoor.State.BROKEN:
+		return false
+	doors[door.cell] = door
+	return true
 
 
 func can_step(from: Vector2i, to: Vector2i, occupied: Dictionary = {}, allow_occupied_goal := false) -> bool:
@@ -70,7 +95,7 @@ func add_object(object: FieldObject) -> void:
 	for y in range(object.footprint.position.y, object.footprint.end.y):
 		for x in range(object.footprint.position.x, object.footprint.end.x):
 			var cell := Vector2i(x, y)
-			assert(contains(cell) and not _objects_by_cell.has(cell))
+			assert(contains(cell) and not _objects_by_cell.has(cell) and not doors.has(cell))
 			carve(cell)
 			_objects_by_cell[cell] = object
 	objects.append(object)

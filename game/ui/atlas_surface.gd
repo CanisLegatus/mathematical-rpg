@@ -1,7 +1,6 @@
 class_name AtlasSurface
 extends Control
-## Read-only cartography. Terrain art is a material, not map data: bright pixels
-## are drawn only in each known territory or on actually explored floor cells.
+## Read-only cartography. Symbols, biome fills and linework render known data only.
 
 signal territory_selected(at: Vector3i)
 
@@ -15,8 +14,6 @@ const BIOME_TINTS: Array[Color] = [
 	Color("#c7b995"), Color("#75bfbd"), Color("#b7c786"), Color("#8faea0"),
 	Color("#7caabd"), Color("#c7b372"), Color("#e0bd88"), Color("#b794b3"),
 ]
-const TERRITORY_ART: Texture2D = preload("res://assets/maps/slate-territories.webp")
-const INTERIOR_ART: Texture2D = preload("res://assets/maps/slate-interior.webp")
 const FONT: Font = DungeonStyle.SERIF
 
 var _world: WorldState
@@ -112,10 +109,13 @@ func _draw_territories() -> void:
 				draw_rect(rect, Color(FOG, 0.91))
 				_center_text(rect.get_center() + Vector2(0, 1), "?", clampi(int(unit * 0.30), 13, 23), QUIET)
 			else:
-				var tint := _tint(biome).lerp(Color.WHITE, 0.33)
-				var strength := 0.92 if status == 2 else 0.69
-				var sample := Rect2(float((x * 157 + y * 79 + biome * 67) % 576), float((y * 137 + x * 53 + biome * 103) % 576), 192, 192)
-				draw_texture_rect_region(TERRITORY_ART, rect, sample, Color(tint * strength, 1.0))
+				var base := Color("#20272a")
+				var tint := base.lerp(_tint(biome), 0.44 if status == 2 else 0.28)
+				draw_rect(rect, tint)
+				# Relief without a photograph: a thin pressed edge only on
+				# known sectors, with a bright icon that reads over the fill.
+				draw_line(rect.position + Vector2(2, 2), rect.position + Vector2(unit - 2, 2),
+					tint.lightened(0.13), 1.2)
 	# Draw the grid once after the fills; adjacent opaque cells must not
 	# paint over half of a shared segment (especially at landscape scale).
 	for index in range(WIDTH + 1):
@@ -186,7 +186,7 @@ func _draw_local() -> void:
 		return
 	var unit := _pixels_per_cell()
 	var map := _world.map
-	var tint := _tint(map.biome).lerp(Color.WHITE, 0.60)
+	var tint := Color("#2a302f").lerp(_tint(map.biome), 0.25)
 	var edges := PackedVector2Array()
 	var thresholds := PackedVector2Array()
 	var fog_edges := PackedVector2Array()
@@ -196,11 +196,10 @@ func _draw_local() -> void:
 		var cell_rect := Rect2(_local_point(Vector2(cell)), Vector2.ONE * unit)
 		if not cell_rect.grow(12).intersects(Rect2(Vector2.ZERO, size)):
 			continue
-		# Neighboring tiles cut out adjacent parts of a single repeating slab,
-		# instead of each tile starting from a random source position.
-		var sample := Rect2(float(posmod(cell.x, 16) * 48), float(posmod(cell.y, 16) * 48), 48, 48)
-		draw_texture_rect_region(INTERIOR_ART, cell_rect, sample, tint)
-		draw_rect(cell_rect, Color(BRASS, 0.09), false, 1)
+		var fill := tint if map.room_index_at.has(cell) else Color("#303735")
+		if map.object_at(cell) != null:
+			fill = fill.darkened(0.18)
+		draw_rect(cell_rect, fill)
 		for dir in DungeonMap.DIRECTIONS:
 			var adjacent := cell + dir
 			var n := Vector2(dir)
@@ -230,6 +229,24 @@ func _draw_local() -> void:
 	if not thresholds.is_empty():
 		draw_multiline(thresholds, Color("#32291f"), 3.2, true)
 		draw_multiline(thresholds, Color("#e3c28a"), 1.0, true)
+	for cell: Vector2i in map.doors:
+		if not _explored.has(cell):
+			continue
+		var point := _local_point(Vector2(cell) + Vector2(0.5, 0.5))
+		if not Rect2(Vector2.ZERO, size).grow(-3).has_point(point):
+			continue
+		var door: DungeonDoor = map.doors[cell]
+		var tangent := Vector2(door.axis).orthogonal() * clampf(unit * 0.45, 3.0, 9.0)
+		var outward := Vector2(door.axis) * clampf(unit * 0.42, 3.0, 8.0)
+		match door.state:
+			DungeonDoor.State.CLOSED:
+				draw_line(point - tangent, point + tangent, Color("#f0a584"), 2.4, true)
+			DungeonDoor.State.OPEN:
+				draw_polyline(PackedVector2Array([point - tangent, point + tangent,
+					point + tangent + outward]), BRASS, 1.4, true)
+			DungeonDoor.State.BROKEN:
+				draw_line(point - tangent, point - tangent * 0.48, QUIET, 1.7, true)
+				draw_line(point + tangent * 0.40, point + tangent, QUIET, 1.7, true)
 	var hero := _local_point(Vector2(_world.player.cell) + Vector2(0.5, 0.5))
 	var hero_radius := clampf(unit * 0.46, 4.8, 10.0)
 	var compass := Vector2(size.x - 27, 30)
@@ -247,6 +264,9 @@ func _draw_local() -> void:
 			continue
 		var at: Vector3i = map.portals[cell]
 		var direction := direction_label(_world.coordinates, at)
+		var door: DungeonDoor = map.doors.get(cell)
+		if door != null and door.state == DungeonDoor.State.CLOSED:
+			direction += " · закрыто"
 		gates.append({"at": point, "caption": direction})
 		occupied.append(Rect2(point - Vector2.ONE * (radius + 2.0), Vector2.ONE * (radius * 2.0 + 4.0)))
 	for gate in gates:

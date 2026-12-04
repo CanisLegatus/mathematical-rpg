@@ -21,6 +21,10 @@ func _init(state: WorldState, arithmetic: MathSettings) -> void:
 func move(direction: Vector2i, now_ms: int) -> bool:
 	if phase != Phase.PLAYER:
 		return false
+	if can_cross_broken_gateway():
+		var outward: Vector3i = world.map.portals[world.player.cell] - world.coordinates
+		if outward.z == 0 and direction == Vector2i(outward.x, outward.y) and cross_broken_gateway():
+			return true
 	var target: Vector2i = world.player.cell + direction
 	if not world.map.can_step(world.player.cell, target, world.enemy_occupancy(), true):
 		return false
@@ -38,6 +42,69 @@ func move(direction: Vector2i, now_ms: int) -> bool:
 		_using_stairs = world.global_map == null and target == world.map.exit
 		_advance_enemies(now_ms)
 	return true
+
+
+func act_on_door(cell: Vector2i, action: int, now_ms: int) -> bool:
+	if phase != Phase.PLAYER or not DungeonMap.DIRECTIONS.has(cell - world.player.cell):
+		return false
+	var door := world.map.door_at(cell)
+	if door == null or not door.allows(action):
+		return false
+	match action:
+		DungeonDoor.Action.OPEN:
+			var away := cell - world.player.cell
+			if away == door.axis or away == -door.axis:
+				door.swing_direction = away
+			door.state = DungeonDoor.State.OPEN
+		DungeonDoor.Action.CLOSE:
+			if world.player.cell == cell or world.enemy_at(cell) != null:
+				return false
+			door.state = DungeonDoor.State.CLOSED
+		DungeonDoor.Action.BREAK:
+			if world.enemy_at(cell) != null:
+				return false
+			door.state = DungeonDoor.State.BROKEN
+			# The charge lands in the opening. Unlike a walking step, this
+			# action never activates an exterior portal or a staircase.
+			world.player.cell = cell
+		_:
+			return false
+	world.reveal_from_player()
+	_spend_action_turn(now_ms)
+	return true
+
+
+func can_cross_broken_gateway() -> bool:
+	if phase != Phase.PLAYER or world.global_map == null:
+		return false
+	var cell := world.player.cell
+	var door := world.map.door_at(cell)
+	return door != null and door.state == DungeonDoor.State.BROKEN and world.map.portals.has(cell)
+
+
+func cross_broken_gateway() -> bool:
+	if not can_cross_broken_gateway() or not world.transition_via(world.player.cell, true):
+		return false
+	turn_count += 1
+	_enemy_cursor = 0
+	_using_stairs = false
+	_attacked_by_player = null
+	return true
+
+
+func wait_turn(now_ms: int) -> bool:
+	if phase != Phase.PLAYER:
+		return false
+	_spend_action_turn(now_ms)
+	return true
+
+
+func _spend_action_turn(now_ms: int) -> void:
+	turn_count += 1
+	_enemy_cursor = 0
+	_using_stairs = false
+	_attacked_by_player = null
+	_advance_enemies(now_ms)
 
 
 func answer(input: String, now_ms: int) -> CombatSystem.Round:

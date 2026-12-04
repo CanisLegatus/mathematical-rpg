@@ -3,6 +3,7 @@ extends Control
 
 signal tile_tapped(cell: Vector2i)
 signal camera_manipulated
+signal door_strike_finished
 
 const CELL := 32
 const MIN_VIEWPORT := Vector2(280, 416)
@@ -12,6 +13,9 @@ const ELITE: Texture2D = preload("res://assets/elite.png")
 const ART_CELL := 128
 const ART_SCALE := float(CELL) / ART_CELL
 const RASTER := 2.0
+const RAM_RECOIL_SECONDS := 0.27
+const RAM_RECOIL_PIXELS := 11.0
+const RAM_IMPACT_SHADER: Shader = preload("res://game/ui/ram_impact.gdshader")
 const STEP_SECONDS := 0.127
 const LIGHT_COLORS: Array[Color] = [
 	Color("#f2ad53"), Color("#efbc63"), Color("#e8bf60"), Color("#398fe8"), Color("#41bbeb"), Color("#e6aa56"), Color("#ffce88"), Color("#a3d8bd")
@@ -33,10 +37,17 @@ var _accent: Texture2D
 var _edges := FieldEdges.new()
 var _actors := Node2D.new()
 var _gates := Node2D.new()
+var _door_layer := Node2D.new()
+var _kick_time := 0.0
+var _kick_dir := Vector2.ZERO
+var _field_surface := TextureRect.new()
+var _ram_lens := ShaderMaterial.new()
+var _door_sprites: Dictionary[Vector2i, DungeonDoorView] = {}
 var _marker := Polygon2D.new()
 var _goal := Line2D.new()
 var _stairs := Sprite2D.new()
 var _hero := Sprite2D.new()
+var _hero_rest_scale := Vector2.ONE
 var _enemy_sprites: Array[Sprite2D] = []
 var _decorations := Node2D.new()
 var _objects := Node2D.new()
@@ -64,18 +75,18 @@ func _ready() -> void:
 	custom_minimum_size = MIN_VIEWPORT
 	size_flags_vertical = SIZE_EXPAND_FILL
 	mouse_filter = MOUSE_FILTER_IGNORE
-	var surface := TextureRect.new()
-	surface.mouse_filter = MOUSE_FILTER_IGNORE
-	surface.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	surface.stretch_mode = TextureRect.STRETCH_SCALE
-	surface.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-	add_child(surface)
-	surface.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_field_surface.mouse_filter = MOUSE_FILTER_IGNORE
+	_field_surface.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_field_surface.stretch_mode = TextureRect.STRETCH_SCALE
+	_field_surface.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	add_child(_field_surface)
+	_field_surface.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_viewport.size = Vector2i(MIN_VIEWPORT * RASTER)
 	_viewport.disable_3d = true
 	_viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 	add_child(_viewport)
-	surface.texture = _viewport.get_texture()
+	_field_surface.texture = _viewport.get_texture()
+	_ram_lens.shader = RAM_IMPACT_SHADER
 	resized.connect(_resize_surface)
 	_resize_surface()
 	for layer in [_tiles, _motifs]:
@@ -92,6 +103,7 @@ func _ready() -> void:
 	_viewport.add_child(_ambient_objects)
 	_viewport.add_child(_residents)
 	_viewport.add_child(_mist)
+	_viewport.add_child(_door_layer)
 	_viewport.add_child(_actors)
 	_viewport.add_child(_camera)
 	_camera.set_raster_scale(RASTER)
@@ -112,6 +124,7 @@ func _ready() -> void:
 	_hero.texture = _region(_field_art, 0, 0, ART_CELL) if _field_art != null else HERO
 	if _field_art != null:
 		_hero.scale = Vector2.ONE * ART_SCALE
+	_hero_rest_scale = _hero.scale
 	_hero.modulate = Color.WHITE
 	_actors.add_child(_hero)
 	set_process_input(false)
@@ -138,12 +151,16 @@ func mark_destination(cell: Vector2i) -> void:
 		_goal.position = _tile_position(cell)
 
 
-func draw_state(world: WorldState, biome: int = 0) -> void:
+func draw_state(world: WorldState, biome: int = 0, striker_origin := ExplorationMap.INVALID) -> void:
 	var rebuilt := _last_map != world.map or _biome != biome
 	if _biome != biome:
 		_set_tileset(biome)
 	if rebuilt:
 		_rebuild(world)
+	for cell: Vector2i in _door_sprites:
+		if world.map.doors.has(cell):
+			var strike := Vector2(cell - striker_origin) if cell == world.player.cell and striker_origin != ExplorationMap.INVALID else Vector2.ZERO
+			_door_sprites[cell].sync(world.map.doors[cell], true, strike)
 	for i in range(world.enemies.size()):
 		var enemy: EnemyState = world.enemies[i]
 		var sprite: Sprite2D = _enemy_sprites[i]
@@ -166,7 +183,13 @@ func focus_on(cell: Vector2i) -> void:
 	_camera.reset_to(target, Rect2(Vector2.ZERO, Vector2(_last_map.size * CELL)))
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	if _kick_time > 0.0:
+		_kick_time = maxf(0.0, _kick_time - delta)
+		if _kick_time > 0.0:
+			_apply_impact_frame(_kick_time / RAM_RECOIL_SECONDS)
+		else:
+			_clear_ram_impact()
 	_marker.position = _hero.position
 	_camera.track_player(_hero.position)
 	_mist.track(_hero.position)
@@ -355,7 +378,26 @@ func _rebuild(world: WorldState) -> void:
 	for child in _gates.get_children():
 		_gates.remove_child(child)
 		child.queue_free()
+	for child in _door_layer.get_children():
+		_door_layer.remove_child(child)
+		child.queue_free()
+	_door_sprites.clear()
+	_clear_ram_impact()
+	_hero.rotation = 0.0
+	_hero.scale = _hero_rest_scale
+	for cell: Vector2i in map.doors:
+		var marker := DungeonDoorView.new()
+		marker.position = _tile_position(cell)
+		_door_layer.add_child(marker)
+		marker.kicked.connect(_impact_recoil)
+		marker.winding_up.connect(_wind_up_strike.bind(cell))
+		marker.setup(map.doors[cell], _biome, CELL)
+		_door_sprites[cell] = marker
 	for cell: Vector2i in map.portals:
+		# New horizontal gateways already have a physical door. Keep old
+		# gateway markers for legacy v0.5.0 snapshots and mark stairs normally.
+		if map.doors.has(cell):
+			continue
 		var gate := DungeonGate.new()
 		gate.direction = map.portals[cell] - world.coordinates
 		gate.position = _tile_position(cell)
@@ -374,6 +416,79 @@ func _rebuild(world: WorldState) -> void:
 			sprite.texture = ELITE if enemy.elite else FOE
 		_actors.add_child(sprite)
 		_enemy_sprites.append(sprite)
+
+
+func can_animate_door_strike(map: DungeonMap, cell: Vector2i) -> bool:
+	var marker: DungeonDoorView = _door_sprites.get(cell)
+	return _last_map == map and is_instance_valid(marker) and marker._state == DungeonDoor.State.CLOSED
+
+
+func _wind_up_strike(away: Vector2, cell: Vector2i) -> void:
+	var previous: Tween = _motions.get(_hero)
+	if previous != null:
+		previous.kill()
+	var step := away.normalized()
+	var target := _tile_position(cell)
+	_targets[_hero] = target
+	var motion := create_tween().set_trans(Tween.TRANS_QUAD)
+	_motions[_hero] = motion
+	# Shift weight without a backward bounce. Accelerate into the door,
+	# absorb the blow at the shoulder, then settle inside the opening.
+	const BRACE := 0.072
+	const DRIVE := DoorBurst.WINDUP - BRACE
+	const FOLLOW_THROUGH := 0.102
+	const PLANT := 0.035
+	var remaining := maxf((_hero.position - target).dot(-step), 0.0)
+	var contact := target - step * minf(float(CELL) * 0.22, remaining * 0.5)
+	var brace := _hero.position + step * minf(1.9, remaining * 0.07)
+	var planted := target.lerp(contact, 0.10)
+	var pitch := step.x * 0.10
+
+	motion.tween_property(_hero, "position", brace, BRACE).set_ease(Tween.EASE_OUT)
+	motion.parallel().tween_property(_hero, "rotation", pitch * 0.35, BRACE)
+	motion.parallel().tween_property(_hero, "scale", _hero_rest_scale * Vector2(1.015, 0.965), BRACE)
+
+	motion.tween_property(_hero, "position", contact, DRIVE).set_ease(Tween.EASE_IN)
+	motion.parallel().tween_property(_hero, "rotation", pitch, DRIVE)
+	motion.parallel().tween_property(_hero, "scale", _hero_rest_scale * Vector2(1.015, 0.93), DRIVE)
+	motion.tween_interval(DoorBurst.CONTACT_HOLD)
+
+	motion.tween_property(_hero, "position", planted, FOLLOW_THROUGH).set_ease(Tween.EASE_OUT)
+	motion.parallel().tween_property(_hero, "rotation", pitch * 0.22, FOLLOW_THROUGH)
+	motion.parallel().tween_property(_hero, "scale", _hero_rest_scale * Vector2(1.01, 0.97), FOLLOW_THROUGH)
+	motion.tween_property(_hero, "position", target, PLANT).set_ease(Tween.EASE_OUT)
+	motion.parallel().tween_property(_hero, "rotation", 0.0, PLANT)
+	motion.parallel().tween_property(_hero, "scale", _hero_rest_scale, PLANT)
+
+	# Give the leaf time to fracture before any combat overlay arrives.
+	motion.tween_interval(DoorBurst.SHATTER_AT + 0.105 -
+		(DoorBurst.WINDUP + DoorBurst.CONTACT_HOLD + FOLLOW_THROUGH + PLANT))
+	motion.finished.connect(func() -> void:
+		_motions.erase(_hero)
+		door_strike_finished.emit())
+
+
+func _impact_recoil(away: Vector2) -> void:
+	_kick_dir = away.normalized()
+	_kick_time = RAM_RECOIL_SECONDS
+	_ram_lens.set_shader_parameter("axis", _kick_dir)
+	_field_surface.material = _ram_lens
+	_apply_impact_frame(1.0)
+
+
+func _apply_impact_frame(energy: float) -> void:
+	var age := (1.0 - energy) * RAM_RECOIL_SECONDS
+	var swing := RAM_RECOIL_PIXELS * energy * energy * cos(age * TAU * 8.5)
+	var lateral := 3.5 * energy * energy * sin(age * TAU * 11.0)
+	var display_offset := _kick_dir * swing + _kick_dir.orthogonal() * lateral
+	_camera.offset = display_offset * RASTER / _camera.zoom.x
+	_ram_lens.set_shader_parameter("strength", energy * (0.8 + energy * 0.2))
+
+
+func _clear_ram_impact() -> void:
+	_kick_time = 0.0
+	_camera.offset = Vector2.ZERO
+	_field_surface.material = null
 
 
 func _place_beaver_residents(map: DungeonMap) -> void:

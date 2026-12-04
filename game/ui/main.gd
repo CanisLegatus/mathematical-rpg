@@ -27,6 +27,7 @@ var _hud_chip: Button
 var _stats_panel: PanelContainer
 var _stats_grid: GridContainer
 var _menu_button: Button
+var _wait_button: Button
 var _context: VBoxContainer
 var _toast: PanelContainer
 var _toast_label: Label
@@ -65,6 +66,10 @@ var _room_bar: HBoxContainer
 var _room_label: Label
 var _focus_room := 0
 var _object_button: Button
+var _door_actions: HBoxContainer
+var _door_main_button: Button
+var _door_break_button: Button
+var _door_strike_pending := false
 var _object_view: ObjectInteraction
 
 
@@ -181,6 +186,7 @@ func _build_exploration() -> void:
 	_dungeon_view.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_dungeon_view.tile_tapped.connect(_route_to)
 	_dungeon_view.camera_manipulated.connect(_cancel_route)
+	_dungeon_view.door_strike_finished.connect(_finish_door_strike)
 
 	_hud = Control.new()
 	_hud.mouse_filter = MOUSE_FILTER_IGNORE
@@ -265,6 +271,18 @@ func _build_exploration() -> void:
 	_room_bar.offset_top = 92
 	_room_bar.offset_bottom = 136
 
+	_wait_button = _overlay_button("Ждать", 46, 15)
+	_wait_button.tooltip_text = "Пропустить один ход (Пробел)"
+	_wait_button.focus_mode = Control.FOCUS_NONE
+	_hud.add_child(_wait_button)
+	_wait_button.set_anchors_and_offsets_preset(PRESET_BOTTOM_LEFT)
+	_wait_button.offset_left = 12
+	_wait_button.offset_right = 108
+	_wait_button.offset_top = -60
+	_wait_button.offset_bottom = -14
+	_wait_button.pressed.connect(_wait_turn)
+	_wait_button.hide()
+
 	_context = DungeonStyle.column(5)
 	_hud.add_child(_context)
 	_context.set_anchors_and_offsets_preset(PRESET_BOTTOM_RIGHT)
@@ -282,6 +300,18 @@ func _build_exploration() -> void:
 	_object_button = _overlay_button("Осмотреть", 46, 16, true)
 	_object_button.pressed.connect(_open_nearby_object)
 	_context.add_child(_object_button)
+	_door_actions = HBoxContainer.new()
+	_door_actions.add_theme_constant_override("separation", 6)
+	_context.add_child(_door_actions)
+	_door_main_button = _overlay_button("Открыть", 46, 14, true)
+	_door_main_button.size_flags_horizontal = SIZE_EXPAND_FILL
+	_door_main_button.pressed.connect(_use_door.bind(false))
+	_door_actions.add_child(_door_main_button)
+	_door_break_button = _overlay_button("Выломать", 46, 14)
+	_door_break_button.size_flags_horizontal = SIZE_EXPAND_FILL
+	_door_break_button.pressed.connect(_use_door.bind(true))
+	_door_actions.add_child(_door_break_button)
+	_door_actions.hide()
 	_context.hide()
 	_toast = PanelContainer.new()
 	_toast.mouse_filter = MOUSE_FILTER_IGNORE
@@ -340,7 +370,7 @@ func _build_exploration() -> void:
 
 	# The map uses _input for camera gestures; reserve overlay controls before
 	# that stage consumes a tap and prevents normal Control handling.
-	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _context, _stats_panel])
+	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _context, _stats_panel])
 
 
 func _show_toast(message: String) -> void:
@@ -354,8 +384,11 @@ func _show_toast(message: String) -> void:
 
 
 func _set_stats(open: bool) -> void:
+	if open and _door_strike_pending:
+		return
 	_stats_panel.visible = open
-	_context.visible = not open and _object_button.visible
+	_wait_button.visible = not open and _preview_biome < 0 and not _door_strike_pending
+	_context.visible = not open and (_object_button.visible or _door_actions.visible)
 
 
 static func _overlay_box(fill: Color, stroke: Color, padding: int) -> StyleBoxFlat:
@@ -435,7 +468,86 @@ func _nearby_object() -> FieldObject:
 	return world.map.adjacent_object(world.player.cell)
 
 
+func _nearby_door() -> DungeonDoor:
+	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or _object_view.object != null or _atlas_view.visible:
+		return null
+	var world := _turns.world
+	var open_door: DungeonDoor
+	for facing: Vector2i in DungeonMap.DIRECTIONS:
+		var candidate: DungeonDoor = world.map.doors.get(world.player.cell + facing)
+		if candidate == null or candidate.state == DungeonDoor.State.BROKEN:
+			continue
+		if candidate.state == DungeonDoor.State.CLOSED:
+			return candidate
+		if open_door == null:
+			open_door = candidate
+	return open_door
+
+
+func _use_door(break_it: bool) -> void:
+	if _door_strike_pending or _turns == null:
+		return
+	if not break_it and _turns.can_cross_broken_gateway():
+		_cross_current_gate()
+		return
+	var door := _nearby_door()
+	if door == null:
+		return
+	var action := DungeonDoor.Action.BREAK if break_it else (
+		DungeonDoor.Action.OPEN if door.state == DungeonDoor.State.CLOSED else DungeonDoor.Action.CLOSE)
+	var approach := _turns.world.player.cell
+	if break_it:
+		_reset_route_motion()
+	else:
+		_cancel_route()
+	if not _turns.act_on_door(door.cell, action, Time.get_ticks_msec()):
+		_show_toast("Проём занят." if action == DungeonDoor.Action.CLOSE else "Не удалось изменить дверь.")
+		return
+	var notes := {DungeonDoor.Action.OPEN: "Дверь открыта.", DungeonDoor.Action.CLOSE: "Дверь закрыта.",
+		DungeonDoor.Action.BREAK: "Дверь выломана. Закрыть её больше нельзя."}
+	_feedback = notes[action]
+	_door_strike_pending = break_it and _dungeon_view.can_animate_door_strike(_turns.world.map, door.cell)
+	_refresh(approach if _door_strike_pending else ExplorationMap.INVALID)
+	_show_toast(_feedback)
+	_queue_save()
+
+
+func _finish_door_strike() -> void:
+	if not _door_strike_pending:
+		return
+	_door_strike_pending = false
+	if _turns != null and _turns.phase == TurnSystem.Phase.COMBAT and _turns.combat.quick \
+			and _turns.combat.trial != null:
+		# The timer must not count the charge while the keypad is hidden.
+		_turns.combat.trial.started_ms = Time.get_ticks_msec()
+	_refresh()
+
+
+func _cross_current_gate() -> void:
+	if _turns == null or _door_strike_pending or _atlas_view.visible or _object_view.object != null:
+		return
+	var origin := _turns.world.coordinates
+	_cancel_route()
+	if _turns.cross_broken_gateway():
+		_feedback = _arrival_text(origin)
+		_refresh()
+		_show_toast(_feedback)
+		_queue_save()
+
+
+func _wait_turn() -> void:
+	if _door_strike_pending or _turns == null or _preview_biome >= 0 or _menu.visible or not _wait_button.is_visible_in_tree():
+		return
+	_cancel_route()
+	if _turns.wait_turn(Time.get_ticks_msec()):
+		_feedback = ""
+		_refresh()
+		_queue_save()
+
+
 func _open_nearby_object() -> void:
+	if _door_strike_pending:
+		return
 	var target := _nearby_object()
 	if target == null:
 		return
@@ -453,7 +565,7 @@ func _close_object() -> void:
 
 
 func _open_atlas() -> void:
-	if _turns == null or _turns.world.global_map == null or _turns.phase != TurnSystem.Phase.PLAYER:
+	if _door_strike_pending or _turns == null or _turns.world.global_map == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
 	if _object_view.object != null or _atlas_view.visible:
 		return
@@ -499,18 +611,36 @@ func _cancel_route() -> void:
 
 func _reset_route_motion() -> void:
 	_cancel_route()
+	_door_strike_pending = false
 	_route_active = false
 	_dungeon_view.set_hero_route_rendering(false)
 
 
 func _route_to(cell: Vector2i) -> void:
-	if _atlas_view.visible or _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+	if _door_strike_pending or _atlas_view.visible or _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
 	_cancel_route()
-	_path = ExplorationMap.route(_turns.world, cell)
+	var world := _turns.world
+	if cell == world.player.cell and _turns.can_cross_broken_gateway():
+		_cross_current_gate()
+		return
+	var door: DungeonDoor = world.map.doors.get(cell)
+	if door != null and door.state == DungeonDoor.State.CLOSED:
+		if (world.player.cell - cell).abs().x + (world.player.cell - cell).abs().y == 1:
+			return
+		for side: Vector2i in DungeonMap.DIRECTIONS:
+			var candidate := cell + side
+			# Do not route into another district while approaching a closed gate.
+			if world.map.portals.has(candidate):
+				continue
+			var approach := ExplorationMap.route(world, candidate)
+			if not approach.is_empty() and (_path.is_empty() or approach.size() < _path.size()):
+				_path = approach
+	else:
+		_path = ExplorationMap.route(world, cell)
 	if _path.is_empty():
 		return
-	_dungeon_view.mark_destination(cell)
+	_dungeon_view.mark_destination(_path.back())
 	_route_first = not _route_active or _segment_brakes
 	if not _route_active and not _dungeon_view.hero_is_tweening():
 		_step_route()
@@ -671,7 +801,7 @@ func _notification(what: int) -> void:
 
 
 func _move(direction: Vector2i) -> void:
-	if _object_view.object != null or _atlas_view.visible:
+	if _door_strike_pending or _object_view.object != null or _atlas_view.visible:
 		return
 	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
@@ -703,6 +833,8 @@ func _choose(action: CombatSystem.Action) -> void:
 
 
 func _answer(input: String) -> void:
+	if _door_strike_pending:
+		return
 	var previous_floor: int = _turns.world.floor_number
 	var previous_sector: Vector3i = _turns.world.coordinates
 	var result: CombatSystem.Round = _turns.answer(input, Time.get_ticks_msec())
@@ -749,7 +881,7 @@ func _round_description(result: CombatSystem.Round) -> String:
 	return " · ".join(parts)
 
 
-func _refresh() -> void:
+func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 	if _turns == null or _object_view.object != null or _atlas_view.visible:
 		return
 	var world: WorldState = _turns.world
@@ -768,12 +900,12 @@ func _refresh() -> void:
 		]
 		_menu.show()
 		return
-	var full_combat: bool = _turns.phase == TurnSystem.Phase.COMBAT and not _turns.combat.quick
+	var full_combat: bool = not _door_strike_pending and _turns.phase == TurnSystem.Phase.COMBAT and not _turns.combat.quick
 	_game.visible = not full_combat
 	_hud.visible = _turns.phase == TurnSystem.Phase.PLAYER
 	if not _hud.visible:
 		_set_stats(false)
-	_dungeon_view.set_input_enabled(_turns.phase == TurnSystem.Phase.PLAYER)
+	_dungeon_view.set_input_enabled(_turns.phase == TurnSystem.Phase.PLAYER and not _door_strike_pending)
 	if not full_combat:
 		var shown_biome := maxi(world.map.biome, 0)
 		_floor_label.text = ExplorationMap.NAMES[_preview_biome] if _preview_biome >= 0 else "Этаж %d · %s" % [world.floor_number, ExplorationMap.NAMES[shown_biome]]
@@ -784,6 +916,7 @@ func _refresh() -> void:
 			_floor_label.tooltip_text = ""
 		_atlas_button.visible = world.global_map != null
 		_room_bar.visible = _preview_biome >= 0
+		_wait_button.visible = _preview_biome < 0 and not _stats_panel.visible and not _door_strike_pending
 		if _preview_biome >= 0:
 			var current_type: int = world.map.room_at.get(player.cell, -1)
 			if current_type >= 0:
@@ -804,14 +937,26 @@ func _refresh() -> void:
 		_health.value = player.hp
 		_experience.max_value = player.experience_target
 		_experience.value = player.experience
-		_dungeon_view.draw_state(world, shown_biome)
-		var adjacent := _nearby_object()
-		_object_button.visible = adjacent != null
-		_context.visible = adjacent != null and not _stats_panel.visible
-		if adjacent != null:
+		_dungeon_view.draw_state(world, shown_biome, striker_origin)
+		var adjacent := _nearby_object() if not _door_strike_pending else null
+		var door := _nearby_door() if not _door_strike_pending else null
+		var crossing := not _door_strike_pending and _turns.can_cross_broken_gateway()
+		_object_button.visible = adjacent != null and door == null and not crossing
+		_door_actions.visible = door != null or crossing
+		_context.visible = (door != null or adjacent != null or crossing) and not _stats_panel.visible
+		if crossing:
+			_status.text = "Открытый проход в соседний сектор"
+			_door_main_button.text = "Пройти"
+			_door_break_button.hide()
+		elif door != null:
+			var shut := door.state == DungeonDoor.State.CLOSED
+			_status.text = "Дверь в соседний сектор" if world.map.portals.has(door.cell) else "Дверь"
+			_door_main_button.text = "Открыть" if shut else "Закрыть"
+			_door_break_button.visible = shut
+		elif adjacent != null:
 			_status.text = adjacent.display_name()
 			_object_button.tooltip_text = adjacent.display_name()
-	if _turns.phase == TurnSystem.Phase.COMBAT:
+	if _turns.phase == TurnSystem.Phase.COMBAT and not _door_strike_pending:
 		_battle.present(_turns.combat, player, _feedback)
 	else:
 		_battle.dismiss()
@@ -820,6 +965,9 @@ func _refresh() -> void:
 func _unhandled_key_input(event: InputEvent) -> void:
 	var key := event as InputEventKey
 	if not key.pressed:
+		return
+	if _door_strike_pending:
+		get_viewport().set_input_as_handled()
 		return
 	if _atlas_view.visible:
 		if key.keycode == KEY_ESCAPE or key.physical_keycode == KEY_M:
@@ -838,6 +986,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if _turns.phase == TurnSystem.Phase.COMBAT:
 		_combat_key(key)
+	elif key.physical_keycode == KEY_SPACE and not key.echo:
+		_wait_turn()
+		get_viewport().set_input_as_handled()
+	elif key.physical_keycode == KEY_E and not key.echo and (_nearby_door() != null or _turns.can_cross_broken_gateway()):
+		_use_door(false)
+		get_viewport().set_input_as_handled()
 	elif key.physical_keycode == KEY_M and not key.echo:
 		_open_atlas()
 		get_viewport().set_input_as_handled()

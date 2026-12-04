@@ -29,8 +29,15 @@ func _run() -> void:
 		var broad_main_corridors := 0
 		var crossroads := 0
 		var seen_widths: Dictionary[int, bool] = {}
-		var seen_halls := false
-		var seen_no_halls := false
+		var seen_hall_counts: Dictionary[int, bool] = {}
+		var seen_vacant_terminus := false
+		var seen_bent_passage := false
+		var seen_blind_bend := false
+		var maze_style_counts: Dictionary[String, int] = {}
+		var floors_with_shortcuts := 0
+		var nested_junctions := 0
+		var ring_count := 0
+		var same_aisle_rings := 0
 		var seen_cycle := false
 		var seen_empty_plan_space := false
 		for phase in range(3):
@@ -54,6 +61,16 @@ func _run() -> void:
 				total += 1
 				_assert_map(map, catalog, phase, false)
 				var network := _assert_topology(map)
+				var maze: Dictionary = network["maze"]
+				var maze_style: String = maze["style"]
+				maze_style_counts[maze_style] = maze_style_counts.get(maze_style, 0) + 1
+				var has_shortcut := false
+				for maze_link: Dictionary in maze["links"]:
+					ring_count += 1
+					nested_junctions += int(maze_link["new_junction"] >= network["corridors"].size())
+					same_aisle_rings += int(not maze_link["cross_aisle"])
+					has_shortcut = has_shortcut or int(maze_link["prior_distance"]) - maze_link["path"].size() + 1 >= 4
+				floors_with_shortcuts += int(has_shortcut)
 				var style: String = network.get("style", "")
 				seen_styles[style] = seen_styles.get(style, 0) + 1
 				var halls: Array = network.get("halls", [])
@@ -64,13 +81,17 @@ func _run() -> void:
 					degrees[link.x] = degrees.get(link.x, 0) + 1
 					degrees[link.y] = degrees.get(link.y, 0) + 1
 				crossroads += degrees.values().count(4)
-				seen_halls = seen_halls or not halls.is_empty()
-				seen_no_halls = seen_no_halls or halls.is_empty()
+				seen_hall_counts[halls.size()] = true
+				for hall: int in halls:
+					seen_vacant_terminus = seen_vacant_terminus or hall in terminals
+				for spur: Array in network.get("spurs", []):
+					seen_blind_bend = seen_blind_bend or _bend_count(spur) > 0
 				seen_cycle = seen_cycle or links.size() >= map.rooms.size()
 				seen_empty_plan_space = seen_empty_plan_space or _unused_grid_space(network.get("slots", []))
 				for hall_path: Dictionary in network.get("corridors", []):
 					var path: Array = hall_path["path"]
 					seen_lengths[path.size()] = true
+					seen_bent_passage = seen_bent_passage or _bend_count(path) >= 4
 					var width: int = hall_path["width"]
 					seen_widths[width] = true
 					var edge: Vector2i = hall_path["edge"]
@@ -85,7 +106,14 @@ func _run() -> void:
 			_check(seen_type_orders.size() >= 8, "Procedural runs vary their weighted layouts")
 		_check(seen_styles.size() >= 2 and seen_empty_plan_space, "Expeditions have varied, non-rectangular room graphs")
 		_check(seen_lengths.size() >= 3 and seen_widths.size() >= 2, "Corridors vary in both length and physical width")
-		_check(seen_halls and seen_no_halls, "Empty halls are present on some seeds but not required on all")
+		_check(seen_hall_counts.has(2) and seen_hall_counts.has(3) and seen_vacant_terminus,
+			"Every biome varies its two or three vacant halls and sometimes ends a route in one")
+		_check(seen_bent_passage and seen_blind_bend, "Each biome generates real doglegs and also bent blind alleys")
+		_check(maze_style_counts.size() == 3 and ring_count >= 160, "Each biome varies maze strategies and consistently braids in multiple physical loops")
+		_check(floors_with_shortcuts >= 35 and nested_junctions >= 5 and same_aisle_rings >= 20,
+			"Braiding yields genuine shortcuts, same-aisle loops, and secondary junctions")
+		print("%s maze: rings=%s same-aisle=%s nested junctions=%s floors with shorter routes=%s/48" %
+			[biome_key, ring_count, same_aisle_rings, nested_junctions, floors_with_shortcuts])
 		_check(seen_cycle, "Some expeditions contain true alternate routes")
 		if biome_key == "lumber" or biome_key == "outcast":
 			var broad_rate := float(broad_main_corridors) / float(maxi(main_corridors, 1))
@@ -205,6 +233,7 @@ func _assert_map(map: DungeonMap, catalog: Array, phase: int, showcase: bool) ->
 	else:
 		var limits: Vector2i = RoomDungeon.PHASE_COUNTS[phase]
 		_check(semantic_count >= limits.x and semantic_count <= limits.y, "Phase determines weighted room-count range independently of halls")
+		_check(hall_count >= 2 and hall_count <= 3, "Ordinary expeditions make actual space for two or three vacant halls")
 		_check(not map.enemy_spawns.is_empty(), "Regular floors have enemy spawns")
 
 
@@ -239,17 +268,80 @@ func _assert_topology(map: DungeonMap) -> Dictionary:
 				var previous: Vector2i = path[i - 1]
 				var step := (cell - previous).abs()
 				_check(step.x + step.y == 1, "Corridor centerlines consist of cardinal movement")
+	var base := _assert_floor_maze(map, net.get("maze", {}))
 	var genuine := 0
 	for terminal: int in terminals:
 		_check(degree[terminal] == 1, "A reserved endpoint is a graph dead end")
-		if _physical_neighbors(map, terminal).size() == 1:
+		if _physical_neighbors(map, terminal, base).size() == 1:
 			genuine += 1
 	_check(genuine >= 2, "At least two actual dead ends survive corridor carving")
 	_check(degree.max() >= 3, "The expedition isn't a single unbranched path")
+	var spurs: Array = net.get("spurs", [])
+	_check(spurs.size() >= 1 and spurs.size() <= 4, "Blind alleys are real additional branches, not a room graph statistic")
+	for spur: Array in spurs:
+		_check(spur.size() >= 4 and spur.size() <= 9, "A blind alley is a meaningful side passage")
+		for i in range(1, spur.size()):
+			var cell: Vector2i = spur[i]
+			var step: Vector2i = (cell - spur[i - 1]).abs()
+			var walkable_neighbors := 0
+			for dir in DungeonMap.DIRECTIONS:
+				walkable_neighbors += int(map.is_floor(cell + dir))
+			_check(map.is_floor(cell) and not map.room_index_at.has(cell) and step.x + step.y == 1,
+				"Blind alleys are cardinal walkable corridor tiles, never a fake chamber")
+			_check(walkable_neighbors == (1 if i == spur.size() - 1 else 2),
+				"Side passage has no accidental exit and genuinely dead-ends")
 	return net
 
 
-func _physical_neighbors(map: DungeonMap, indexed_room: int) -> Dictionary[int, bool]:
+# Undo all link interiors before replay. Every link then contributes exactly
+# one independent cycle, since the base was already connected and the only
+# contacts are the two existing corridor endpoints.
+func _assert_floor_maze(map: DungeonMap, maze: Dictionary) -> Dictionary[Vector2i, bool]:
+	var links: Array = maze.get("links", [])
+	_check(links.size() >= 2 and links.size() <= 7, "Every maze has multiple real loops")
+	var absent: Dictionary[Vector2i, bool] = {}
+	for link: Dictionary in links:
+		var path: Array = link["path"]
+		for i in range(1, path.size() - 1):
+			var cell: Vector2i = path[i]
+			_check(not absent.has(cell), "Maze bridge interiors are new cells")
+			absent[cell] = true
+	var remaining := absent.duplicate()
+	for link: Dictionary in links:
+		var path: Array = link["path"]
+		var first: Vector2i = path[0]
+		var last: Vector2i = path[-1]
+		var length := path.size() - 1
+		_check(first != last and map.is_floor(first) and map.is_floor(last) and not remaining.has(first) \
+			and not remaining.has(last) and not map.room_index_at.has(first) \
+			and not map.room_index_at.has(last), "Bridge endpoints are already connected corridor cells, not rooms")
+		_check(length >= 6 and int(link["prior_distance"]) >= 12 and length + int(link["prior_distance"]) >= 24,
+			"Maze loop spans a meaningful distance, not just a corner cut")
+		for i in range(1, path.size() - 1):
+			remaining.erase(path[i])
+		for i in range(1, path.size() - 1):
+			var cell: Vector2i = path[i]
+			var prior: Vector2i = path[i - 1]
+			var next: Vector2i = path[i + 1]
+			var edges := 0
+			for axis: Vector2i in DungeonMap.DIRECTIONS:
+				var p := cell + axis
+				edges += int(map.is_floor(p) and not remaining.has(p))
+			_check(map.is_floor(cell) and not map.room_index_at.has(cell) and edges == 2 \
+				and DungeonMap.DIRECTIONS.has(cell - prior) and DungeonMap.DIRECTIONS.has(next - cell),
+				"Every intermediate tile belongs to a continuous corridor with no incidental side connection")
+	return absent
+
+
+func _bend_count(path: Array) -> int:
+	var bends := 0
+	for i in range(2, path.size()):
+		if path[i] - path[i - 1] != path[i - 1] - path[i - 2]:
+			bends += 1
+	return bends
+
+
+func _physical_neighbors(map: DungeonMap, indexed_room: int, absent: Dictionary[Vector2i, bool]) -> Dictionary[int, bool]:
 	var neighbors: Dictionary[int, bool] = {}
 	var seen: Dictionary[Vector2i, bool] = {}
 	var scan: Array[Vector2i] = []
@@ -261,7 +353,7 @@ func _physical_neighbors(map: DungeonMap, indexed_room: int) -> Dictionary[int, 
 				continue
 			for direction in DungeonMap.DIRECTIONS:
 				var p := cell + direction
-				if map.is_floor(p) and not seen.has(p):
+				if map.is_floor(p) and not seen.has(p) and not absent.has(p):
 					seen[p] = true
 					scan.append(p)
 	var cursor := 0
@@ -275,7 +367,7 @@ func _physical_neighbors(map: DungeonMap, indexed_room: int) -> Dictionary[int, 
 			continue
 		for dir in DungeonMap.DIRECTIONS:
 			var q := p + dir
-			if not seen.has(q) and map.is_floor(q):
+			if not seen.has(q) and map.is_floor(q) and not absent.has(q):
 				seen[q] = true
 				scan.append(q)
 	return neighbors

@@ -4,6 +4,7 @@ extends RefCounted
 ## The active local map and all visited snapshots retain exact terrain on resume.
 
 const MAGIC := 0x4d525047
+# FORMAT 1 accepts optional additive fields; v0.5.0 snapshots omit doors.
 const FORMAT := 1
 const MAX_BYTES := 256 * 1024 * 1024
 const PLAYER_FIELDS: PackedStringArray = [
@@ -80,6 +81,10 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 			"kind": object.kind, "index": object.room_index,
 			"footprint": object.footprint, "inspected": object.inspected,
 		})
+	var barriers: Array[Dictionary] = []
+	for door: DungeonDoor in map.doors.values():
+		barriers.append({"cell": door.cell, "axis": door.axis, "state": int(door.state),
+			"swing": door.swing_direction})
 	var foes: Array[Dictionary] = []
 	for enemy in enemies:
 		var data := {"cell": enemy.cell, "elite": enemy.elite}
@@ -92,7 +97,7 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 		"room_types": map.room_types, "room_bounds": map.room_bounds,
 		"room_at": map.room_at, "room_index_at": map.room_index_at,
 		"motifs": map.room_floor_motifs, "features": map.features,
-		"objects": props, "enemies": foes, "portals": map.portals,
+		"objects": props, "enemies": foes, "portals": map.portals, "doors": barriers,
 		"topology": RoomDungeon.topology(map),
 	}
 
@@ -150,17 +155,38 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 		var obj := FieldObject.new(map.biome, index, kind, rect)
 		obj.inspected = bool(prop.get("inspected", false))
 		map.add_object(obj)
+	# A gate may still have a closed door. Validate the original floor
+	# before restoring the barriers; never rebuild doors in legacy saves.
 	for cell: Vector2i in map.portals:
 		if not map.is_floor(cell):
 			return {}
+	var barriers: Variant = data.get("doors", [])
+	if not _array_of(barriers, TYPE_DICTIONARY) or barriers.size() > map.tiles.size():
+		return {}
+	for saved: Dictionary in barriers:
+		if not saved.get("cell") is Vector2i or not saved.get("axis") is Vector2i or not saved.get("state") is int:
+			return {}
+		var state: int = saved["state"]
+		if state < DungeonDoor.State.OPEN or state > DungeonDoor.State.BROKEN:
+			return {}
+		var door := DungeonDoor.new(saved["cell"], saved["axis"], state as DungeonDoor.State)
+		var swing: Variant = saved.get("swing", door.swing_direction)
+		if not swing is Vector2i or (swing != door.axis and swing != -door.axis):
+			return {}
+		door.swing_direction = swing
+		if not map.add_door(door):
+			return {}
 	var enemies: Array[EnemyState] = []
 	for foe: Dictionary in data["enemies"]:
-		if not foe.get("cell") is Vector2i or not map.is_floor(foe["cell"]) or not foe.get("elite") is bool:
+		if not foe.get("cell") is Vector2i or not map.is_surface(foe["cell"]) or map.object_at(foe["cell"]) != null or not foe.get("elite") is bool:
 			return {}
 		for field in ENEMY_FIELDS:
 			if not foe.get(field) is int:
 				return {}
 		if foe["max_hp"] < 1 or foe["hp"] < 0 or foe["hp"] > foe["max_hp"] or foe["behavior"] < 0 or foe["behavior"] > int(EnemyState.Behavior.DEAD):
+			return {}
+		# A corpse doesn't stop the player from closing a door over its cell.
+		if foe["hp"] > 0 and not map.is_floor(foe["cell"]):
 			return {}
 		var enemy := EnemyState.new(elite if foe["elite"] else regular, foe["cell"], 1, foe["elite"], balance)
 		for field in ENEMY_FIELDS:

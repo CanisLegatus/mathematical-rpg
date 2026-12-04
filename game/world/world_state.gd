@@ -76,6 +76,7 @@ func _build_floor() -> void:
 		@warning_ignore("integer_division")
 		var biome := ((floor_number - 1) / 2) % RoomCatalog.KEYS.size()
 		map = RoomDungeon.generate(biome, floor_number, floor_seed)
+		_install_internal_doors(map, floor_seed)
 	else:
 		map = WorldGenerator.generate(dungeon_settings, floor_seed)
 	player.cell = map.start
@@ -185,9 +186,11 @@ func _learn_link(a: Vector3i, b: Vector3i) -> void:
 			_known_links[pair[0]].append(pair[1])
 
 
-func transition_via(cell: Vector2i) -> bool:
-	# Must actually occupy a nearby-map gateway. An atlas click is not travel.
-	if global_map == null or cell != player.cell or cell == _arrival_hold or not map.portals.has(cell):
+func transition_via(cell: Vector2i, deliberate := false) -> bool:
+	# A walking step can't bounce back from its arrival tile. An explicit
+	# request to cross again can, including after loading a save on the gate.
+	if global_map == null or cell != player.cell or (not deliberate and cell == _arrival_hold) \
+			or not map.portals.has(cell) or not map.is_floor(cell):
 		return false
 	var from := coordinates
 	var target := map.portals[cell]
@@ -202,6 +205,13 @@ func transition_via(cell: Vector2i) -> bool:
 		if layout.portals[gate] == from:
 			arrival = gate
 			break
+	if arrival == NO_EXIT:
+		return false
+	var entry_door := layout.door_at(arrival)
+	if entry_door != null and not entry_door.passable():
+		# The stored exterior-door axis points toward the other sector. Come
+		# in on the interior approach without opening its persisted shutter.
+		arrival = _safe_door_landing(layout, arrival - entry_door.axis, next["enemies"])
 	if not layout.is_floor(arrival):
 		return false
 	_learn_link(from, target)
@@ -211,6 +221,34 @@ func transition_via(cell: Vector2i) -> bool:
 	_residents.erase(from)
 	_activate(target, next, arrival)
 	return true
+
+
+func _safe_door_landing(layout: DungeonMap, approach: Vector2i, residents: Array[EnemyState]) -> Vector2i:
+	if not layout.is_floor(approach) or layout.portals.has(approach):
+		return NO_EXIT
+	var occupied: Dictionary[Vector2i, bool] = {}
+	for enemy in residents:
+		if enemy.hp > 0:
+			occupied[enemy.cell] = true
+	if not occupied.has(approach):
+		return approach
+	# A pursuer may have moved onto that approach before this visit. Find
+	# the closest free interior floor without ever entering another portal.
+	var seen: Dictionary[Vector2i, bool] = {approach: true}
+	var queue: Array[Vector2i] = [approach]
+	var head := 0
+	while head < queue.size():
+		var here := queue[head]
+		head += 1
+		for delta in DungeonMap.DIRECTIONS:
+			var next := here + delta
+			if seen.has(next) or layout.portals.has(next) or not layout.is_floor(next):
+				continue
+			if not occupied.has(next):
+				return next
+			seen[next] = true
+			queue.append(next)
+	return NO_EXIT
 
 
 func _activate(at: Vector3i, local: Dictionary, arrival: Vector2i) -> void:
@@ -237,8 +275,10 @@ func _get_sector(at: Vector3i) -> Dictionary:
 		var biome := global_map.biome_at(at)
 		if biome < 0:
 			return {}
-		var layout := RoomDungeon.generate(biome, 1 + at.z * 2, global_map.local_seed(at))
+		var local_seed := global_map.local_seed(at)
+		var layout := SectorLayouts.generate(biome, 1 + at.z * 2, local_seed, at == WorldAtlas.ORIGIN)
 		_install_portals(layout, at)
+		_install_internal_doors(layout, local_seed)
 		local = {"map": layout, "enemies": _new_enemies(layout, at.z + 1)}
 	_residents[at] = local
 	return local
@@ -252,22 +292,104 @@ func _install_portals(layout: DungeonMap, at: Vector3i) -> void:
 	var reserved: Dictionary[Vector2i, bool] = {layout.start: true}
 	for spawn in layout.enemy_spawns:
 		reserved[spawn] = true
-	for neighbor in global_map.neighbors(at):
-		var gate := _choose_gate(layout, neighbor - at, distances, reserved, walkable)
-		if layout.is_floor(gate):
-			layout.portals[gate] = neighbor
-			reserved[gate] = true
+	var neighbors := global_map.neighbors(at)
+	# Stairs consume existing floor. Choose them first and validate that
+	# removing any auto-transition tile leaves the original paths intact.
+	for neighbor in neighbors:
+		if neighbor.z == at.z:
+			continue
+		var stairs := _choose_stairs(layout, neighbor.z - at.z, distances, reserved, walkable)
+		if layout.is_floor(stairs):
+			layout.portals[stairs] = neighbor
+			reserved[stairs] = true
 		else:
-			push_error("No reachable gateway for %s → %s" % [at, neighbor])
+			push_error("No reachable staircase for %s → %s" % [at, neighbor])
+	# The exterior uses solid void connected to the outside of the map,
+	# not an enclosed pillar, the wall on a ring's inner edge, or a gap
+	# between unrelated floor cells. Each carving adds a single leaf tile.
+	var exterior := _exterior_void(layout)
+	for neighbor in neighbors:
+		if neighbor.z != at.z:
+			continue
+		var outward := Vector2i(neighbor.x - at.x, neighbor.y - at.y)
+		var gate := _choose_exterior_gate(layout, outward, distances, reserved, exterior)
+		if gate == NO_EXIT:
+			push_error("No reachable exterior gateway for %s → %s" % [at, neighbor])
+			continue
+		layout.carve(gate)
+		layout.doors[gate] = DungeonDoor.new(gate, outward)
+		layout.portals[gate] = neighbor
+		reserved[gate] = true
+		reserved[gate - outward] = true
 	layout.exit = NO_EXIT
 
 
-func _choose_gate(layout: DungeonMap, direction: Vector3i, distances: PackedInt32Array,
+func _exterior_void(layout: DungeonMap) -> PackedByteArray:
+	var exterior := PackedByteArray()
+	exterior.resize(layout.tiles.size())
+	var queue: Array[Vector2i] = []
+	for y in range(layout.size.y):
+		for x in range(layout.size.x):
+			if x != 0 and y != 0 and x != layout.size.x - 1 and y != layout.size.y - 1:
+				continue
+			var edge := Vector2i(x, y)
+			if not layout.is_surface(edge):
+				exterior[layout.index(edge)] = 1
+				queue.append(edge)
+	var head := 0
+	while head < queue.size():
+		var here := queue[head]
+		head += 1
+		for delta in DungeonMap.DIRECTIONS:
+			var next := here + delta
+			if layout.contains(next) and exterior[layout.index(next)] == 0 and not layout.is_surface(next):
+				exterior[layout.index(next)] = 1
+				queue.append(next)
+	return exterior
+
+
+func _choose_exterior_gate(layout: DungeonMap, outward: Vector2i, distances: PackedInt32Array,
+		reserved: Dictionary[Vector2i, bool], exterior: PackedByteArray) -> Vector2i:
+	var gate := NO_EXIT
+	var best_score := -INF
+	var lateral := Vector2i(-outward.y, outward.x)
+	for i in range(distances.size()):
+		if distances[i] < 1:
+			continue
+		@warning_ignore("integer_division")
+		var approach := Vector2i(i % layout.size.x, i / layout.size.x)
+		var boundary := approach + outward
+		if reserved.has(approach) or reserved.has(boundary) or not layout.contains(boundary) \
+				or exterior[layout.index(boundary)] == 0 or layout.is_surface(boundary):
+			continue
+		if layout.is_surface(boundary + outward) or layout.is_surface(boundary + lateral) \
+				or layout.is_surface(boundary - lateral):
+			continue
+		var projection := boundary.x * outward.x + boundary.y * outward.y
+		var score := float(projection) + float(distances[i]) * 0.045
+		if layout.room_index_at.has(approach):
+			score += 1.5
+		# Prefer door shoulders attached to a proper room frontage over a
+		# bare terminal on a thin spur when the projection is similar.
+		score += 0.7 * (int(layout.is_surface(approach + lateral)) + int(layout.is_surface(approach - lateral)))
+		if score > best_score:
+			best_score = score
+			gate = boundary
+	return gate
+
+
+func _choose_stairs(layout: DungeonMap, depth_delta: int, distances: PackedInt32Array,
 		reserved: Dictionary[Vector2i, bool], walkable: int) -> Vector2i:
 	var candidates: Array[Dictionary] = []
-	# A roomy portal is preferred, but selection also tests connectivity with
-	# all gateway cells removed, since those auto-transition when walked into.
-	for cell: Vector2i in layout.room_index_at:
+	var cells: Array[Vector2i] = []
+	if layout.room_index_at.is_empty():
+		for i in range(distances.size()):
+			if distances[i] > 0:
+				@warning_ignore("integer_division")
+				cells.append(Vector2i(i % layout.size.x, i / layout.size.x))
+	else:
+		cells.assign(layout.room_index_at.keys())
+	for cell: Vector2i in cells:
 		if not layout.is_floor(cell) or reserved.has(cell):
 			continue
 		var distance := distances[layout.index(cell)]
@@ -276,15 +398,13 @@ func _choose_gate(layout: DungeonMap, direction: Vector3i, distances: PackedInt3
 		var opening := 0
 		for delta in DungeonMap.DIRECTIONS:
 			opening += int(layout.is_floor(cell + delta))
-		var score := 0.0
-		if direction.z > 0:
-			score = distance
-		elif direction.z < 0:
-			score = -absf(distance - 4.0)
+		var score := float(distance) if depth_delta > 0 else -absf(distance - 4.0)
+		# In a roomless maze, prefer a dead end: marking it as a
+		# transition can't cut a route through the rest of the sector.
+		if layout.room_index_at.is_empty():
+			score += 10000.0 if opening == 1 else 0.0
 		else:
-			var projection := direction.x * cell.x + direction.y * cell.y
-			score = float(projection) + float(distance) * 0.06
-		score += 150.0 if opening >= 3 else 0.0
+			score += 150.0 if opening >= 3 else 0.0
 		candidates.append({"cell": cell, "score": score})
 	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		if a["score"] == b["score"]:
@@ -296,6 +416,59 @@ func _choose_gate(layout: DungeonMap, direction: Vector3i, distances: PackedInt3
 		if _leaves_walkable_routes(layout, candidate, walkable - layout.portals.size() - 1):
 			return candidate
 	return NO_EXIT
+
+
+func _install_internal_doors(layout: DungeonMap, local_seed: int) -> void:
+	var corridors: Array = RoomDungeon.topology(layout).get("corridors", [])
+	var rng := RandomNumberGenerator.new()
+	rng.seed = local_seed ^ 0x37514677
+	var excluded: Dictionary[Vector2i, bool] = {layout.start: true}
+	if layout.exit != NO_EXIT:
+		excluded[layout.exit] = true
+	for spawn in layout.enemy_spawns:
+		excluded[spawn] = true
+	for gate: Vector2i in layout.portals:
+		excluded[gate] = true
+		for delta in DungeonMap.DIRECTIONS:
+			excluded[gate + delta] = true
+	var distances := layout.distances(layout.start)
+	var candidates: Array[Dictionary] = []
+	for corridor: Dictionary in corridors:
+		var path: Array = corridor.get("path", [])
+		var thresholds: Array[Dictionary] = []
+		for i in range(1, path.size() - 1):
+			if i > 2 and i < path.size() - 3:
+				continue
+			var cell: Vector2i = path[i]
+			var before: Vector2i = path[i - 1]
+			var after: Vector2i = path[i + 1]
+			var axis := after - cell
+			if not DungeonMap.DIRECTIONS.has(axis) or cell - before != axis:
+				continue
+			if excluded.has(cell) or layout.room_index_at.has(cell) or not layout.is_floor(cell) \
+					or not layout.is_floor(before) or not layout.is_floor(after) \
+					or distances[layout.index(cell)] < 5:
+				continue
+			var side := Vector2i(-axis.y, axis.x)
+			if layout.is_surface(cell + side) or layout.is_surface(cell - side):
+				continue
+			thresholds.append({"cell": cell, "axis": axis})
+		if not thresholds.is_empty():
+			# Never double-barrier the same corridor.
+			candidates.append(thresholds[rng.randi_range(0, thresholds.size() - 1)])
+	var wanted := mini(candidates.size(), rng.randi_range(1, 3))
+	var placed := 0
+	while placed < wanted and not candidates.is_empty():
+		var candidate: Dictionary = candidates.pop_at(rng.randi_range(0, candidates.size() - 1))
+		var cell: Vector2i = candidate["cell"]
+		if excluded.has(cell):
+			continue
+		var state := DungeonDoor.State.CLOSED if placed == 0 or rng.randf() < 0.34 else DungeonDoor.State.OPEN
+		layout.doors[cell] = DungeonDoor.new(cell, candidate["axis"], state)
+		excluded[cell] = true
+		for delta in DungeonMap.DIRECTIONS:
+			excluded[cell + delta] = true
+		placed += 1
 
 
 func _leaves_walkable_routes(layout: DungeonMap, candidate: Vector2i, expected: int) -> bool:

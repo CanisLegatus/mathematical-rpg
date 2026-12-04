@@ -1,9 +1,12 @@
 class_name RoomDungeon
 extends RefCounted
-## A deterministic chain of themed chambers with branches and loops.
+## Seeded expedition floors: uncommon themed chambers linked by halls and galleries.
 ## DungeonMap remains the authority for walkability; catalog art never sets it.
 
-const PHASE_COUNTS: Array[Vector2i] = [Vector2i(7, 10), Vector2i(9, 12), Vector2i(11, 14)]
+# Counts refer to furnished, catalogued chambers only. Empty halls are deliberately
+# independent of catalog caps and are not encounter-spawn locations.
+const PHASE_COUNTS: Array[Vector2i] = [Vector2i(3, 4), Vector2i(3, 5), Vector2i(4, 6)]
+const SPUR_DIRECTIONS: Array[Vector2i] = [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT]
 const FEATURE_SIZE := Vector2i(2, 2)
 const MISSING := Vector2i(-1, -1)
 const EMPTY_TYPE := -1
@@ -46,26 +49,32 @@ static func topology(map: DungeonMap) -> Dictionary:
 	return map.get_meta(TOPOLOGY_META) if map.has_meta(TOPOLOGY_META) else {}
 
 
-static func generate(biome: int, floor_number: int, seed: int, showcase: bool = false) -> DungeonMap:
+static func generate(biome: int, floor_number: int, seed: int, showcase: bool = false,
+		dice: Dictionary = {}) -> DungeonMap:
 	biome = clampi(biome, 0, RoomCatalog.KEYS.size() - 1)
 	var catalog: Array = RoomCatalog.get_rooms(biome)
 	var phase := phase_for_floor(floor_number)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed ^ ((biome + 1) * 0x5d588b65) ^ (floor_number * 0x6c078965)
+	var mixed := not showcase and not dice.is_empty()
 	var types: Array[int] = []
 	if showcase:
 		for type_id in range(catalog.size()):
 			types.append(type_id)
 	else:
 		var count_limits := PHASE_COUNTS[phase]
-		types = _draw_types(catalog, weights_for_floor(biome, floor_number), phase,
-			rng.randi_range(count_limits.x, count_limits.y), rng)
-	if types.is_empty():
+		var furnished: int = dice["furnished"] if mixed else rng.randi_range(count_limits.x, count_limits.y)
+		types = _draw_types(catalog, weights_for_floor(biome, floor_number), phase, furnished, rng)
+	if types.is_empty() and not mixed:
 		push_error("No eligible semantic rooms for biome %s, phase %s." % [biome, phase])
 		return DungeonMap.new(Vector2i(1, 1))
 
 	var halls: Dictionary[int, String] = {}
-	if not showcase:
+	if mixed:
+		for i in range(int(dice["vacant"])):
+			halls[types.size()] = "open_hall"
+			types.append(EMPTY_TYPE)
+	elif not showcase:
 		_insert_halls(types, halls, phase, rng)
 	var count := types.size()
 	var columns := 4
@@ -73,14 +82,42 @@ static func generate(biome: int, floor_number: int, seed: int, showcase: bool = 
 	var plans: Array[Dictionary] = []
 	for i in range(count):
 		var type_id := types[i]
-		var profile := _hall_profile(halls.get(i, "open_hall"), rng) if type_id == EMPTY_TYPE else RoomCatalog.geometry_profile(catalog[type_id])
+		var profile: Dictionary
+		if type_id == EMPTY_TYPE:
+			profile = _mixed_hall_profile(dice, rng) if mixed else _hall_profile(halls.get(i, "open_hall"), rng)
+		else:
+			profile = RoomCatalog.geometry_profile(catalog[type_id])
 		var plan := RoomGeometry.sample(profile, rng)
 		plans.append(plan)
 		sector = sector.max(plan["size"])
 	# Showcases keep their stable 4×4 reading order.
 	sector += Vector2i(8, 8)
 	var rows := ceili(float(count) / float(columns))
-	var expedition := ExpeditionTopology.plan(plans, RoomCatalog.KEYS[biome], phase, rng) if not showcase else {}
+	var nodes: Array[Dictionary] = plans
+	var order: Array[int] = []
+	if mixed:
+		# Place room footprints and corridor junctions in a common shuffled
+		# growth order; an aisle anchor does not masquerade as an empty room.
+		nodes = []
+		for i in range(count + int(dice["junctions"])):
+			order.append(i if i < count else -1)
+		for i in range(order.size() - 1, 0, -1):
+			var other := rng.randi_range(0, i)
+			var stored: int = order[i]
+			order[i] = order[other]
+			order[other] = stored
+		if bool(dice["introductory"]):
+			var lobby := order.find(types.find(EMPTY_TYPE))
+			if lobby >= 0:
+				var stored: int = order[0]
+				order[0] = order[lobby]
+				order[lobby] = stored
+		for room_index: int in order:
+			nodes.append(plans[room_index] if room_index >= 0 else {"size": Vector2i.ONE})
+	else:
+		for i in range(count):
+			order.append(i)
+	var expedition := ExpeditionTopology.plan(nodes, RoomCatalog.KEYS[biome], phase, rng, dice) if not showcase else {}
 	var extent: Vector2i = Vector2i(columns, rows) * sector + Vector2i(2, 2) if showcase else expedition["size"]
 	var map := DungeonMap.new(extent)
 	map.biome = biome
@@ -89,7 +126,22 @@ static func generate(biome: int, floor_number: int, seed: int, showcase: bool = 
 	var room_lanes: Array[Dictionary] = []
 	var doors: Dictionary[Vector2i, bool] = {}
 	var edges: Array[Vector2i] = []
-	for i in range(count):
+	if mixed:
+		for i in range(count):
+			room_cells.append([])
+			room_lanes.append({})
+			map.room_bounds.append(Rect2i())
+		for node in range(order.size()):
+			var room_index: int = order[node]
+			var bounds: Rect2i = expedition["bounds"][node]
+			if room_index < 0:
+				map.carve(bounds.position)
+				continue
+			map.room_bounds[room_index] = bounds
+			var lane: Dictionary[Vector2i, bool] = {}
+			room_lanes[room_index] = lane
+			room_cells[room_index] = _carve_room(map, bounds, room_index, plans[room_index], lane)
+	for i in range(0 if mixed else count):
 		var bounds: Rect2i
 		if showcase:
 			@warning_ignore("integer_division")
@@ -116,8 +168,20 @@ static func generate(biome: int, floor_number: int, seed: int, showcase: bool = 
 		var slots: Array = expedition["slots"]
 		for pair: Vector2i in expedition["links"]:
 			var narrow := pair.x in terminals or pair.y in terminals
-			corridors.append(_connect_expedition(map, pair, slots, doors, narrow, rng))
+			corridors.append(_connect_expedition(map, pair, slots, expedition["bounds"],
+				doors, narrow, rng, dice, expedition.get("bands", [])))
 		expedition["corridors"] = corridors
+		var spur_goal := roundi(lerpf(0.0, 8.0, float(dice["blind"]))) if mixed else rng.randi_range(2, 4)
+		expedition["spurs"] = _carve_spurs(map, corridors, spur_goal, rng)
+		if mixed:
+			expedition[SectorLayouts.KEY] = dice.duplicate()
+			expedition["node_rooms"] = order
+			expedition["node_cells"] = _node_cells(expedition["bounds"])
+			expedition.erase("bands")
+		var maze_rng := RandomNumberGenerator.new()
+		maze_rng.seed = rng.seed ^ 0x7d34eeb1
+		expedition["maze"] = CorridorMaze.braid(
+			map, corridors, expedition["spurs"], phase, RoomCatalog.KEYS[biome], maze_rng, dice)
 		expedition["halls"] = halls.keys()
 		expedition["hall_roles"] = halls
 		expedition.erase("bounds") # map.room_bounds is authoritative after objects.
@@ -133,37 +197,83 @@ static func generate(biome: int, floor_number: int, seed: int, showcase: bool = 
 			_place_feature(map, i, cells, motif, doors, room_lanes[i], int(plans[i]["clearance"]), rng)
 			_apply_room_motif(map, type_id, bounds, cells, motif, float(row[COVERAGE]), rng)
 		map.rooms.append(_representative(map, cells, bounds.get_center()))
-	map.start = map.rooms[0]
+	if mixed:
+		map.start = map.rooms[order[0]] if order[0] >= 0 else expedition["node_cells"][0]
+	else:
+		map.start = map.rooms[0]
 	var distances := map.distances(map.start)
 	map.exit = _pick_exit(map, distances)
 	if not showcase:
-		_place_enemies(map, room_cells, distances, 0, phase, rng)
+		_place_enemies(map, room_cells, distances, order[0], phase, rng)
+	if mixed and map.rooms.is_empty():
+		_seed_corridor_encounters(map, distances, rng)
 	return map
+
+
+static func _node_cells(bounds: Array) -> Array[Vector2i]:
+	var cells: Array[Vector2i] = []
+	for rect: Rect2i in bounds:
+		cells.append(rect.get_center())
+	return cells
+
+
+static func _mixed_hall_profile(dice: Dictionary, rng: RandomNumberGenerator) -> Dictionary:
+	var volume := clampf(float(dice["hall_volume"]) + rng.randf_range(-0.15, 0.15), 0.0, 1.0)
+	var width := roundi(lerpf(6.5, 23.0, pow(volume, 1.7)))
+	var height := roundi(lerpf(7.0, 17.0, pow(volume, 1.5)))
+	var flip := rng.randf() < 0.32
+	var row: Array = ["", "rect" if rng.randf() < 0.55 else "chamfer",
+		height if flip else width, width if flip else height, "edge"]
+	return RoomCatalog.geometry_profile(row)
+
+
+static func _seed_corridor_encounters(map: DungeonMap, distances: PackedInt32Array,
+		rng: RandomNumberGenerator) -> void:
+	var candidates: Array[Vector2i] = []
+	for i in range(distances.size()):
+		if distances[i] < 12:
+			continue
+		@warning_ignore("integer_division")
+		var here := Vector2i(i % map.size.x, i / map.size.x)
+		if here != map.exit and _open_sides(map, here) >= 2:
+			candidates.append(here)
+	var quota := clampi(roundi(float(candidates.size()) / 42.0), 0, 6)
+	while map.enemy_spawns.size() < quota and not candidates.is_empty():
+		var here: Vector2i = candidates.pop_at(rng.randi_range(0, candidates.size() - 1))
+		var clear := true
+		for earlier in map.enemy_spawns:
+			if (earlier - here).length_squared() < 49:
+				clear = false
+				break
+		if clear:
+			map.enemy_spawns.append(here)
 
 
 static func _insert_halls(types: Array[int], halls: Dictionary[int, String], phase: int,
 		rng: RandomNumberGenerator) -> void:
-	var hall_count := 0
-	if rng.randf() < 0.53 + phase * 0.09:
-		hall_count = 1
-		if rng.randf() < 0.21 + phase * 0.07:
-			hall_count += 1
-	if hall_count >= 1 and rng.randf() < 0.56:
+	# Each floor makes space for two or three deliberately vacant chambers.
+	# One can be the arrival; a terminal hall can end a route with no encounter.
+	var count := 2 + int(rng.randf() < 0.45 + phase * 0.12)
+	if rng.randf() < 0.76:
 		types.push_front(EMPTY_TYPE)
 		halls[0] = "lobby"
-		hall_count -= 1
-	for i in range(hall_count):
-		# Leave the end of the sequence available for real terminal chambers.
-		# Increasing insertion indices keep earlier hall metadata stable.
-		var at := rng.randi_range(2, types.size() - 3) if i == 0 else types.size() - 3
+		count -= 1
+	for i in range(count):
+		var at := rng.randi_range(1 if halls.has(0) else 2, types.size() - 1)
+		if i == count - 1 and rng.randf() < 0.55:
+			at = types.size()
+		for position in range(types.size() - 1, at - 1, -1):
+			if halls.has(position):
+				halls[position + 1] = halls[position]
+				halls.erase(position)
 		types.insert(at, EMPTY_TYPE)
 		halls[at] = "open_hall"
 
 
 static func _hall_profile(kind: String, rng: RandomNumberGenerator) -> Dictionary:
-	var dimensions := Vector2i(rng.randi_range(10, 13), rng.randi_range(8, 10))
+	var dimensions := Vector2i(rng.randi_range(9, 11), rng.randi_range(8, 9))
 	if kind == "open_hall":
-		dimensions += Vector2i(rng.randi_range(1, 3), rng.randi_range(0, 3))
+		dimensions += Vector2i(rng.randi_range(1, 2), rng.randi_range(0, 2))
 	var row: Array = ["", "rect" if kind == "lobby" else "chamfer",
 		dimensions.x, dimensions.y, "edge"]
 	return RoomCatalog.geometry_profile(row)
@@ -250,38 +360,140 @@ static func _connect(map: DungeonMap, edge: Vector2i, doors: Dictionary[Vector2i
 	_carve_line(map, second, b)
 
 
-static func _connect_expedition(map: DungeonMap, edge: Vector2i, slots: Array,
-		doors: Dictionary[Vector2i, bool], narrow: bool, rng: RandomNumberGenerator) -> Dictionary:
+static func _connect_expedition(map: DungeonMap, edge: Vector2i, slots: Array, bounds: Array,
+		doors: Dictionary[Vector2i, bool], narrow: bool, rng: RandomNumberGenerator,
+		dice: Dictionary, bands: Array) -> Dictionary:
 	var grid_a: Vector2i = slots[edge.x]
 	var grid_b: Vector2i = slots[edge.y]
 	var horizontal := grid_a.y == grid_b.y
 	var swap_order := grid_a.x > grid_b.x if horizontal else grid_a.y > grid_b.y
-	var left: Rect2i = map.room_bounds[edge.y if swap_order else edge.x]
-	var right: Rect2i = map.room_bounds[edge.x if swap_order else edge.y]
-	var a := _pick_port(map, left, horizontal, true, rng)
-	var b := _pick_port(map, right, horizontal, false, rng)
+	var left: Rect2i = bounds[edge.y if swap_order else edge.x]
+	var right: Rect2i = bounds[edge.x if swap_order else edge.y]
+	var a := left.position if left.size == Vector2i.ONE else _pick_port(map, left, horizontal, true, rng)
+	var b := right.position if right.size == Vector2i.ONE else _pick_port(map, right, horizontal, false, rng)
 	doors[a] = true
 	doors[b] = true
 	var gutter_a := left.end.x if horizontal else left.end.y
 	var gutter_b := right.position.x if horizontal else right.position.y
-	var middle := rng.randi_range(gutter_a + 1, gutter_b - 2)
-	var first := Vector2i(middle, a.y) if horizontal else Vector2i(a.x, middle)
-	var second := Vector2i(middle, b.y) if horizontal else Vector2i(b.x, middle)
 	var path: Array[Vector2i] = []
-	_append_segment(path, a, first)
-	_append_segment(path, first, second)
-	_append_segment(path, second, b)
-	var width := 1 if narrow or rng.randf() < 1.0 - ExpeditionTopology.wide_corridor_probability(RoomCatalog.KEYS[map.biome]) else 2
+	var middle := gutter_a if gutter_b - gutter_a <= 2 else rng.randi_range(gutter_a + 1, gutter_b - 2)
+	# Two protected interior routing lanes allow a genuine dogleg independent
+	# of the room-port offsets. Adjacent grid bands never share a routing lane.
+	var bending := lerpf(0.10, 0.97, float(dice.get("bend", 0.76))) if not dice.is_empty() else 0.76
+	if gutter_b - gutter_a >= 8 and rng.randf() < bending:
+		var first_lane := rng.randi_range(gutter_a + 1, mini(middle, gutter_b - 5))
+		var second_lane := rng.randi_range(maxi(first_lane + 2, mini(middle + 1, gutter_b - 2)), gutter_b - 2)
+		var cross_a := a.y if horizontal else a.x
+		var cross_b := b.y if horizontal else b.x
+		var low := mini(left.position.y, right.position.y) if horizontal else mini(left.position.x, right.position.x)
+		var high := maxi(left.end.y, right.end.y) if horizontal else maxi(left.end.x, right.end.x)
+		if not bands.is_empty():
+			var band: Rect2i = bands[edge.x]
+			low = (band.position.y if horizontal else band.position.x) + 1
+			high = (band.end.y if horizontal else band.end.x) - 1
+		var offsets: Array[int] = []
+		for cross in range(maxi(low, cross_a - 5), mini(high, cross_a + 6)):
+			if absi(cross - cross_a) >= 2 and absi(cross - cross_b) >= 2:
+				offsets.append(cross)
+		if not offsets.is_empty():
+			var turn := offsets[rng.randi_range(0, offsets.size() - 1)]
+			var first := _in_lane(first_lane, cross_a, horizontal)
+			var second := _in_lane(first_lane, turn, horizontal)
+			var third := _in_lane(second_lane, turn, horizontal)
+			var fourth := _in_lane(second_lane, cross_b, horizontal)
+			_append_segment(path, a, first)
+			_append_segment(path, first, second)
+			_append_segment(path, second, third)
+			_append_segment(path, third, fourth)
+			_append_segment(path, fourth, b)
+	if path.is_empty():
+		var first := _in_lane(middle, a.y if horizontal else a.x, horizontal)
+		var second := _in_lane(middle, b.y if horizontal else b.x, horizontal)
+		_append_segment(path, a, first)
+		_append_segment(path, first, second)
+		_append_segment(path, second, b)
+	var wide := ExpeditionTopology.wide_corridor_probability(RoomCatalog.KEYS[map.biome])
+	if not dice.is_empty():
+		wide = clampf(wide + (float(dice["width"]) - 0.5) * 0.70, 0.04, 0.93)
+	var width := 1 if narrow or rng.randf() < 1.0 - wide else 2
 	var shoulder_sign := 1 if rng.randi_range(0, 1) == 1 else -1
 	for i in range(path.size()):
 		var cell := path[i]
 		map.carve(cell)
-		if width > 1 and i > 0 and not left.has_point(cell) and not right.has_point(cell):
+		if width > 1 and i > 2 and i < path.size() - 3 and not left.has_point(cell) and not right.has_point(cell):
 			var along := cell - path[i - 1]
 			var alternate := cell + Vector2i(-along.y, along.x) * shoulder_sign
 			if map.contains(alternate) and not left.has_point(alternate) and not right.has_point(alternate):
 				map.carve(alternate)
 	return {"edge": edge, "path": path, "width": width}
+
+
+static func _in_lane(depth: int, cross: int, horizontal: bool) -> Vector2i:
+	return Vector2i(depth, cross) if horizontal else Vector2i(cross, depth)
+
+
+# These are actual blind alleys, not graph nodes or tiny fake rooms. Grow
+# straight or slightly bent arms only where the new floor cannot touch any
+# preexisting floor except at their junction. Leave two border tiles intact.
+static func _carve_spurs(map: DungeonMap, corridors: Array[Dictionary], goal: int,
+		rng: RandomNumberGenerator) -> Array:
+	var candidates: Array[Vector2i] = []
+	for corridor in corridors:
+		var path: Array = corridor["path"]
+		for i in range(4, path.size() - 4):
+			var cell: Vector2i = path[i]
+			if not map.room_index_at.has(cell) and _open_sides(map, cell) == 2:
+				candidates.append(cell)
+	var spurs: Array = []
+	while spurs.size() < goal and not candidates.is_empty():
+		var origin: Vector2i = candidates.pop_at(rng.randi_range(0, candidates.size() - 1))
+		if _open_sides(map, origin) != 2:
+			continue
+		var offset := rng.randi_range(0, 3)
+		for direction_index in range(4):
+			var direction: Vector2i = SPUR_DIRECTIONS[(direction_index + offset) % 4]
+			var arm: Array[Vector2i] = [origin]
+			var cursor := origin
+			var desired := rng.randi_range(3, 8)
+			for i in range(desired):
+				if i == 2 and rng.randf() < 0.68:
+					var sideways := Vector2i(-direction.y, direction.x)
+					if rng.randf() < 0.5:
+						sideways = -sideways
+					if _spur_cell_clear(map, cursor + sideways, origin):
+						direction = sideways
+					elif _spur_cell_clear(map, cursor - sideways, origin):
+						direction = -sideways
+				var next := cursor + direction
+				if not _spur_cell_clear(map, next, origin if i == 0 else MISSING):
+					break
+				arm.append(next)
+				cursor = next
+			if arm.size() < 4:
+				continue
+			for i in range(1, arm.size()):
+				map.carve(arm[i])
+			spurs.append(arm)
+			break
+	return spurs
+
+
+static func _open_sides(map: DungeonMap, cell: Vector2i) -> int:
+	var count := 0
+	for direction in SPUR_DIRECTIONS:
+		count += int(map.is_floor(cell + direction))
+	return count
+
+
+static func _spur_cell_clear(map: DungeonMap, cell: Vector2i, junction: Vector2i) -> bool:
+	if not Rect2i(Vector2i(2, 2), map.size - Vector2i(4, 4)).has_point(cell) \
+			or map.room_index_at.has(cell) or map.is_floor(cell):
+		return false
+	for direction in SPUR_DIRECTIONS:
+		var next := cell + direction
+		if next != junction and map.is_floor(next):
+			return false
+	return true
 
 
 static func _append_segment(path: Array[Vector2i], start: Vector2i, end: Vector2i) -> void:
@@ -518,6 +730,12 @@ static func _pick_exit(map: DungeonMap, distances: PackedInt32Array) -> Vector2i
 		if map.is_floor(p) and distances[map.index(p)] > longest:
 			best = p
 			longest = distances[map.index(p)]
+	if best == map.start and not map.room_at.has(map.start):
+		for index in range(distances.size()):
+			if distances[index] > longest:
+				longest = distances[index]
+				@warning_ignore("integer_division")
+				best = Vector2i(index % map.size.x, index / map.size.x)
 	return best
 
 

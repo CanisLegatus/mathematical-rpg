@@ -5,7 +5,8 @@ extends RefCounted
 
 
 static func plan(geometry: Array[Dictionary], biome_key: String, phase: int,
-		rng: RandomNumberGenerator) -> Dictionary:
+		rng: RandomNumberGenerator, dice: Dictionary = {}) -> Dictionary:
+	var mixed := not dice.is_empty()
 	var count := geometry.size()
 	var slots: Array[Vector2i] = [Vector2i.ZERO]
 	var occupied: Dictionary[Vector2i, int] = {Vector2i.ZERO: 0}
@@ -14,13 +15,21 @@ static func plan(geometry: Array[Dictionary], biome_key: String, phase: int,
 	var degree: Array[int] = []
 	degree.resize(count)
 	degree.fill(0)
-	var style := _pick_style(biome_key, rng)
+	var style := "" if mixed else _pick_style(biome_key, rng)
 	var reserved_leaves := mini(2, maxi(0, count - 2))
 	var branch_start := maxi(2, count - rng.randi_range(3, 5))
 	var loop_rate := _loop_bias(biome_key) + phase * 0.06
+	var branch_bias: float = dice.get("branching", 0.5)
+	var bend_bias: float = dice.get("bend", 0.5)
+	var aspect: float = dice.get("aspect", 0.0)
+	var spread: float = dice.get("spacing", 0.5)
+	if mixed:
+		reserved_leaves = mini(1 + floori(float(dice["blind"]) * 3.0), maxi(0, count - 3))
+		loop_rate = clampf(loop_rate * 0.26 + float(dice["braid"]) * 0.79, 0.05, 0.92)
 	# A deliberately closed detour may span 4, 6 or 8 chambers in either
 	# orientation, then the growth algorithm adds offshoots on any side.
-	if count >= 6 and (style == "detour" or rng.randf() < loop_rate * 0.45):
+	if (count >= 6 and count - reserved_leaves >= 4
+			and (style == "detour" or rng.randf() < loop_rate * (0.50 if mixed else 0.45))):
 		var dim_a := rng.randi_range(1, 2)
 		var dim_b := rng.randi_range(1, 2)
 		while 2 * (dim_a + dim_b) > count - reserved_leaves:
@@ -47,6 +56,8 @@ static func plan(geometry: Array[Dictionary], biome_key: String, phase: int,
 	while slots.size() < count:
 		var child := slots.size()
 		var branching := child >= branch_start or style == "junctions"
+		if mixed:
+			branching = rng.randf() < branch_bias
 		var best_score := -999999
 		var best_parent := -1
 		var best_slot := Vector2i.ZERO
@@ -60,7 +71,18 @@ static func plan(geometry: Array[Dictionary], biome_key: String, phase: int,
 				var score := rng.randi_range(0, 28)
 				var radius := maxi(absi(p.x), absi(p.y))
 				score -= maxi(0, radius - 3) * 17
-				if branching:
+				if mixed:
+					var loose_radius := lerpf(1.3, 3.9, spread)
+					score -= roundi(maxf(0.0, float(radius) - loose_radius) * 20.0)
+					score += roundi(aspect * float(absi(p.x) - absi(p.y)) * 2.8)
+					var is_newest := parent == child - 1
+					if branching:
+						var fork := 1.0 if degree[parent] == 2 else 0.53 if degree[parent] == 3 else 0.0
+						score += roundi(32.0 * fork * branch_bias)
+					elif is_newest:
+						score += roundi(19.0 + 29.0 * (1.0 - branch_bias))
+						score += roundi((0.42 - bend_bias) * (18.0 if direction == heading else -14.0))
+				elif branching:
 					score += 25 if degree[parent] == 2 else 7 if degree[parent] == 3 else 0
 					if parent == 0 and style == "junctions":
 						score += 5
@@ -111,7 +133,8 @@ static func plan(geometry: Array[Dictionary], biome_key: String, phase: int,
 	var extra := 0
 	while not spare.is_empty():
 		var pair: Vector2i = spare.pop_at(rng.randi_range(0, spare.size() - 1))
-		if extra >= 2 + phase:
+		var limit := 2 + phase if not mixed else roundi(float(count) * (0.14 + 0.38 * loop_rate))
+		if extra >= limit:
 			break
 		if rng.randf() <= loop_rate:
 			_add_link(links, linked, degree, pair.x, pair.y)
@@ -120,7 +143,7 @@ static func plan(geometry: Array[Dictionary], biome_key: String, phase: int,
 	for i in range(count):
 		if degree[i] == 1:
 			terminals.append(i)
-	return _place(geometry, slots, links, terminals, style, biome_key, rng)
+	return _place(geometry, slots, links, terminals, style, biome_key, rng, dice)
 
 
 static func _add_link(links: Array[Vector2i], used: Dictionary[Vector2i, bool], degree: Array[int],
@@ -169,7 +192,8 @@ static func _pick_style(biome_key: String, rng: RandomNumberGenerator) -> String
 
 
 static func _place(geometry: Array[Dictionary], slots: Array[Vector2i], links: Array[Vector2i],
-		terminals: Array[int], style: String, biome_key: String, rng: RandomNumberGenerator) -> Dictionary:
+		terminals: Array[int], style: String, biome_key: String, rng: RandomNumberGenerator,
+		dice: Dictionary) -> Dictionary:
 	var lo := Vector2i.ZERO
 	var hi := Vector2i.ZERO
 	for slot in slots:
@@ -184,32 +208,47 @@ static func _place(geometry: Array[Dictionary], slots: Array[Vector2i], links: A
 		var s: Vector2i = geometry[i]["size"]
 		columns[grid.x] = maxi(columns[grid.x], s.x + 4)
 		rows[grid.y] = maxi(rows[grid.y], s.y + 4)
-	var x_origins := _origins(columns, style, biome_key, rng)
-	var y_origins := _origins(rows, style, biome_key, rng)
+	var x_origins := _origins(columns, style, biome_key, rng, dice, 1)
+	var y_origins := _origins(rows, style, biome_key, rng, dice, -1)
 	var bounds: Array[Rect2i] = []
+	var bands: Array[Rect2i] = []
 	for i in range(slots.size()):
 		var grid := slots[i] - lo
 		var s: Vector2i = geometry[i]["size"]
 		var origin := Vector2i(x_origins[grid.x], y_origins[grid.y])
-		var slack := Vector2i(columns[grid.x], rows[grid.y]) - s
+		var band := Vector2i(columns[grid.x], rows[grid.y])
+		bands.append(Rect2i(origin, band))
+		var slack := band - s
 		# Off-center rooms have real tile offsets within the irregular bands.
 		origin += Vector2i(rng.randi_range(1, slack.x - 1), rng.randi_range(1, slack.y - 1))
 		bounds.append(Rect2i(origin, s))
 	var map_size := Vector2i(x_origins[-1] + columns[-1] + 4, y_origins[-1] + rows[-1] + 4)
-	return {
+	var result := {
 		"bounds": bounds, "size": map_size, "slots": slots, "links": links,
-		"terminals": terminals, "style": style,
+		"terminals": terminals,
 	}
+	if dice.is_empty():
+		result["style"] = style
+	else:
+		result["bands"] = bands
+	return result
 
 
 static func _origins(sizes: PackedInt32Array, style: String, biome_key: String,
-		rng: RandomNumberGenerator) -> PackedInt32Array:
+		rng: RandomNumberGenerator, dice: Dictionary, axis_sign: int) -> PackedInt32Array:
 	var result := PackedInt32Array()
 	var cursor := 4
 	for width in sizes:
 		result.append(cursor)
-		var gap := rng.randi_range(4 if biome_key == "lumber" else 3, 10 if biome_key == "outcast" else 8)
-		if style == "meander" and rng.randf() < (0.42 if biome_key == "outcast" else 0.28):
-			gap += rng.randi_range(2, 5)
+		var gap: int
+		if dice.is_empty():
+			gap = rng.randi_range(8 if biome_key == "lumber" else 7, 16 if biome_key == "outcast" else 13)
+			if style == "meander" and rng.randf() < (0.42 if biome_key == "outcast" else 0.28):
+				gap += rng.randi_range(2, 5)
+		else:
+			var spread: float = dice["spacing"]
+			var bias := float(dice["aspect"]) * float(axis_sign) * 2.7
+			var local_jitter := rng.randf_range(-2.2, 3.3) * spread
+			gap = clampi(roundi(lerpf(0.4, 17.0, pow(spread, 1.45)) + bias + local_jitter), 0, 23)
 		cursor += width + gap
 	return result

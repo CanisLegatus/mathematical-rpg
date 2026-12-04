@@ -6,9 +6,10 @@ Those dimensions are not fixed room footprints. From them `RoomGeometry`
 samples bounded width, height, aspect, compatible outline, cutouts, bays and
 protected travel lanes. Loop platforms stay horizontal and long enough for
 the parked vehicle; ring chambers keep a path around their central island.
-The stage bands are floors 1–3, 4–7, and 8+. Counts for furnished semantic
-rooms are 7–10, 9–12, and 11–14. An ordinary expedition can add one or two
-unfurnished entrance lobbies or empty halls outside that count.
+The stage bands are floors 1–3, 4–7, and 8+. The bands control catalog
+weights and per-type limits; the seeded world sector dice control how many
+catalog chambers and vacant halls are selected. Vacant halls do not contain
+furniture or pre-placed encounters.
 
 Each draw normalizes positive weights of profiles whose cap is not exhausted:
 `weight / sum(eligible weights)`. Thus weights are relative, not percentages by
@@ -18,15 +19,23 @@ within a band, without enabling excluded types. The rare zero-weight or zero-cap
 ignores those restrictions and includes exactly one of each kind, on one connected
 map. Its room browser is a test control, not a feature of the regular expedition.
 
-Footprints and exits are laid out before props. In an ordinary run,
-`ExpeditionTopology` grows non-rectangular room layouts with long and short
-legs, protected true dead ends, variable corridor widths and optional
-shortcut loops. It chooses between branching, junction-rich, and detour styles.
-A lobby or empty hall has no 2×2 furniture, motifs, or encounter spawn. The
-showcase still uses its readable 4×4 gallery with all 16 purposes. A 2×2 fixture cannot cover a protected lane or obstruct a
-door, and its room remains traversable. Material patches are assigned only
-to room floor. Where it has a purpose, painted geometry follows the actual
-floorplan: a capsule apron, vehicle bays, platform edge or drainage channel.
+In ordinary expeditions, `ExpeditionTopology` grows a connected, irregular room
+skeleton with variable-length, variable-width corridors and some room-level
+detours. A separate `CorridorMaze` pass braids the actual walkable tiles:
+corridors can unexpectedly connect across a wall field, loop back to the same
+aisle, or intersect a newly carved branch to create a secondary junction.
+Each connector adds one independent physical loop; existing routes remain,
+so a loop can be a faster shortcut or a longer alternate approach. Seeded
+ring, switchback and crossroad preferences vary with the biome. Blind alleys
+remain one-way branches, and the pass protects room footprints, entrances
+and the already carved dead ends. Unfurnished halls are kept sparse and
+carry no 2×2 furniture, semantic floor paint, or encounter spawn.
+
+The showcase stays a connected 4×4 gallery with all 16 purposes. Floors and
+corridor approaches are laid out before props. A 2×2 fixture cannot cover a
+protected lane or obstruct an entrance, and its room remains traversable.
+Where used, material patches follow the physical floorplan: a capsule apron,
+vehicle bays, platform edge or drainage channel.
 Decorative glyphs from the original atlas are not used in the map.
 
 Floor art and the orthographic wall caps are sampled at 128×128; a feature is a
@@ -34,6 +43,28 @@ separate 256×256 art object anchored to a 2×2 footprint. Wall caps rotate to
 the floor-facing edge without showing a standing facade. The sprite art does
 not drive collision. Menu exhibitions have no encounters; the ordinary seeded
 expedition uses the room generator and the original encounter/turn code.
+
+## Expedition sector scale
+
+Each sector rolls its own seeded values for furnished chambers, vacant
+halls, corridor junctions, local spacing and aspect, hall size, branching,
+turns, corridor width, rings, shortcuts, and blind alleys. There are no
+whole-sector presets. A site's biome and owning faction are unchanged.
+The starting sector only biases the minimum counts for a legible arrival;
+its shape, corridors, and other features still come from the same dice.
+
+Rooms and undecorated corridor junctions are interleaved into the same
+connected backbone; junctions are not empty rooms. Shortcuts and loops
+are carved through the surviving walls as a separate tile pass. Draws can
+combine short room connectors with a long crooked axis, or a few
+side halls with many loops and unoccupied dead ends. A single vacant
+hall, closely spaced halls, a compact maze, and a large wandering complex
+are possible combinations of values, not separate generation algorithms.
+
+World gateways and stairs are added after the sector geometry. No other
+automatic transition is required to approach a gateway. Catalogue showcases
+retain their authored room ordering. Already visited sectors are restored
+from their exact saved geometry, including layouts created by older generators.
 
 ## Interactive objects
 The renderer samples `DungeonMap.is_surface()` for floor/wall joins. The movement
@@ -43,6 +74,21 @@ sprites. Orthogonal adjacency exposes an interaction button; the object
 screen pauses route input and can return to the same player position without
 advancing the turn. This draft supports inspection; inventory rewards and
 machine effects are not coupled to the UI.
+
+### Doors and shafts
+
+New sectors put horizontal gateways in their boundary walls and internal
+doors at suitable narrow room thresholds. A closed door blocks movement
+and sight. From an orthogonally adjacent tile the player can open or break
+it, or close an open door if its tile is clear. Each action spends a turn.
+The leaf swings away from the player on either side of the door. A broken
+door stays passable and cannot be closed: the leaf flies forward, bursts into
+fragments, and leaves no permanent rubble. A door's state and opening side
+persist in the save. Older maps are restored without adding doors or
+regenerating visited sectors.
+
+Ladders appear where the world generator connects two depths, not in every
+sector. Discovered vertical connections are marked with ↑ and ↓ on the atlas.
 
 ### Motion and ambient effects
 
