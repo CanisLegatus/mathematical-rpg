@@ -2,6 +2,7 @@ class_name ExplorationCamera
 extends Camera2D
 ## Camera controls are in viewport pixels; emitted taps are in dungeon world pixels.
 signal world_tapped(world_pixel: Vector2)
+signal manipulated
 
 const TAP_SLOP := 8.0
 const DEAD_ZONE_FRACTION := 0.32
@@ -142,6 +143,7 @@ func _set_center(wanted: Vector2) -> void:
 
 
 func _pan(screen_delta: Vector2) -> void:
+	manipulated.emit()
 	_following = false
 	_follow_velocity = Vector2.ZERO
 	_manual_until_ms = Time.get_ticks_msec() + MANUAL_GRACE_MS
@@ -149,6 +151,7 @@ func _pan(screen_delta: Vector2) -> void:
 
 
 func _zoom_around(previous_pixel: Vector2, pixel: Vector2, wanted_zoom: float) -> void:
+	manipulated.emit()
 	_following = false
 	_follow_velocity = Vector2.ZERO
 	_manual_until_ms = Time.get_ticks_msec() + MANUAL_GRACE_MS

@@ -28,8 +28,8 @@ func _draw() -> void:
 				var normal := Vector2(dir)
 				var axis := Vector2(-normal.y, normal.x) * _cell * 0.5
 				var edge := center + normal * _cell * 0.5
-				var reach := normal * (7.5 if dir == Vector2i.UP else 5.5)
-				var dark := Color(_shadow, 0.42 if dir == Vector2i.UP else 0.30)
+				var reach := normal * 5.2
+				var dark := Color(_shadow, 0.34)
 				var clear := Color(_shadow, 0.0)
 				draw_polygon(
 					PackedVector2Array([edge - axis, edge + axis, edge + axis - reach, edge - axis - reach]),

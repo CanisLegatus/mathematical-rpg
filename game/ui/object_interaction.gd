@@ -9,6 +9,7 @@ var _description: Label
 var _inspect: Button
 var _back: Button
 var _art: TextureRect
+var _ambient: Node2D
 
 
 func _ready() -> void:
@@ -42,6 +43,7 @@ func _ready() -> void:
 	_art.custom_minimum_size = Vector2(192, 230)
 	_art.mouse_filter = MOUSE_FILTER_IGNORE
 	frame.add_child(_art)
+	_art.resized.connect(_refresh_ambient)
 	_description = DungeonStyle.label("", 15, DungeonStyle.PAPER)
 	_description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_description.custom_minimum_size.y = 56
@@ -65,6 +67,7 @@ func present(target: FieldObject, texture: Texture2D) -> void:
 	_description.text = "Вы подошли к объекту. Его можно осмотреть."
 	_inspect.disabled = false
 	show()
+	_refresh_ambient()
 	_inspect.grab_focus()
 
 
@@ -85,11 +88,37 @@ func inspect() -> void:
 			details = "На краях плиты видны углубления для подношений."
 	if object.biome == RoomCatalog.Biome.SPACEX:
 		details = FieldObject.SPACE_INSPECTIONS[object.kind]
+	elif object.biome == RoomCatalog.Biome.BEAVER:
+		details = FieldObject.BEAVER_INSPECTIONS[object.kind]
+	elif object.biome == RoomCatalog.Biome.LUMBER:
+		details = FieldObject.LUMBER_INSPECTIONS[object.kind]
+	elif object.biome == RoomCatalog.Biome.OUTCAST:
+		details = FieldObject.OUTCAST_INSPECTIONS[object.kind]
 	_description.text = details
 	_inspect.disabled = true
 	_back.grab_focus()
 
 
+func _refresh_ambient() -> void:
+	if _ambient != null:
+		_art.remove_child(_ambient)
+		_ambient.queue_free()
+		_ambient = null
+	if object == null or _art.texture == null or not is_visible_in_tree():
+		return
+	var texture_size := _art.texture.get_size()
+	if texture_size.x <= 0.0 or texture_size.y <= 0.0:
+		return
+	var unit := minf(_art.size.x / texture_size.x, _art.size.y / texture_size.y)
+	if unit <= 0.0:
+		return
+	_ambient = AmbientAnimations.object_effect(object.biome, object.kind, texture_size * unit, Color.WHITE, _art.texture)
+	if _ambient != null:
+		_ambient.position = _art.size * 0.5
+		_art.add_child(_ambient)
+
+
 func dismiss() -> void:
 	object = null
+	_refresh_ambient()
 	hide()

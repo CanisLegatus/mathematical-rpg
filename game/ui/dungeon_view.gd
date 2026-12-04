@@ -2,6 +2,7 @@ class_name DungeonView
 extends Control
 
 signal tile_tapped(cell: Vector2i)
+signal camera_manipulated
 
 const CELL := 32
 const MIN_VIEWPORT := Vector2(280, 416)
@@ -13,7 +14,7 @@ const ART_SCALE := float(CELL) / ART_CELL
 const RASTER := 2.0
 const STEP_SECONDS := 0.127
 const LIGHT_COLORS: Array[Color] = [
-	Color("#f2ad53"), Color("#efbc63"), Color("#e8bf60"), Color("#398fe8"), Color("#41bbeb")
+	Color("#f2ad53"), Color("#efbc63"), Color("#e8bf60"), Color("#398fe8"), Color("#41bbeb"), Color("#e6aa56"), Color("#ffce88"), Color("#a3d8bd")
 ]
 
 const SPACE_TONES: Array[Color] = [
@@ -26,7 +27,8 @@ const SPACE_TONES: Array[Color] = [
 var _last_map: DungeonMap
 var _tiles := TileMapLayer.new()
 var _motifs := TileMapLayer.new()
-var _deck_marks := Node2D.new()
+var _room_markings := RoomMarkings.new()
+var _has_wall_caps := false
 var _accent: Texture2D
 var _edges := FieldEdges.new()
 var _actors := Node2D.new()
@@ -37,6 +39,9 @@ var _hero := Sprite2D.new()
 var _enemy_sprites: Array[Sprite2D] = []
 var _decorations := Node2D.new()
 var _objects := Node2D.new()
+var _ambient_objects := Node2D.new()
+var _residents := Node2D.new()
+var _mist := OutcastMist.new()
 var _camera := ExplorationCamera.new()
 var _viewport := SubViewport.new()
 var _atlas: Texture2D
@@ -45,10 +50,12 @@ var _field_art: Texture2D
 var _base_texture_cell := ART_CELL
 var _targets: Dictionary[Sprite2D, Vector2] = {}
 var _motions: Dictionary[Sprite2D, Tween] = {}
-var _frames: Array[SpriteFrames] = []
+var _hero_route_rendering := false
+var _fixture_art: Array[Texture2D] = []
 var _biome := -1
 var _drag_fingers: Dictionary = {}
 var _mouse_dragging := false
+var pointer_exclusions: Array[Control] = []
 var _input_enabled := false
 
 
@@ -77,15 +84,18 @@ func _ready() -> void:
 	_actors.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	_viewport.add_child(_tiles)
 	_viewport.add_child(_motifs)
-	_deck_marks.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-	_viewport.add_child(_deck_marks)
+	_viewport.add_child(_room_markings)
 	_viewport.add_child(_edges)
 	_viewport.add_child(_decorations)
 	_viewport.add_child(_objects)
+	_viewport.add_child(_ambient_objects)
+	_viewport.add_child(_residents)
+	_viewport.add_child(_mist)
 	_viewport.add_child(_actors)
 	_viewport.add_child(_camera)
 	_camera.set_raster_scale(RASTER)
 	_camera.world_tapped.connect(_world_tapped)
+	_camera.manipulated.connect(func() -> void: camera_manipulated.emit())
 	_actors.add_child(_stairs)
 	_marker.polygon = PackedVector2Array([Vector2(-13, -13), Vector2(13, -13), Vector2(13, 13), Vector2(-13, 13)])
 	_marker.color = Color(0.28, 0.62, 0.63, 0.24)
@@ -138,12 +148,13 @@ func draw_state(world: WorldState, biome: int = 0) -> void:
 		sprite.visible = enemy.hp > 0
 		_move_sprite(sprite, _tile_position(enemy.cell), rebuilt)
 	var target := _tile_position(world.player.cell)
-	_move_sprite(_hero, target, rebuilt)
+	if rebuilt:
+		_hero_route_rendering = false
+	if not _hero_route_rendering:
+		_move_sprite(_hero, target, rebuilt)
 	if rebuilt:
 		_marker.position = target
 		_camera.reset_to(target, Rect2(Vector2.ZERO, Vector2(world.map.size * CELL)))
-	else:
-		_camera.track_player(target)
 
 
 func focus_on(cell: Vector2i) -> void:
@@ -155,6 +166,27 @@ func focus_on(cell: Vector2i) -> void:
 
 func _process(_delta: float) -> void:
 	_marker.position = _hero.position
+	_camera.track_player(_hero.position)
+	_mist.track(_hero.position)
+
+
+func hero_visual_position() -> Vector2:
+	return _hero.position
+
+
+func hero_is_tweening() -> bool:
+	return _motions.has(_hero)
+
+
+func set_hero_route_rendering(active: bool) -> void:
+	_hero_route_rendering = active
+	if not active:
+		_targets[_hero] = _hero.position
+
+
+func render_hero_route(position: Vector2) -> void:
+	_hero.position = position
+	_marker.position = position
 
 
 func _move_sprite(sprite: Sprite2D, target: Vector2, snap: bool) -> void:
@@ -207,11 +239,29 @@ func _set_tileset(biome: int) -> void:
 			for x in range(6):
 				base_source.create_tile(Vector2i(x, y))
 	base.add_source(base_source, 0)
+	var caps := _load_art("res://assets/rooms/%s-wallcaps.png" % key)
+	_has_wall_caps = base_frames and caps != null
+	if _has_wall_caps:
+		var walls := TileSetAtlasSource.new()
+		walls.texture = caps
+		walls.texture_region_size = base.tile_size
+		walls.use_texture_padding = true
+		walls.create_tile(Vector2i.ZERO)
+		walls.create_tile(Vector2i.RIGHT)
+		base.add_source(walls, 1)
+	if biome in [RoomCatalog.Biome.BEAVER, RoomCatalog.Biome.LUMBER, RoomCatalog.Biome.OUTCAST] and _accent != null:
+		var floors := TileSetAtlasSource.new()
+		floors.texture = _accent
+		floors.texture_region_size = base.tile_size
+		floors.use_texture_padding = true
+		for i in range(16):
+			floors.create_tile(Vector2i(i % 4, i / 4))
+		base.add_source(floors, 2)
 	_tiles.tile_set = base
 
 	_motifs.scale = Vector2.ONE * ART_SCALE
 	_motifs.tile_set = null
-	if _accent != null:
+	if _accent != null and biome != RoomCatalog.Biome.SPACEX:
 		var overlay := TileSet.new()
 		overlay.tile_size = Vector2i.ONE * ART_CELL
 		var overlays := TileSetAtlasSource.new()
@@ -221,19 +271,15 @@ func _set_tileset(biome: int) -> void:
 		for i in range(16):
 			var at := Vector2i(i % 4, i / 4)
 			overlays.create_tile(at)
-			overlays.get_tile_data(at, 0).modulate.a = 0.61 if biome == RoomCatalog.Biome.SPACEX else 0.84
+			overlays.get_tile_data(at, 0).modulate.a = 0.25 if biome == RoomCatalog.Biome.LUMBER else 0.54
 		overlay.add_source(overlays, 0)
 		_motifs.tile_set = overlay
 
 	_stairs.texture = _region(_atlas, 5, 0, _base_texture_cell)
 	_stairs.scale = _tiles.scale
-	_frames.clear()
-	for col in [6, 7]:
-		var bank := SpriteFrames.new()
-		bank.set_animation_speed(&"default", 9.0 if col == 6 else 5.0)
-		for y in range(4 if base_frames else 1):
-			bank.add_frame(&"default", _region(_atlas, col, y, _base_texture_cell))
-		_frames.append(bank)
+	_fixture_art.clear()
+	_fixture_art.append(_region(_atlas, 6, 0, _base_texture_cell))
+	_fixture_art.append(_region(_atlas, 7, 0, _base_texture_cell))
 
 
 func _region(atlas: Texture2D, col: int, row: int, square: int) -> AtlasTexture:
@@ -248,7 +294,7 @@ func _rebuild(world: WorldState) -> void:
 	_last_map = world.map
 	_tiles.clear()
 	_motifs.clear()
-	for layer in [_deck_marks, _decorations, _objects]:
+	for layer in [_decorations, _objects, _ambient_objects, _residents]:
 		for node in layer.get_children():
 			layer.remove_child(node)
 			node.queue_free()
@@ -259,12 +305,8 @@ func _rebuild(world: WorldState) -> void:
 	var map := world.map
 	_edges.setup(map, CELL, Color("#12101b"))
 	var glow := _make_glow(LIGHT_COLORS[_biome])
-	var large_marks: Dictionary[int, bool] = {}
-	if map.biome == RoomCatalog.Biome.SPACEX and _accent != null:
-		for object in map.objects:
-			var width: int = {0: 8, 12: 4, 15: 6}.get(object.kind, 0)
-			if width > 0 and _place_deck_mark(map, object, width):
-				large_marks[object.room_index] = true
+	_room_markings.setup(map)
+	_mist.setup(map, CELL)
 	for y in range(map.size.y):
 		for x in range(map.size.x):
 			var cell := Vector2i(x, y)
@@ -272,16 +314,26 @@ func _rebuild(world: WorldState) -> void:
 			var floor := map.is_surface(cell)
 			if not floor and not _borders_floor(map, cell):
 				continue
-			var column := (2 if variation < 53 else 3 if variation < 66 else 4) if floor else _wall_style(map, cell)
-			var treatment := 0 if floor or column == 1 else _straight_wall_orientation(map, cell)
-			var coords := Vector2i(column, 0)
-			if floor and map.biome == RoomCatalog.Biome.SPACEX and _base_texture_cell == ART_CELL:
-				coords = _space_floor_tile(map, cell, variation, coords)
-			_tiles.set_cell(cell, 0, coords, treatment)
-			if floor and map.room_floor_motifs.has(cell) and _motifs.tile_set != null \
-					and not large_marks.has(map.room_index_at.get(cell, -1)):
-				var profile := map.room_floor_motifs[cell]
-				_motifs.set_cell(cell, 0, Vector2i(profile % 4, profile / 4))
+			if floor:
+				var col := 2 if variation < 53 else 3 if variation < 66 else 4
+				var coords := Vector2i(col, 0)
+				if map.biome == RoomCatalog.Biome.SPACEX and _base_texture_cell == ART_CELL:
+					coords = _space_floor_tile(map, cell, variation, coords)
+				var terrain := _local_floor_index(map, cell, variation)
+				if terrain >= 0 and _tiles.tile_set.has_source(2):
+					_tiles.set_cell(cell, 2, Vector2i(terrain % 4, terrain / 4))
+				else:
+					_tiles.set_cell(cell, 0, coords)
+			else:
+				var wall_faces := _wall_faces(map, cell)
+				var single_face := wall_faces.size() == 1
+				var col := 0 if single_face else 1
+				var turn := _wall_cap_orientation(wall_faces[0]) if single_face else 0
+				_tiles.set_cell(cell, 1 if _has_wall_caps else 0, Vector2i(col, 0), turn)
+			if floor and map.room_floor_motifs.has(cell) and _motifs.tile_set != null:
+				var profile := RoomMarkings.material_index(map.biome, map.room_floor_motifs[cell])
+				if profile >= 0:
+					_motifs.set_cell(cell, 0, Vector2i(profile % 4, profile / 4))
 			if not floor and variation <= 6:
 				_place_furnishing(cell, variation, glow)
 
@@ -290,6 +342,8 @@ func _rebuild(world: WorldState) -> void:
 		if map.biome == RoomCatalog.Biome.SPACEX and not glow_bank.has(object.kind):
 			glow_bank[object.kind] = _make_glow(SPACE_TONES[object.kind])
 		_place_object(object, glow_bank.get(object.kind, glow))
+	if map.biome == RoomCatalog.Biome.BEAVER:
+		_place_beaver_residents(map)
 	_stairs.position = _tile_position(map.exit)
 	_goal.hide()
 	for sprite in _enemy_sprites:
@@ -307,31 +361,92 @@ func _rebuild(world: WorldState) -> void:
 		_enemy_sprites.append(sprite)
 
 
-func _place_deck_mark(map: DungeonMap, target: FieldObject, width: int) -> bool:
-	# A landing target or alignment stencil fits across several adjoining floor
-	# tiles. Shrink if the room outline cuts into its proposed footprint.
-	var center := target.footprint.position + Vector2i.ONE
-	for span in range(width, 3, -2):
-		var origin := center - Vector2i.ONE * (span >> 1)
-		var fits := true
-		for y in range(origin.y, origin.y + span):
-			for x in range(origin.x, origin.x + span):
-				if map.room_index_at.get(Vector2i(x, y), -1) != target.room_index:
-					fits = false
-					break
-			if not fits:
-				break
-		if not fits:
+func _place_beaver_residents(map: DungeonMap) -> void:
+	# Quiet scenery: never occupies a collision cell, takes a turn, or spawns an encounter.
+	var art := _load_art("res://assets/rooms/beaver-worker.png")
+	if art == null:
+		return
+	for object in map.objects:
+		if object.kind not in [2, 7, 12]:
 			continue
-		var mark := Sprite2D.new()
-		@warning_ignore("integer_division")
-		mark.texture = _region(_accent, target.kind % 4, target.kind / 4, ART_CELL)
-		mark.position = Vector2(center) * CELL
-		mark.scale = Vector2.ONE * (ART_SCALE * span)
-		mark.modulate.a = 0.46
-		_deck_marks.add_child(mark)
-		return true
-	return false
+		var chosen := Vector2i(-1, -1)
+		var best := INF
+		var anchor := object.footprint.get_center()
+		var local := object.footprint.grow(3)
+		for y in range(local.position.y, local.end.y):
+			for x in range(local.position.x, local.end.x):
+				var cell := Vector2i(x, y)
+				if cell == map.start or cell == map.exit or cell in map.enemy_spawns:
+					continue
+				if not map.is_floor(cell) or map.room_index_at.get(cell, -1) != object.room_index:
+					continue
+				var distance := (cell - anchor).length_squared()
+				if distance < 5 or map.adjacent_object(cell) != null:
+					continue
+				var rank := float(distance) + 2.0 * float(cell.x < anchor.x)
+				if rank < best:
+					best = rank
+					chosen = cell
+		if chosen.x < 0:
+			continue
+		var sprite := Sprite2D.new()
+		sprite.name = "BeaverResident"
+		sprite.texture = art
+		sprite.scale = Vector2.ONE * (ART_SCALE * 0.91)
+		sprite.position = _tile_position(chosen)
+		sprite.set_meta(&"cell", chosen)
+		_residents.add_child(sprite)
+
+
+func _local_floor_index(map: DungeonMap, cell: Vector2i, variation: int) -> int:
+	match map.biome:
+		RoomCatalog.Biome.BEAVER:
+			return _beaver_floor_index(map, cell, variation)
+		RoomCatalog.Biome.LUMBER:
+			# Daylit yards, bleached barn planks and warm stone service floors.
+			# Selection is by room finish only, never relative to a prop.
+			var kind := int(map.room_at.get(cell, -1))
+			if kind in [0, 2, 4, 15]:
+				return 0 if variation < 58 else 5
+			if kind in [9, 14]:
+				var room := int(map.room_index_at.get(cell, -1))
+				for side in DungeonMap.DIRECTIONS:
+					if map.room_index_at.get(cell + side, -1) != room:
+						return 14 # Meadow along the yard rim, plain track through the middle.
+				return 8 if variation < 64 else 2
+			if kind in [3, 5, 10]:
+				return 1
+			if kind in [11, 12]:
+				return 9
+			if kind in [1, 6, 7, 8, 13]:
+				return 7 if variation < 61 else 12
+		RoomCatalog.Biome.OUTCAST:
+			var kind := int(map.room_at.get(cell, -1))
+			if kind in [0, 2, 6, 8, 11]:
+				return 1 if variation < 58 else 15
+			if kind in [1, 4, 5, 9, 10, 15]:
+				return 7 if variation < 56 else 12
+			if kind in [3, 7, 12, 13, 14]:
+				return 0 if variation < 59 else 4
+	return -1
+
+
+func _beaver_floor_index(map: DungeonMap, cell: Vector2i, variation: int) -> int:
+	# A room's ground material is independent of its movable prop and footprint:
+	# damp decks read differently from dirt stores and the dry plank workshops.
+	var kind := map.room_at.get(cell, -1) as int
+	match kind:
+		0, 9, 11, 15:
+			return 3 if variation < 60 else 12
+		8:
+			return 2 if variation < 56 else 14
+		1, 2, 4, 6, 7, 12, 13:
+			return 1 if variation < 59 else 9
+		3, 5, 14:
+			return 0 if variation < 57 else 13
+		10:
+			return 0 if variation < 54 else 8
+	return -1
 
 
 func _space_floor_tile(map: DungeonMap, cell: Vector2i, variation: int, fallback: Vector2i) -> Vector2i:
@@ -340,7 +455,7 @@ func _space_floor_tile(map: DungeonMap, cell: Vector2i, variation: int, fallback
 	match kind:
 		0, 1, 2: material = 0 # Landing apron and carbon-ceramic hardware
 		4, 5, 6, 7, 8, 13: material = 1 # Assembly, charging, robotics and media
-		9, 10: material = 2 # Below-ground transit
+		10: material = 2 # Service trenches inside the excavation chamber
 		14, 15: material = 3 # Laboratories
 	if material < 0:
 		return fallback
@@ -348,40 +463,33 @@ func _space_floor_tile(map: DungeonMap, cell: Vector2i, variation: int, fallback
 	return Vector2i((material % 2) * 3 + variant, 1 + (material >> 1))
 
 
-func _wall_style(map: DungeonMap, cell: Vector2i) -> int:
-	# Continue a straight border until it turns or ends; accents go at
-	# corners and door transitions rather than interrupting the line randomly.
-	var n := map.is_surface(cell + Vector2i.UP)
-	var s := map.is_surface(cell + Vector2i.DOWN)
-	var w := map.is_surface(cell + Vector2i.LEFT)
-	var e := map.is_surface(cell + Vector2i.RIGHT)
-	return 1 if (n or s) and (w or e) else 0
+func _wall_faces(map: DungeonMap, cell: Vector2i) -> Array[Vector2i]:
+	var faces: Array[Vector2i] = []
+	for side in DungeonMap.DIRECTIONS:
+		if map.is_surface(cell + side):
+			faces.append(side)
+	return faces
 
 
-func _straight_wall_orientation(map: DungeonMap, cell: Vector2i) -> int:
-	# Continue the slab coursing around a vertical span instead of stamping
-	# the same horizontally scored wall on every side of the room.
-	if (map.is_surface(cell + Vector2i.LEFT) or map.is_surface(cell + Vector2i.RIGHT)) 			and not map.is_surface(cell + Vector2i.UP) and not map.is_surface(cell + Vector2i.DOWN):
-		return TileSetAtlasSource.TRANSFORM_TRANSPOSE | TileSetAtlasSource.TRANSFORM_FLIP_H
-	return 0
+func _wall_cap_orientation(face: Vector2i) -> int:
+	# The atlas straight cap is drawn with its room-facing seam facing south.
+	match face:
+		Vector2i.UP:
+			return TileSetAtlasSource.TRANSFORM_FLIP_V
+		Vector2i.LEFT:
+			return TileSetAtlasSource.TRANSFORM_TRANSPOSE | TileSetAtlasSource.TRANSFORM_FLIP_H
+		Vector2i.RIGHT:
+			return TileSetAtlasSource.TRANSFORM_TRANSPOSE
+		_:
+			return 0
 
 
 func _place_furnishing(cell: Vector2i, variant: int, glow: GradientTexture2D) -> void:
-	var decoration := AnimatedSprite2D.new()
 	var is_light := variant < 5
-	var at := _tile_position(cell)
-	if is_light:
-		var light := Sprite2D.new()
-		light.texture = glow
-		light.position = at
-		_decorations.add_child(light)
-		decoration.frame_changed.connect(_pulse_light.bind(decoration, light))
-	decoration.sprite_frames = _frames[0 if is_light else 1]
-	decoration.position = at
-	decoration.scale = _tiles.scale
-	_decorations.add_child(decoration)
-	decoration.play()
-	decoration.set_frame_and_progress(variant % decoration.sprite_frames.get_frame_count(&"default"), float((cell.x + cell.y) % 7) / 7.0)
+	var art := _fixture_art[0 if is_light else 1]
+	var fixture := AmbientAnimations.fixture(art, _biome, is_light, CELL, glow if is_light else null)
+	fixture.position = _tile_position(cell)
+	_decorations.add_child(fixture)
 
 
 func object_texture(object: FieldObject) -> Texture2D:
@@ -408,10 +516,10 @@ func _place_object(object: FieldObject, glow: GradientTexture2D) -> void:
 	prop.scale = Vector2(footprint) * (ART_SCALE * 0.5)
 	_objects.add_child(prop)
 
-
-func _pulse_light(prop: AnimatedSprite2D, glow: Sprite2D) -> void:
-	const LEVELS: Array[float] = [0.79, 1.0, 0.89, 0.96]
-	glow.modulate.a = LEVELS[prop.frame % LEVELS.size()]
+	var effect := AmbientAnimations.object_effect(object.biome, object.kind, Vector2(footprint) * CELL, Color.WHITE, art)
+	if effect != null:
+		effect.position = center
+		_ambient_objects.add_child(effect)
 
 
 func _make_glow(hue: Color) -> GradientTexture2D:
@@ -444,6 +552,14 @@ func _world_tapped(pixel: Vector2) -> void:
 		tile_tapped.emit(_tiles.local_to_map(_tiles.to_local(pixel)))
 
 
+func _over_hud(position_in_viewport: Vector2) -> bool:
+	for control in pointer_exclusions:
+		if control.is_visible_in_tree() and Rect2(Vector2.ZERO, control.size).has_point(
+				control.get_global_transform_with_canvas().affine_inverse() * position_in_viewport):
+			return true
+	return false
+
+
 func _input(event: InputEvent) -> void:
 	if not is_visible_in_tree() or event.device == InputEvent.DEVICE_ID_EMULATION:
 		return
@@ -454,14 +570,14 @@ func _input(event: InputEvent) -> void:
 	var inside := Rect2(Vector2.ZERO, size).has_point(pixel)
 	if event is InputEventScreenTouch:
 		if event.pressed:
-			if not inside and _drag_fingers.is_empty():
+			if _over_hud(event.position) or (not inside and _drag_fingers.is_empty()):
 				return
 			_drag_fingers[event.index] = true
 		elif not _drag_fingers.has(event.index):
 			return
 		else:
 			_drag_fingers.erase(event.index)
-			if not inside:
+			if not inside or _over_hud(event.position):
 				# Preserve multi-finger ownership, but disallow an outside tap.
 				pointer.canceled = true
 	elif event is InputEventScreenDrag:
@@ -470,21 +586,21 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton:
 		if event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_RIGHT]:
 			if event.pressed:
-				if not inside:
+				if not inside or _over_hud(event.position):
 					return
 				_mouse_dragging = true
 			elif not _mouse_dragging:
 				return
 			else:
 				_mouse_dragging = false
-				if not inside:
+				if not inside or _over_hud(event.position):
 					pointer.canceled = true
-		elif not inside:
+		elif not inside or _over_hud(event.position):
 			return
 	elif event is InputEventMouseMotion:
 		if not _mouse_dragging:
 			return
-	elif not inside:
+	elif not inside or _over_hud(event.position):
 		return
 	if _camera.handle_pointer(pointer, pixel * Vector2(_viewport.size) / size):
 		get_viewport().set_input_as_handled()

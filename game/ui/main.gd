@@ -5,6 +5,9 @@ const DUNGEON: DungeonSettings = preload("res://data/dungeon.tres")
 const ARITHMETIC: MathSettings = preload("res://data/arithmetic.tres")
 const SKELETON: EnemyProfile = preload("res://data/skeleton.tres")
 const ELITE: EnemyProfile = preload("res://data/elite.tres")
+# Acceleration/deceleration consume only the ends of the full path.
+const ROUTE_CELL_SECONDS := 0.118
+const ROUTE_RAMP_FRACTION := 0.34
 const DIRECTIONS_BY_KEY: Dictionary = {
 	KEY_W: Vector2i.UP, KEY_UP: Vector2i.UP,
 	KEY_S: Vector2i.DOWN, KEY_DOWN: Vector2i.DOWN,
@@ -14,7 +17,16 @@ const DIRECTIONS_BY_KEY: Dictionary = {
 
 var _turns: TurnSystem
 var _menu: VBoxContainer
-var _game: VBoxContainer
+var _game: Control
+var _hud: Control
+var _hud_chip: Button
+var _stats_panel: PanelContainer
+var _stats_grid: GridContainer
+var _menu_button: Button
+var _context: VBoxContainer
+var _toast: PanelContainer
+var _toast_label: Label
+var _toast_timer: Timer
 var _battle: BattleView
 var _dungeon_view: DungeonView
 var _seed_input: LineEdit
@@ -24,15 +36,21 @@ var _floor_label: Label
 var _floor_seed: Label
 var _health_label: Label
 var _experience_label: Label
-var _stats: Label
 var _status: Label
 var _health: ProgressBar
 var _experience: ProgressBar
 var _feedback: String = ""
 var _preview_biome := -1
 var _path: Array[Vector2i] = []
-var _stepper := Timer.new()
-var _preview_steps := 0
+var _route_active := false
+var _route_first := true
+var _segment_accelerates := false
+var _segment_brakes := false
+var _segment_elapsed := 0.0
+var _segment_duration := 0.0
+var _segment_start := Vector2.ZERO
+var _segment_end := Vector2.ZERO
+var _pending_manual := Vector2i.ZERO
 var _room_bar: HBoxContainer
 var _room_label: Label
 var _focus_room := 0
@@ -59,9 +77,6 @@ func _ready() -> void:
 	add_child(_object_view)
 	_object_view.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_object_view.closed.connect(_close_object)
-	_stepper.wait_time = 0.142
-	_stepper.timeout.connect(_step_route)
-	add_child(_stepper)
 
 
 func _build_menu() -> void:
@@ -109,104 +124,209 @@ func _build_menu() -> void:
 		var button := DungeonStyle.button(ExplorationMap.NAMES[biome], 46, 13)
 		button.size_flags_horizontal = SIZE_EXPAND_FILL
 		button.pressed.connect(_start_preview.bind(biome))
-		if biome == RoomCatalog.Biome.SPACEX:
-			entry.add_child(button)
-		else:
-			biomes.add_child(button)
+		biomes.add_child(button)
 	var keys: Label = DungeonStyle.label("Тап по клетке · свайп и щипок для камеры", 13, DungeonStyle.MUTED)
 	keys.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_menu.add_child(keys)
 
 
 func _build_exploration() -> void:
-	_game = DungeonStyle.column(12)
+	_game = Control.new()
+	_game.mouse_filter = MOUSE_FILTER_IGNORE
 	add_child(_game)
 	_game.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	_game.offset_left = 18
-	_game.offset_right = -18
-	_game.offset_top = 13
-	_game.offset_bottom = -15
 	_game.hide()
+	_dungeon_view = DungeonView.new()
+	_game.add_child(_dungeon_view)
+	_dungeon_view.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_dungeon_view.tile_tapped.connect(_route_to)
+	_dungeon_view.camera_manipulated.connect(_cancel_route)
 
-	var banner := HBoxContainer.new()
-	banner.alignment = BoxContainer.ALIGNMENT_BEGIN
-	_game.add_child(banner)
-	_floor_label = DungeonStyle.label("", 29, DungeonStyle.PAPER, true)
-	_floor_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hud = Control.new()
+	_hud.mouse_filter = MOUSE_FILTER_IGNORE
+	_game.add_child(_hud)
+	_hud.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+
+	_hud_chip = _overlay_button("", 72)
+	_hud_chip.tooltip_text = "Характеристики героя"
+	_hud.add_child(_hud_chip)
+	_hud_chip.set_anchor_and_offset(SIDE_LEFT, 0, 12)
+	_hud_chip.set_anchor_and_offset(SIDE_TOP, 0, 12)
+	_hud_chip.set_anchor_and_offset(SIDE_RIGHT, 0, 213)
+	_hud_chip.set_anchor_and_offset(SIDE_BOTTOM, 0, 84)
+	_hud_chip.pressed.connect(func() -> void: _set_stats(not _stats_panel.visible))
+	var vitals := DungeonStyle.column(3)
+	_hud_chip.add_child(vitals)
+	vitals.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	vitals.offset_left = 10
+	vitals.offset_right = -10
+	vitals.offset_top = 7
+	vitals.offset_bottom = -7
+	_floor_label = DungeonStyle.label("", 13, DungeonStyle.PAPER, true)
 	_floor_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	banner.add_child(_floor_label)
-	_floor_seed = DungeonStyle.label("", 13, DungeonStyle.GOLD)
-	_floor_seed.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	banner.add_child(_floor_seed)
-	var leave := DungeonStyle.button("Меню", 40, 13)
-	leave.pressed.connect(_return_to_menu)
-	banner.add_child(leave)
+	vitals.add_child(_floor_label)
+	var hp_line := HBoxContainer.new()
+	vitals.add_child(hp_line)
+	hp_line.add_child(DungeonStyle.label("♥", 16, Color("#f29280")))
+	_health_label = DungeonStyle.label("", 16, DungeonStyle.PAPER, true)
+	_health_label.size_flags_horizontal = SIZE_EXPAND_FILL
+	hp_line.add_child(_health_label)
+	hp_line.add_child(DungeonStyle.label("⌄", 14, DungeonStyle.GOLD))
+	_health = DungeonStyle.bar(Color("#e67b6e"), 5)
+	vitals.add_child(_health)
+	vitals.mouse_filter = MOUSE_FILTER_IGNORE
+	hp_line.mouse_filter = MOUSE_FILTER_IGNORE
+	_health.mouse_filter = MOUSE_FILTER_IGNORE
 
-	var status_frame := PanelContainer.new()
-	status_frame.add_theme_stylebox_override("panel", DungeonStyle.box(DungeonStyle.PANEL, DungeonStyle.LINE, 10))
-	_game.add_child(status_frame)
-	var status_layout: VBoxContainer = DungeonStyle.column(7)
-	status_frame.add_child(status_layout)
-	var meters := HBoxContainer.new()
-	meters.add_theme_constant_override("separation", 12)
-	status_layout.add_child(meters)
-	var health_column: VBoxContainer = DungeonStyle.column(4)
-	health_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	meters.add_child(health_column)
-	_health_label = DungeonStyle.label("", 14)
-	health_column.add_child(_health_label)
-	_health = DungeonStyle.bar(DungeonStyle.RED, 6)
-	health_column.add_child(_health)
-	var experience_column: VBoxContainer = DungeonStyle.column(4)
-	experience_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	meters.add_child(experience_column)
-	_experience_label = DungeonStyle.label("", 14)
-	experience_column.add_child(_experience_label)
-	_experience = DungeonStyle.bar(DungeonStyle.GOLD, 6)
-	experience_column.add_child(_experience)
-	_stats = DungeonStyle.label("", 13, DungeonStyle.MUTED)
-	status_layout.add_child(_stats)
+	_menu_button = _overlay_button("☰", 46, 22)
+	_menu_button.tooltip_text = "Вернуться в главное меню"
+	_hud.add_child(_menu_button)
+	_menu_button.set_anchors_and_offsets_preset(PRESET_TOP_RIGHT)
+	_menu_button.offset_left = -58
+	_menu_button.offset_right = -12
+	_menu_button.offset_top = 12
+	_menu_button.offset_bottom = 58
+	_menu_button.pressed.connect(_return_to_menu)
 
 	_room_bar = HBoxContainer.new()
 	_room_bar.add_theme_constant_override("separation", 6)
-	var previous := DungeonStyle.button("‹", 38, 21)
+	var previous := _overlay_button("‹", 44, 21)
 	previous.tooltip_text = "Предыдущая комната витрины"
 	previous.pressed.connect(_switch_room.bind(-1))
 	_room_bar.add_child(previous)
-	_room_label = DungeonStyle.label("", 14, DungeonStyle.GOLD, true)
-	_room_label.size_flags_horizontal = SIZE_EXPAND_FILL
+	var room_badge := PanelContainer.new()
+	room_badge.size_flags_horizontal = SIZE_EXPAND_FILL
+	room_badge.add_theme_stylebox_override("panel", _overlay_box(Color("#11191de8"), Color("#80633b"), 5))
+	_room_bar.add_child(room_badge)
+	_room_label = DungeonStyle.label("", 13, DungeonStyle.GOLD, true)
 	_room_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_room_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_room_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_room_bar.add_child(_room_label)
-	var next := DungeonStyle.button("›", 38, 21)
+	room_badge.add_child(_room_label)
+	var next := _overlay_button("›", 44, 21)
 	next.tooltip_text = "Следующая комната витрины"
 	next.pressed.connect(_switch_room.bind(1))
 	_room_bar.add_child(next)
-	_game.add_child(_room_bar)
+	_hud.add_child(_room_bar)
+	_room_bar.set_anchors_and_offsets_preset(PRESET_TOP_WIDE)
+	_room_bar.offset_left = 12
+	_room_bar.offset_right = -12
+	_room_bar.offset_top = 92
+	_room_bar.offset_bottom = 136
 
-	_dungeon_view = DungeonView.new()
-	_game.add_child(_dungeon_view)
-	_dungeon_view.tile_tapped.connect(_route_to)
-	var footer := HBoxContainer.new()
-	footer.custom_minimum_size.y = 48
-	footer.add_theme_constant_override("separation", 6)
-	_game.add_child(footer)
-	_status = DungeonStyle.label("", 14, DungeonStyle.GOLD)
-	_status.size_flags_horizontal = SIZE_EXPAND_FILL
-	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	footer.add_child(_status)
-	_object_button = DungeonStyle.button("Взаимодействовать", 46, 14)
+	_context = DungeonStyle.column(5)
+	_hud.add_child(_context)
+	_context.set_anchors_and_offsets_preset(PRESET_BOTTOM_RIGHT)
+	_context.offset_left = -206
+	_context.offset_right = -12
+	_context.offset_top = -101
+	_context.offset_bottom = -14
+	var context_badge := PanelContainer.new()
+	context_badge.add_theme_stylebox_override("panel", _overlay_box(Color("#11191de8"), Color("#6a5132"), 6))
+	_context.add_child(context_badge)
+	_status = DungeonStyle.label("", 13, DungeonStyle.PAPER)
+	_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	context_badge.add_child(_status)
+	_object_button = _overlay_button("Осмотреть", 46, 16, true)
 	_object_button.pressed.connect(_open_nearby_object)
-	footer.add_child(_object_button)
-	_object_button.hide()
+	_context.add_child(_object_button)
+	_context.hide()
+	_toast = PanelContainer.new()
+	_toast.mouse_filter = MOUSE_FILTER_IGNORE
+	_toast.add_theme_stylebox_override("panel", _overlay_box(Color("#10171be8"), Color("#80633b"), 7))
+	_hud.add_child(_toast)
+	_toast.set_anchors_and_offsets_preset(PRESET_CENTER_TOP)
+	_toast.offset_left = -158
+	_toast.offset_right = 158
+	_toast.offset_top = 92
+	_toast.offset_bottom = 122
+	_toast_label = DungeonStyle.label("", 13, DungeonStyle.PAPER)
+	_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_toast.add_child(_toast_label)
+	_toast.hide()
+	_toast_timer = Timer.new()
+	_toast_timer.one_shot = true
+	_toast_timer.timeout.connect(_toast.hide)
+	_hud.add_child(_toast_timer)
+
+	_stats_panel = PanelContainer.new()
+	_stats_panel.add_theme_stylebox_override("panel", _overlay_box(Color("#10171bf8"), Color("#a38254"), 13))
+	_hud.add_child(_stats_panel)
+	_stats_panel.set_anchors_and_offsets_preset(PRESET_BOTTOM_WIDE)
+	_stats_panel.offset_left = 12
+	_stats_panel.offset_right = -12
+	_stats_panel.offset_top = -213
+	_stats_panel.offset_bottom = -14
+	var details := DungeonStyle.column(6)
+	_stats_panel.add_child(details)
+	var heading := HBoxContainer.new()
+	details.add_child(heading)
+	var hero_title := DungeonStyle.label("Герой", 24, DungeonStyle.PAPER, true)
+	hero_title.size_flags_horizontal = SIZE_EXPAND_FILL
+	heading.add_child(hero_title)
+	var close := _overlay_button("×", 44, 21)
+	close.tooltip_text = "Закрыть характеристики"
+	close.pressed.connect(_set_stats.bind(false))
+	heading.add_child(close)
+	_experience_label = DungeonStyle.label("", 14, DungeonStyle.MUTED)
+	details.add_child(_experience_label)
+	_experience = DungeonStyle.bar(DungeonStyle.GOLD, 4)
+	details.add_child(_experience)
+	_stats_grid = GridContainer.new()
+	_stats_grid.columns = 2
+	_stats_grid.add_theme_constant_override("h_separation", 14)
+	_stats_grid.add_theme_constant_override("v_separation", 6)
+	details.add_child(_stats_grid)
+	for i in range(4):
+		var stat := DungeonStyle.label("", 14, DungeonStyle.PAPER)
+		stat.size_flags_horizontal = SIZE_EXPAND_FILL
+		_stats_grid.add_child(stat)
+	_floor_seed = DungeonStyle.label("", 12, DungeonStyle.MUTED)
+	details.add_child(_floor_seed)
+	_stats_panel.hide()
+
+	# The map uses _input for camera gestures; reserve overlay controls before
+	# that stage consumes a tap and prevents normal Control handling.
+	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _room_bar, _context, _stats_panel])
+
+
+func _show_toast(message: String) -> void:
+	if message.is_empty() or _turns.phase != TurnSystem.Phase.PLAYER:
+		return
+	_toast_label.text = message
+	_toast.offset_top = 144 if _preview_biome >= 0 else 92
+	_toast.offset_bottom = _toast.offset_top + 32
+	_toast.show()
+	_toast_timer.start(3.0)
+
+
+func _set_stats(open: bool) -> void:
+	_stats_panel.visible = open
+	_context.visible = not open and _object_button.visible
+
+
+static func _overlay_box(fill: Color, stroke: Color, padding: int) -> StyleBoxFlat:
+	var style := DungeonStyle.box(fill, stroke, padding)
+	style.set_corner_radius_all(10)
+	return style
+
+
+static func _overlay_button(caption: String, height: int, font_size: int = 15, accent: bool = false) -> Button:
+	var button := DungeonStyle.button(caption, height, font_size)
+	button.custom_minimum_size.x = 44
+	button.add_theme_stylebox_override("normal", _overlay_box(Color("#39281aef") if accent else Color("#10171bed"), Color("#b58d57") if accent else Color("#98764b"), 6))
+	button.add_theme_stylebox_override("hover", _overlay_box(Color("#473221"), DungeonStyle.GOLD, 6))
+	button.add_theme_stylebox_override("pressed", _overlay_box(Color("#573d26"), DungeonStyle.GOLD, 6))
+	return button
 
 
 func _start_preview(biome: int) -> void:
-	_cancel_route()
+	_set_stats(false)
+	_toast.hide()
+	_reset_route_motion()
 	_preview_biome = biome
-	_preview_steps = 0
 	_focus_room = 0
 	var world := WorldState.new(0, BALANCE, DUNGEON, SKELETON, ELITE)
 	world.map = RoomDungeon.generate(biome, 1, 20261204, true)
@@ -249,7 +369,7 @@ func _select_showcase_room(index: int) -> void:
 			if d < distance:
 				distance = d
 				dest = cell
-	_cancel_route()
+	_reset_route_motion()
 	_focus_room = index
 	world.player.cell = dest
 	_dungeon_view.focus_on(dest)
@@ -282,7 +402,9 @@ func _close_object() -> void:
 
 
 func _return_to_menu() -> void:
-	_cancel_route()
+	_set_stats(false)
+	_toast.hide()
+	_reset_route_motion()
 	_object_view.dismiss()
 	_dungeon_view.set_input_enabled(false)
 	_battle.dismiss()
@@ -294,30 +416,36 @@ func _return_to_menu() -> void:
 
 
 func _cancel_route() -> void:
+	# The current logical turn is already committed. Let that sprite reach its
+	# tile, but never execute any more queued steps after an interruption.
 	_path.clear()
-	_stepper.stop()
+	_pending_manual = Vector2i.ZERO
 	_dungeon_view.mark_destination(ExplorationMap.INVALID)
 
 
+func _reset_route_motion() -> void:
+	_cancel_route()
+	_route_active = false
+	_dungeon_view.set_hero_route_rendering(false)
+
+
 func _route_to(cell: Vector2i) -> void:
-	if _object_view.object != null:
-		return
-	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+	if _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
 	_cancel_route()
 	_path = ExplorationMap.route(_turns.world, cell)
 	if _path.is_empty():
 		return
 	_dungeon_view.mark_destination(cell)
-	_step_route()
-	if not _path.is_empty():
-		_stepper.start()
+	_route_first = not _route_active or _segment_brakes
+	if not _route_active and not _dungeon_view.hero_is_tweening():
+		_step_route()
 
 
 func _step_route() -> void:
-	if _object_view.object != null:
+	if _route_active or _dungeon_view.hero_is_tweening():
 		return
-	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or _path.is_empty():
+	if _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or _path.is_empty():
 		_cancel_route()
 		return
 	var world := _turns.world
@@ -327,17 +455,83 @@ func _step_route() -> void:
 	if not DungeonMap.DIRECTIONS.has(direction) or not map.is_floor(target):
 		_cancel_route()
 		return
+	_segment_start = _dungeon_view.hero_visual_position()
+	_segment_accelerates = _route_first
+	_route_first = false
+	_dungeon_view.set_hero_route_rendering(true)
 	_move(direction)
-	if _path.is_empty() or _turns.phase != TurnSystem.Phase.PLAYER or world.map != map:
+	if world.map != map or world.player.cell != target:
+		# A combat action may start without moving, or stairs rebuild the view.
+		_reset_route_motion()
+		return
+	if _turns.phase != TurnSystem.Phase.PLAYER:
 		_cancel_route()
+	_segment_end = _dungeon_view._tile_position(target)
+	_segment_brakes = _path.is_empty()
+	_segment_duration = ROUTE_CELL_SECONDS / _route_speed_area(_segment_accelerates, _segment_brakes)
+	_segment_elapsed = 0.0
+	_route_active = true
+
+
+func _process(delta: float) -> void:
+	_advance_route(delta)
+
+
+func _advance_route(delta: float) -> void:
+	var remaining := delta
+	while true:
+		if not _route_active:
+			if _dungeon_view.hero_is_tweening():
+				return
+			if _path.is_empty():
+				if _pending_manual != Vector2i.ZERO:
+					var direction := _pending_manual
+					_pending_manual = Vector2i.ZERO
+					_move(direction)
+				return
+			_step_route()
+			if not _route_active:
+				return
+		var used := minf(remaining, _segment_duration - _segment_elapsed)
+		_segment_elapsed += used
+		remaining -= used
+		var progress := _route_progress(_segment_elapsed / _segment_duration, _segment_accelerates, _segment_brakes)
+		_dungeon_view.render_hero_route(_segment_start.lerp(_segment_end, progress))
+		if _segment_elapsed < _segment_duration - 0.000001:
+			return
+		_dungeon_view.render_hero_route(_segment_end)
+		_route_active = false
+		_dungeon_view.set_hero_route_rendering(false)
+		if _path.is_empty():
+			_dungeon_view.mark_destination(ExplorationMap.INVALID)
+		# Keep leftover frame time at a tile boundary instead of inserting a
+		# pause. Corners go through the tile center without slowing down.
+
+
+static func _route_speed_area(accelerate: bool, brake: bool) -> float:
+	return 1.0 - 0.5 * ROUTE_RAMP_FRACTION * (float(accelerate) + float(brake))
+
+
+static func _route_progress(time: float, accelerate: bool, brake: bool) -> float:
+	var t := clampf(time, 0.0, 1.0)
+	var distance := t
+	if accelerate:
+		var ramp := minf(t, ROUTE_RAMP_FRACTION)
+		distance -= ramp - ramp * ramp / (2.0 * ROUTE_RAMP_FRACTION)
+	if brake and t > 1.0 - ROUTE_RAMP_FRACTION:
+		var ramp := t - (1.0 - ROUTE_RAMP_FRACTION)
+		distance -= ramp * ramp / (2.0 * ROUTE_RAMP_FRACTION)
+	return clampf(distance / _route_speed_area(accelerate, brake), 0.0, 1.0)
 
 
 func _start() -> void:
+	_set_stats(false)
+	_toast.hide()
 	var code: String = _seed_input.text.strip_edges()
 	if not code.is_empty() and (not code.is_valid_int() or code.to_int() < -2147483648 or code.to_int() > 2147483647):
 		_menu_summary.text = "Введите целое число от −2 147 483 648 до 2 147 483 647."
 		return
-	_cancel_route()
+	_reset_route_motion()
 	_preview_biome = -1
 	_seed_input.release_focus()
 	_seed_input.text = ""
@@ -358,9 +552,9 @@ func _move(direction: Vector2i) -> void:
 		var target := _turns.world.player.cell + direction
 		if _turns.world.map.is_floor(target):
 			_turns.world.player.cell = target
-			_preview_steps += 1
 			_feedback = "Лестница · выход отключён в режиме осмотра" if target == _turns.world.map.exit else ""
 			_refresh()
+			_show_toast(_feedback)
 		return
 	var previous_floor: int = _turns.world.floor_number
 	if _turns.move(direction, Time.get_ticks_msec()):
@@ -368,6 +562,7 @@ func _move(direction: Vector2i) -> void:
 		if _turns.world.floor_number != previous_floor:
 			_feedback = "Вы спустились глубже и перевели дух."
 		_refresh()
+		_show_toast(_feedback)
 
 
 func _choose(action: CombatSystem.Action) -> void:
@@ -385,6 +580,7 @@ func _answer(input: String) -> void:
 	if _turns.world.floor_number != previous_floor:
 		_feedback += " Новый этаж."
 	_refresh()
+	_show_toast(_feedback)
 
 
 func _round_description(result: CombatSystem.Round) -> String:
@@ -425,6 +621,9 @@ func _refresh() -> void:
 		return
 	var full_combat: bool = _turns.phase == TurnSystem.Phase.COMBAT and not _turns.combat.quick
 	_game.visible = not full_combat
+	_hud.visible = _turns.phase == TurnSystem.Phase.PLAYER
+	if not _hud.visible:
+		_set_stats(false)
 	_dungeon_view.set_input_enabled(_turns.phase == TurnSystem.Phase.PLAYER)
 	if not full_combat:
 		var shown_biome := maxi(world.map.biome, 0)
@@ -437,21 +636,23 @@ func _refresh() -> void:
 				_focus_room = world.map.room_types.find(current_type)
 			var title := RoomCatalog.title(shown_biome, current_type)
 			_room_label.text = "%02d/16  %s" % [_focus_room + 1, title if not title.is_empty() else "Коридор"]
-		_floor_label.add_theme_font_size_override("font_size", 21 if _preview_biome >= 0 else 19)
 		_floor_seed.text = "" if _preview_biome >= 0 else "Код %d" % world.seed_value
-		_health_label.text = "Здоровье  %d/%d" % [player.hp, player.max_hp]
+		_health_label.text = " %d / %d" % [player.hp, player.max_hp]
 		_experience_label.text = "Ур. %d    Опыт %d/%d" % [player.level, player.experience, player.experience_target]
-		_stats.text = "Сила %d     Защита %d     Ловкость %d     Интеллект %d" % [player.strength, player.defense, player.agility, player.intellect]
+		var stat_names := ["Сила", "Защита", "Ловкость", "Интеллект"]
+		var stat_values := [player.strength, player.defense, player.agility, player.intellect]
+		for i in range(stat_names.size()):
+			(_stats_grid.get_child(i) as Label).text = "%s   %d" % [stat_names[i], stat_values[i]]
 		_health.max_value = player.max_hp
 		_health.value = player.hp
 		_experience.max_value = player.experience_target
 		_experience.value = player.experience
-		_status.text = _feedback if not _feedback.is_empty() else "Шагов %d" % (_preview_steps if _preview_biome >= 0 else _turns.turn_count)
 		_dungeon_view.draw_state(world, shown_biome)
 		var adjacent := _nearby_object()
 		_object_button.visible = adjacent != null
+		_context.visible = adjacent != null and not _stats_panel.visible
 		if adjacent != null:
-			_status.text = "Рядом: " + adjacent.display_name()
+			_status.text = adjacent.display_name()
 			_object_button.tooltip_text = adjacent.display_name()
 	if _turns.phase == TurnSystem.Phase.COMBAT:
 		_battle.present(_turns.combat, player, _feedback)
@@ -475,9 +676,16 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if _turns.phase == TurnSystem.Phase.COMBAT:
 		_combat_key(key)
+	elif key.keycode == KEY_ESCAPE and _stats_panel.visible:
+		_set_stats(false)
+		get_viewport().set_input_as_handled()
 	elif DIRECTIONS_BY_KEY.has(key.physical_keycode):
 		_cancel_route()
-		_move(DIRECTIONS_BY_KEY[key.physical_keycode])
+		var direction: Vector2i = DIRECTIONS_BY_KEY[key.physical_keycode]
+		if _route_active or _dungeon_view.hero_is_tweening():
+			_pending_manual = direction
+		else:
+			_move(direction)
 		get_viewport().set_input_as_handled()
 
 

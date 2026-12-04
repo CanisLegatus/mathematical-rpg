@@ -63,6 +63,12 @@ func _run() -> void:
 	world = game._turns.world
 	map = world.map
 	_check(map.objects.size() == 16, "Fifth biome is missing objects")
+	var expected_effects := 0
+	for object in map.objects:
+		if not AmbientAnimations.recipe(object.biome, object.kind).is_empty():
+			expected_effects += 1
+	_check(expected_effects > 6 and game._dungeon_view._ambient_objects.get_child_count() == expected_effects,
+		"Map effects are registered separately on the appropriate objects")
 	var expected_cars := {4: "Tesla Model 3", 6: "Cybertruck у Supercharger", 9: "Tesla Model Y на станции Loop"}
 	for kind in expected_cars:
 		_check(map.objects[kind].display_name() == expected_cars[kind],
@@ -77,6 +83,8 @@ func _run() -> void:
 		game._refresh()
 		game._object_button.pressed.emit()
 		_check(game._object_view.object == object and game._object_view.visible, "Wrong SpaceX object opened")
+		_check((game._object_view._ambient != null) == not AmbientAnimations.recipe(object.biome, object.kind).is_empty(),
+			"Interaction scene does not show the same optical components")
 		game._object_view._inspect.pressed.emit()
 		_check(game._object_view._description.text == FieldObject.SPACE_INSPECTIONS[object.kind],
 			"SpaceX object is missing its specific inspection")

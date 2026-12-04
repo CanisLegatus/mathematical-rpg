@@ -2,12 +2,13 @@
 
 Двухмерная пошаговая RPG, где исход боя зависит от арифметики. Игра работает офлайн.
 
-## Что нового в 0.3.0
+## Что нового в 0.4.0
 
-- Пять биомов: Старая застава, Соляная крипта, Корневой архив, Медный лабиринт и SpaceX: Орбита × Земля. В каждом есть мирная витрина из 16 комнат, которую можно открыть из меню.
-- В обычном забеге форма комнат и частота их появления зависят от этажа и seed. Тот же код воспроизводит этажи этой версии.
-- Новые тайлы 128×128, анимированные факелы и индикаторы, плавные шаги и камера. В цехе, у зарядки и на станции Loop стоят Model 3, Cybertruck и Model Y.
-- Подойдите к объекту на соседнюю клетку и нажмите «Взаимодействовать», чтобы осмотреть его. Осмотр не расходует ход. Боевые правила и набор противников не менялись.
+- **Восемь биомов.** К пяти прежним добавились бобры Подплотья, солнечные фермы лесорубов и туманная Гнилая мгла Изгоев. В каждом биоме есть мирная витрина из 16 комнат.
+- В обычном забеге размеры и формы комнат варьируются, появились развилки, тупики, кольцевые проходы и пустые залы. Лестница ведёт на следующий этаж, биом меняется каждые два этажа.
+- Карта занимает весь экран. Тап по здоровью открывает характеристики; кнопка «Осмотреть» появляется только рядом с объектом. Осмотр не расходует ход.
+- Герой больше не притормаживает на промежуточных клетках. Камера двигается плавно, а факелы, вентиляция, серверные лампы и другие объекты ожили. Стены показаны строго сверху.
+- Новая иконка приложения «Печать деления». Правила боя и набор боевых противников не менялись.
 
 ## Запуск
 
@@ -44,6 +45,9 @@ godot --headless --path . --script tests/camera_controls.gd
 godot --headless --path . --script tests/exploration_preview.gd
 godot --headless --path . --script tests/room_generation.gd
 godot --headless --path . --script tests/object_interaction.gd
+godot --headless --path . --script tests/ambient_cycles.gd
+godot --headless --path . --script tests/beaver_biome.gd
+godot --headless --path . --script tests/lumber_outcast_biomes.gd
 ```
 
 Для экспорта установите шаблоны Godot 4.7.2. Для Android в настройках редактора укажите путь к JDK 17 и Android SDK. Для локального APK можно использовать отладочный ключ. Релизный APK собирается через `--export-release` с параметрами подписания проекта, заданными в настройках экспорта или переменных окружения Godot. Преднастроенный Android-шаблон Godot поддерживает экспорт APK без проекта Gradle.
@@ -51,8 +55,8 @@ godot --headless --path . --script tests/object_interaction.gd
 ```sh
 mkdir -p builds
 godot --headless --path . --export-release Linux builds/MathematicalRPG.x86_64
-godot --headless --path . --export-debug Android builds/MathematicalRPG-0.3.0.apk
-zip -j builds/MathematicalRPG-0.3.0-Linux-x86_64.zip \
+godot --headless --path . --export-debug Android builds/MathematicalRPG-0.4.0.apk
+zip -j builds/MathematicalRPG-0.4.0-Linux-x86_64.zip \
   builds/MathematicalRPG.x86_64 LICENSE licenses/*.txt assets/NOTO-LICENSE.txt
 ```
 

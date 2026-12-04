@@ -36,7 +36,7 @@ export/android/debug_keystore_pass = "android"
 EOF
 
 godot --headless --editor --path "$project" --import
-for suite in run camera_controls exploration_preview room_generation object_interaction; do
+for suite in run camera_controls exploration_preview room_generation object_interaction ambient_cycles beaver_biome lumber_outcast_biomes; do
   godot --headless --path "$project" --script "tests/$suite.gd"
 done
 linux_archive="MathematicalRPG-$version-Linux-x86_64.zip"
