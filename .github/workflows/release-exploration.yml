@@ -1,71 +1,120 @@
-name: Publish MRPG v0.2.0
+name: Build and release MRPG
 on:
   push:
     branches: [main]
-    paths: [project.godot]
+    paths:
+      - project.godot
+      - export_presets.cfg
+      - tools/release/**
+      - .github/workflows/release-exploration.yml
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish current main if this version has no release
+        type: boolean
+        default: false
+
 permissions:
   contents: read
+
 concurrency:
-  group: publish-mrpg-0.2.0
+  group: mrpg-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  publish:
-    if: github.repository == 'CanisLegatus/mathematical-rpg' && github.ref == 'refs/heads/main'
+  build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Check release target
-        id: target
+      - name: Determine version and publication policy
+        id: plan
         env:
-          GH_TOKEN: ${{ github.token }}
+          RELEASE_BEFORE: ${{ github.event.before }}
+          RELEASE_PUBLISH: ${{ inputs.publish }}
+        run: bash tools/release/release-plan.sh
+      - name: Install checked Godot engine and export templates
         run: |
           set -euo pipefail
-          if ! grep -Fxq 'config/version="0.2.0"' project.godot || gh release view v0.2.0 >/dev/null 2>&1; then
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Set up Godot 4.7.2
-        if: steps.target.outputs.publish == 'true'
-        run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/mrpg-tools"
+          work="$RUNNER_TEMP/mrpg-godot"
+          templates="$work/export_templates/4.7.2.stable"
           base=https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable
-          mkdir -p "$work" "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          mkdir -p "$templates"
           cd "$work"
           curl -fLsS --retry 3 "$base/Godot_v4.7.2-stable_linux.x86_64.zip" -o engine.zip
-          curl -fLsS --retry 3 "$base/Godot_v4.7.2-stable_export_templates.tpz" -o template.tpz
-          printf '%s  %s\n' cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4 engine.zip f298490b8d44d934be425a5a65a51bf15f422428b229a06a6e11d9ffea248011 template.tpz | sha256sum -c
+          curl -fLsS --retry 3 "$base/Godot_v4.7.2-stable_export_templates.tpz" -o templates.tpz
+          printf '%s  %s\n' cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4 engine.zip f298490b8d44d934be425a5a65a51bf15f422428b229a06a6e11d9ffea248011 templates.tpz | sha256sum -c
           unzip -q engine.zip
           mv Godot_v4.7.2-stable_linux.x86_64 godot
           chmod +x godot
-          unzip -j -q template.tpz templates/linux_release.x86_64 templates/version.txt -d "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          unzip -jq templates.tpz templates/linux_release.x86_64 templates/android_debug.apk templates/version.txt -d "$templates"
           echo "$work" >> "$GITHUB_PATH"
-      - name: Test and build Linux
-        if: steps.target.outputs.publish == 'true'
+          echo "GODOT_TEMPLATES_HOME=$work/export_templates" >> "$GITHUB_ENV"
+      - name: Prepare Android SDK and Java 17
         run: |
           set -euo pipefail
-          godot --headless --editor --path . --import
-          godot --headless --path . --script tests/run.gd
-          for script in tests/camera_controls.gd tests/exploration_preview.gd; do
-            if [[ -f "$script" ]]; then godot --headless --path . --script "$script"; fi
-          done
-          mkdir -p dist
-          godot --headless --path . --export-release Linux "$PWD/dist/MathematicalRPG.x86_64"
-          ./dist/MathematicalRPG.x86_64 --headless --quit-after 12
-          zip -jq dist/MathematicalRPG-0.2.0-Linux-x86_64.zip dist/MathematicalRPG.x86_64 LICENSE licenses/*.txt assets/NOTO-LICENSE.txt
-          (cd dist && sha256sum MathematicalRPG-0.2.0-Linux-x86_64.zip > SHA256SUMS)
-      - name: Publish v0.2.0
-        if: steps.target.outputs.publish == 'true'
+          export JAVA_HOME="${JAVA_HOME_17_X64:?}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          manager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if ! test -x "$manager"; then manager="$(command -v sdkmanager)"; fi
+          "$manager" --sdk_root="$ANDROID_HOME" 'platform-tools' 'platforms;android-35' 'build-tools;35.0.1'
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+      - name: Build and verify Linux and Android
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: bash tools/release/build-bundles.sh "$VERSION" dist
+      - name: Keep the verified test artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mrpg-${{ steps.plan.outputs.version }}
+          path: |
+            dist/*.zip
+            dist/*.apk
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.repository == 'CanisLegatus/mathematical-rpg' && github.ref == 'refs/heads/main' && needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mrpg-${{ needs.build.outputs.version }}
+          path: dist
+      - name: Publish both assets together without replacing an existing release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          gh release create v0.2.0 dist/MathematicalRPG-0.2.0-Linux-x86_64.zip dist/SHA256SUMS \
-            --target "$GITHUB_SHA" --title "MRPG 0.2.0 · Exploration" \
-            --notes "Четыре биома для тестирования исследования, вход из меню, мягкая камера, перетаскивание и зум, ходьба по нажатию на клетку. Бои не менялись. В релизе сборка Linux x86_64."
+          set -euo pipefail
+          tag="v$VERSION"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists; not replacing it."
+            exit 0
+          fi
+          # Never publish binaries against a pre-existing tag pointing elsewhere.
+          if target=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha 2>/dev/null); then
+            test "$target" = "$GITHUB_SHA"
+          fi
+          linux="MathematicalRPG-$VERSION-Linux-x86_64.zip"
+          android="MathematicalRPG-$VERSION-ExplorationPreview-debug.apk"
+          cd dist
+          test -s "$linux"
+          test -s "$android"
+          sha256sum -c SHA256SUMS
+          gh release create "$tag" "$linux" "$android" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes \
+            --title "MRPG $VERSION" \
+            --notes "Linux x86_64 и Android 7.0+. Android APK — тестовая сборка: устанавливается как отдельное приложение и не заменяет основную."
