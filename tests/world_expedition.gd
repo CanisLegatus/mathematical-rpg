@@ -208,6 +208,9 @@ func _assert_exterior_door_placement() -> void:
 	var world := _new_world()
 	var tested := 0
 	var with_internal := 0
+	var incount := 0
+	var busiest := 0
+	var locked_count := 0
 	for z in range(WorldAtlas.SIZE.z):
 		for y in range(WorldAtlas.SIZE.y):
 			for x in range(WorldAtlas.SIZE.x):
@@ -221,19 +224,28 @@ func _assert_exterior_door_placement() -> void:
 				var layout: DungeonMap = local["map"]
 				var original := SectorLayouts.generate(layout.biome, 1 + z * 2,
 					world.global_map.local_seed(sector), sector == WorldAtlas.ORIGIN)
-				with_internal += int(_assert_doors_in_sector(layout, original, sector))
+				var interior := _assert_doors_in_sector(layout, original, sector)
+				with_internal += int(interior > 0)
+				incount += interior
+				busiest = maxi(busiest, interior)
+				for door: DungeonDoor in layout.doors.values():
+					locked_count += int(door.state == DungeonDoor.State.LOCKED)
 				_open_internal_doors(layout)
 				_assert_portal_routes(world, sector, layout)
 				if sector != world.coordinates:
 					world._residents.erase(sector)
-	_check(tested > 100 and with_internal > tested / 3.0, "Suitable corridor thresholds have doors across the seeded world")
+	_check(tested > 100 and with_internal > tested / 3.0, "Suitable room thresholds have doors across the seeded world")
+	_check(busiest >= 5 and locked_count > 0 and locked_count < incount * 0.12,
+		"Dense levels can exceed the old cap and locked doors stay uncommon")
+	print("WORLD_DOORS: sectors=%d with_doors=%d interior=%d peak=%d locked=%d" %
+		[tested, with_internal, incount, busiest, locked_count])
 
 
-func _assert_doors_in_sector(layout: DungeonMap, original: DungeonMap, sector: Vector3i) -> bool:
+func _assert_doors_in_sector(layout: DungeonMap, original: DungeonMap, sector: Vector3i) -> int:
 	var linked: Dictionary[Vector3i, bool] = {}
 	var carved := 0
 	var regular := 0
-	var closed := 0
+	var interior_cells: Array[Vector2i] = []
 	for gate: Vector2i in layout.portals:
 		var linked_sector: Vector3i = layout.portals[gate]
 		_check(not linked.has(linked_sector), "Each linked sector has exactly one local transition")
@@ -261,15 +273,18 @@ func _assert_doors_in_sector(layout: DungeonMap, original: DungeonMap, sector: V
 			continue
 		regular += 1
 		var door := layout.door_at(cell)
-		closed += int(door.state == DungeonDoor.State.CLOSED)
+		for other in interior_cells:
+			var gap := (cell - other).abs()
+			_check(gap.x + gap.y >= 4, "Interior doors are not bunched together")
+		interior_cells.append(cell)
 		var tangent := Vector2i(-door.axis.y, door.axis.x)
 		_check(cell not in layout.enemy_spawns and cell != layout.start and not original.room_index_at.has(cell)
+			and original.room_index_at.has(cell + door.axis) and not original.room_index_at.has(cell - door.axis)
 			and original.is_floor(cell) and original.is_floor(cell + door.axis) and original.is_floor(cell - door.axis)
 			and not original.is_surface(cell + tangent) and not original.is_surface(cell - tangent),
 			"Interior doors occupy natural one-wide corridor thresholds, not room/decor tiles")
-	_check(regular <= 3 and (regular == 0 or closed > 0) and layout.is_floor(layout.start),
-		"Ordinary doors are occasional and include closed examples without occupying the start")
-	return regular > 0
+	_check(layout.is_floor(layout.start), "Interior doors never block the starting tile")
+	return regular
 
 
 func _assert_closed_return_gate() -> void:

@@ -286,7 +286,8 @@ func _build_exploration() -> void:
 	_context = DungeonStyle.column(5)
 	_hud.add_child(_context)
 	_context.set_anchors_and_offsets_preset(PRESET_BOTTOM_RIGHT)
-	_context.offset_left = -206
+	_context.offset_left = -248
+	_context.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	_context.offset_right = -12
 	_context.offset_top = -101
 	_context.offset_bottom = -14
@@ -297,12 +298,13 @@ func _build_exploration() -> void:
 	_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	context_badge.add_child(_status)
-	_object_button = _overlay_button("Осмотреть", 46, 16, true)
-	_object_button.pressed.connect(_open_nearby_object)
-	_context.add_child(_object_button)
 	_door_actions = HBoxContainer.new()
 	_door_actions.add_theme_constant_override("separation", 6)
 	_context.add_child(_door_actions)
+	_object_button = _overlay_button("Осмотреть", 46, 14, true)
+	_object_button.size_flags_horizontal = SIZE_EXPAND_FILL
+	_object_button.pressed.connect(_open_nearby_object)
+	_door_actions.add_child(_object_button)
 	_door_main_button = _overlay_button("Открыть", 46, 14, true)
 	_door_main_button.size_flags_horizontal = SIZE_EXPAND_FILL
 	_door_main_button.pressed.connect(_use_door.bind(false))
@@ -477,7 +479,7 @@ func _nearby_door() -> DungeonDoor:
 		var candidate: DungeonDoor = world.map.doors.get(world.player.cell + facing)
 		if candidate == null or candidate.state == DungeonDoor.State.BROKEN:
 			continue
-		if candidate.state == DungeonDoor.State.CLOSED:
+		if not candidate.passable():
 			return candidate
 		if open_door == null:
 			open_door = candidate
@@ -491,7 +493,7 @@ func _use_door(break_it: bool) -> void:
 		_cross_current_gate()
 		return
 	var door := _nearby_door()
-	if door == null:
+	if door == null or (door.state == DungeonDoor.State.LOCKED and not break_it):
 		return
 	var action := DungeonDoor.Action.BREAK if break_it else (
 		DungeonDoor.Action.OPEN if door.state == DungeonDoor.State.CLOSED else DungeonDoor.Action.CLOSE)
@@ -625,7 +627,7 @@ func _route_to(cell: Vector2i) -> void:
 		_cross_current_gate()
 		return
 	var door: DungeonDoor = world.map.doors.get(cell)
-	if door != null and door.state == DungeonDoor.State.CLOSED:
+	if door != null and not door.passable():
 		if (world.player.cell - cell).abs().x + (world.player.cell - cell).abs().y == 1:
 			return
 		for side: Vector2i in DungeonMap.DIRECTIONS:
@@ -941,21 +943,29 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		var adjacent := _nearby_object() if not _door_strike_pending else null
 		var door := _nearby_door() if not _door_strike_pending else null
 		var crossing := not _door_strike_pending and _turns.can_cross_broken_gateway()
-		_object_button.visible = adjacent != null and door == null and not crossing
-		_door_actions.visible = door != null or crossing
+		_object_button.visible = adjacent != null and not crossing
+		if adjacent != null:
+			_object_button.tooltip_text = adjacent.display_name()
+		_door_actions.visible = door != null or adjacent != null or crossing
 		_context.visible = (door != null or adjacent != null or crossing) and not _stats_panel.visible
 		if crossing:
 			_status.text = "Открытый проход в соседний сектор"
+			_door_main_button.show()
 			_door_main_button.text = "Пройти"
 			_door_break_button.hide()
 		elif door != null:
-			var shut := door.state == DungeonDoor.State.CLOSED
+			var shut := not door.passable()
+			var locked := door.state == DungeonDoor.State.LOCKED
 			_status.text = "Дверь в соседний сектор" if world.map.portals.has(door.cell) else "Дверь"
+			if locked:
+				_status.text = "Дверь заперта"
+			_door_main_button.visible = not locked
 			_door_main_button.text = "Открыть" if shut else "Закрыть"
 			_door_break_button.visible = shut
 		elif adjacent != null:
+			_door_main_button.hide()
+			_door_break_button.hide()
 			_status.text = adjacent.display_name()
-			_object_button.tooltip_text = adjacent.display_name()
 	if _turns.phase == TurnSystem.Phase.COMBAT and not _door_strike_pending:
 		_battle.present(_turns.combat, player, _feedback)
 	else:

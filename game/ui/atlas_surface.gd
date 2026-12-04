@@ -239,6 +239,9 @@ func _draw_local() -> void:
 		var tangent := Vector2(door.axis).orthogonal() * clampf(unit * 0.45, 3.0, 9.0)
 		var outward := Vector2(door.axis) * clampf(unit * 0.42, 3.0, 8.0)
 		match door.state:
+			DungeonDoor.State.LOCKED:
+				draw_line(point - tangent, point + tangent, Color("#f0a584"), 2.4, true)
+				_diamond(point, 3.0, BRASS)
 			DungeonDoor.State.CLOSED:
 				draw_line(point - tangent, point + tangent, Color("#f0a584"), 2.4, true)
 			DungeonDoor.State.OPEN:
@@ -265,8 +268,8 @@ func _draw_local() -> void:
 		var at: Vector3i = map.portals[cell]
 		var direction := direction_label(_world.coordinates, at)
 		var door: DungeonDoor = map.doors.get(cell)
-		if door != null and door.state == DungeonDoor.State.CLOSED:
-			direction += " · закрыто"
+		if door != null and not door.passable():
+			direction += " · заперто" if door.state == DungeonDoor.State.LOCKED else " · закрыто"
 		gates.append({"at": point, "caption": direction})
 		occupied.append(Rect2(point - Vector2.ONE * (radius + 2.0), Vector2.ONE * (radius * 2.0 + 4.0)))
 	for gate in gates:

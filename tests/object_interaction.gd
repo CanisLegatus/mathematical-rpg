@@ -14,6 +14,7 @@ func _check(value: bool, label: String) -> void:
 
 
 func _run() -> void:
+	root.size = Vector2i(420, 840)
 	var game := (load("res://game/ui/main.tscn") as PackedScene).instantiate()
 	root.add_child(game)
 	await process_frame
@@ -57,6 +58,25 @@ func _run() -> void:
 	_check(game._game.visible and not game._object_view.visible and game._object_button.visible,
 		"Back did not restore the map and its eligible prompt")
 	_check(world.player.cell == near and game._turns.turn_count == 0, "Opening or inspecting consumed a turn")
+	# Increasing door density must not hide an interactable right beside one.
+	for axis: Vector2i in DungeonMap.DIRECTIONS:
+		var threshold := near + axis
+		if not map.is_floor(threshold):
+			continue
+		var shared := DungeonDoor.new(threshold, axis, DungeonDoor.State.CLOSED)
+		map.add_door(shared)
+		game._refresh()
+		await process_frame
+		_check(game._object_button.is_visible_in_tree() and game._door_main_button.is_visible_in_tree()
+			and game._door_break_button.is_visible_in_tree(), "Object and door actions remain simultaneously available")
+		_check(game._door_actions.get_global_rect().end.x <= root.get_visible_rect().end.x,
+			"Three nearby actions fit in the viewport")
+		shared.state = DungeonDoor.State.LOCKED
+		game._refresh()
+		_check(game._status.text == "Дверь заперта" and not game._door_main_button.is_visible_in_tree()
+			and game._door_break_button.is_visible_in_tree(), "Locked door offers only forcing, not opening")
+		map.doors.erase(threshold)
+		break
 	game._return_to_menu()
 	game._start_preview(RoomCatalog.Biome.SPACEX)
 	await process_frame

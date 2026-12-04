@@ -2,7 +2,7 @@ class_name DungeonDoor
 extends RefCounted
 ## A stateful barrier over an ordinary floor cell, not a piece of terrain.
 
-enum State { OPEN, CLOSED, BROKEN }
+enum State { OPEN, CLOSED, BROKEN, LOCKED }
 enum Action { OPEN, CLOSE, BREAK }
 
 var cell: Vector2i
@@ -20,7 +20,7 @@ func _init(at: Vector2i, through: Vector2i, initial_state: State = State.OPEN) -
 
 
 func passable() -> bool:
-	return state != State.CLOSED
+	return state == State.OPEN or state == State.BROKEN
 
 
 func allows(action: int) -> bool:
@@ -30,5 +30,5 @@ func allows(action: int) -> bool:
 		Action.CLOSE:
 			return state == State.OPEN
 		Action.BREAK:
-			return state == State.CLOSED
+			return not passable()
 	return false

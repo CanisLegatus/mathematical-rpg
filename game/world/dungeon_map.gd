@@ -70,7 +70,7 @@ func adjacent_door(cell: Vector2i) -> DungeonDoor:
 func add_door(door: DungeonDoor) -> bool:
 	if door == null or not is_surface(door.cell) or _objects_by_cell.has(door.cell) or doors.has(door.cell):
 		return false
-	if not DIRECTIONS.has(door.axis) or door.state < DungeonDoor.State.OPEN or door.state > DungeonDoor.State.BROKEN:
+	if not DIRECTIONS.has(door.axis) or door.state < DungeonDoor.State.OPEN or door.state > DungeonDoor.State.LOCKED:
 		return false
 	doors[door.cell] = door
 	return true

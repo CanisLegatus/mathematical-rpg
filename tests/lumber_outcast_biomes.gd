@@ -68,9 +68,9 @@ func _run() -> void:
 		world.descend()
 	_check(world.floor_number == 15 and world.map.biome == RoomCatalog.Biome.OUTCAST, "Ordinary rotation reaches Outcast at floor 15")
 	# Geometry can be solvable even if a generated closed door interrupts
-	# the initial walkable route. Doors in this stage need no key.
+	# the initial walkable route. Walls stay connected after opening or forcing all doors.
 	for door: DungeonDoor in world.map.doors.values():
-		if door.state == DungeonDoor.State.CLOSED:
+		if not door.passable():
 			door.state = DungeonDoor.State.OPEN
 	var dist := world.map.distances(world.map.start)
 	_check(dist[world.map.index(world.map.exit)] > 0, "Outcast maze remains solvable after opening doors, with visual haze")

@@ -18,6 +18,7 @@ var _family: int
 var _cell: Vector2i
 var _burst: DoorBurst
 var _transition: Tween
+var _lock_badge := Label.new()
 var _state := -1
 
 
@@ -39,6 +40,14 @@ func setup(door: DungeonDoor, biome: int, tile_size: float) -> void:
 	add_child(_frame)
 	add_child(_hinge)
 	_hinge.add_child(_leaf)
+	_lock_badge.text = "◆"
+	_lock_badge.add_theme_font_size_override("font_size", 22)
+	_lock_badge.add_theme_color_override("font_color", Color("#ffe39c"))
+	_lock_badge.add_theme_color_override("font_outline_color", Color("#221710"))
+	_lock_badge.add_theme_constant_override("outline_size", 5)
+	_lock_badge.position = Vector2(-11, -16)
+	_lock_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_lock_badge)
 	sync(door, false)
 
 
@@ -50,6 +59,7 @@ func sync(door: DungeonDoor, animate: bool = true, hit_direction := Vector2.ZERO
 		return
 	var before := _state
 	_state = next
+	_lock_badge.visible = next == DungeonDoor.State.LOCKED
 	if _transition != null and _transition.is_valid():
 		_transition.kill()
 	_leaf.visible = next != DungeonDoor.State.BROKEN

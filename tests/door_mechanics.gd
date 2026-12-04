@@ -20,6 +20,7 @@ func _initialize() -> void:
 func _run() -> void:
 	_test_obstacle()
 	_test_turns_and_fog()
+	_test_locked()
 	_test_occupied()
 	_test_swing()
 	_test_charge_engages_before_a_second_step()
@@ -48,6 +49,25 @@ func _fixture() -> WorldState:
 	world.player.cell = ENTRY
 	world.reveal_from_player()
 	return world
+
+
+func _test_locked() -> void:
+	var world := _fixture()
+	var door := DungeonDoor.new(DOOR, Vector2i.RIGHT, DungeonDoor.State.LOCKED)
+	_check(world.map.add_door(door), "A locked door may occupy a valid opening")
+	world.reveal_from_player()
+	_check(not world.map.can_step(ENTRY, DOOR) and not world.visible_cells().has(TRACK),
+		"Locks block both movement and vision")
+	var snapshot := ExpeditionSave.encode_local(world.map, [])
+	var decoded := ExpeditionSave.decode_local(snapshot, REGULAR, ELITE, RULES)
+	_check(not decoded.is_empty() and decoded["map"].door_at(DOOR).state == DungeonDoor.State.LOCKED,
+		"Locked state survives saving and loading")
+	var turns := TurnSystem.new(world, MATH)
+	_check(not turns.act_on_door(DOOR, DungeonDoor.Action.OPEN, 100) and turns.turn_count == 0,
+		"A lock cannot be opened and attempting it does not spend a turn")
+	_check(turns.act_on_door(DOOR, DungeonDoor.Action.BREAK, 200) and turns.turn_count == 1
+		and door.state == DungeonDoor.State.BROKEN and world.player.cell == DOOR,
+		"Forcing a locked door advances one tile and spends one turn")
 
 
 func _test_obstacle() -> void:

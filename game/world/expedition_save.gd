@@ -167,7 +167,7 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 		if not saved.get("cell") is Vector2i or not saved.get("axis") is Vector2i or not saved.get("state") is int:
 			return {}
 		var state: int = saved["state"]
-		if state < DungeonDoor.State.OPEN or state > DungeonDoor.State.BROKEN:
+		if state < DungeonDoor.State.OPEN or state > DungeonDoor.State.LOCKED:
 			return {}
 		var door := DungeonDoor.new(saved["cell"], saved["axis"], state as DungeonDoor.State)
 		var swing: Variant = saved.get("swing", door.swing_direction)

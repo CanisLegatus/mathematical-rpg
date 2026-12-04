@@ -419,9 +419,18 @@ func _choose_stairs(layout: DungeonMap, depth_delta: int, distances: PackedInt32
 
 
 func _install_internal_doors(layout: DungeonMap, local_seed: int) -> void:
-	var corridors: Array = RoomDungeon.topology(layout).get("corridors", [])
 	var rng := RandomNumberGenerator.new()
 	rng.seed = local_seed ^ 0x37514677
+	var density := 0.59
+	match layout.biome:
+		RoomCatalog.Biome.STARTER, RoomCatalog.Biome.SPACEX:
+			density = 0.90
+		RoomCatalog.Biome.COPPER, RoomCatalog.Biome.BEAVER, RoomCatalog.Biome.LUMBER:
+			density = 0.77
+		RoomCatalog.Biome.ARCHIVE, RoomCatalog.Biome.OUTCAST:
+			density = 0.34
+	# Roll a little variation within each biome, not a fixed door quota.
+	density = clampf(density + rng.randf_range(-0.09, 0.09), 0.0, 1.0)
 	var excluded: Dictionary[Vector2i, bool] = {layout.start: true}
 	if layout.exit != NO_EXIT:
 		excluded[layout.exit] = true
@@ -431,44 +440,67 @@ func _install_internal_doors(layout: DungeonMap, local_seed: int) -> void:
 		excluded[gate] = true
 		for delta in DungeonMap.DIRECTIONS:
 			excluded[gate + delta] = true
+			for tangent in DungeonMap.DIRECTIONS:
+				excluded[gate + delta + tangent] = true
+	# Record both ends of a corridor so at most one starts as an obstacle.
+	var corridor_at: Dictionary[Vector2i, int] = {}
+	var corridors: Array = RoomDungeon.topology(layout).get("corridors", [])
+	for i in range(corridors.size()):
+		for cell: Vector2i in corridors[i].get("path", []):
+			if not corridor_at.has(cell):
+				corridor_at[cell] = i
 	var distances := layout.distances(layout.start)
 	var candidates: Array[Dictionary] = []
-	for corridor: Dictionary in corridors:
-		var path: Array = corridor.get("path", [])
-		var thresholds: Array[Dictionary] = []
-		for i in range(1, path.size() - 1):
-			if i > 2 and i < path.size() - 3:
-				continue
-			var cell: Vector2i = path[i]
-			var before: Vector2i = path[i - 1]
-			var after: Vector2i = path[i + 1]
-			var axis := after - cell
-			if not DungeonMap.DIRECTIONS.has(axis) or cell - before != axis:
-				continue
-			if excluded.has(cell) or layout.room_index_at.has(cell) or not layout.is_floor(cell) \
-					or not layout.is_floor(before) or not layout.is_floor(after) \
-					or distances[layout.index(cell)] < 5:
-				continue
-			var side := Vector2i(-axis.y, axis.x)
-			if layout.is_surface(cell + side) or layout.is_surface(cell - side):
-				continue
-			thresholds.append({"cell": cell, "axis": axis})
-		if not thresholds.is_empty():
-			# Never double-barrier the same corridor.
-			candidates.append(thresholds[rng.randi_range(0, thresholds.size() - 1)])
-	var wanted := mini(candidates.size(), rng.randi_range(1, 3))
-	var placed := 0
-	while placed < wanted and not candidates.is_empty():
-		var candidate: Dictionary = candidates.pop_at(rng.randi_range(0, candidates.size() - 1))
-		var cell: Vector2i = candidate["cell"]
-		if excluded.has(cell):
+	for i in range(distances.size()):
+		if distances[i] < 4:
 			continue
-		var state := DungeonDoor.State.CLOSED if placed == 0 or rng.randf() < 0.34 else DungeonDoor.State.OPEN
-		layout.doors[cell] = DungeonDoor.new(cell, candidate["axis"], state)
-		excluded[cell] = true
-		for delta in DungeonMap.DIRECTIONS:
-			excluded[cell + delta] = true
-		placed += 1
+		@warning_ignore("integer_division")
+		var cell := Vector2i(i % layout.size.x, i / layout.size.x)
+		if excluded.has(cell) or layout.room_index_at.has(cell):
+			continue
+		for axis: Vector2i in DungeonMap.DIRECTIONS:
+			var side := Vector2i(-axis.y, axis.x)
+			var inside := cell + axis
+			var outside := cell - axis
+			# A door sits in the wall opening at the mouth of a room,
+			# never in the middle of a corridor or across a wide arch.
+			if not layout.room_index_at.has(inside) or layout.room_index_at.has(outside) \
+					or not layout.is_floor(inside) or not layout.is_floor(outside) \
+					or layout.portals.has(inside) or layout.portals.has(outside) \
+					or layout.is_surface(cell + side) or layout.is_surface(cell - side):
+				continue
+			candidates.append({"cell": cell, "axis": axis,
+				"corridor": corridor_at.get(cell, -1), "roll": rng.randf()})
+			break
+	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if a["roll"] == b["roll"]:
+			return layout.index(a["cell"]) < layout.index(b["cell"])
+		return a["roll"] < b["roll"])
+	var blocked_corridors: Dictionary[int, bool] = {}
+	var placed: Array[Vector2i] = []
+	for candidate in candidates:
+		if candidate["roll"] >= density:
+			break
+		var cell: Vector2i = candidate["cell"]
+		var too_close := false
+		for other in placed:
+			var gap := (cell - other).abs()
+			if gap.x + gap.y < 4:
+				too_close = true
+				break
+		if too_close:
+			continue
+		var state := DungeonDoor.State.OPEN
+		var corridor: int = candidate["corridor"]
+		if not blocked_corridors.has(corridor) and rng.randf() < 0.53:
+			state = DungeonDoor.State.CLOSED
+			# No keys yet: a rare lock can be forced, never a hard gate.
+			if rng.randf() < 0.095:
+				state = DungeonDoor.State.LOCKED
+		if layout.add_door(DungeonDoor.new(cell, candidate["axis"], state)):
+			placed.append(cell)
+			if state != DungeonDoor.State.OPEN and corridor >= 0:
+				blocked_corridors[corridor] = true
 
 
 func _leaves_walkable_routes(layout: DungeonMap, candidate: Vector2i, expected: int) -> bool:

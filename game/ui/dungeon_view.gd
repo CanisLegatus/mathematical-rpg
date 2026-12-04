@@ -420,7 +420,7 @@ func _rebuild(world: WorldState) -> void:
 
 func can_animate_door_strike(map: DungeonMap, cell: Vector2i) -> bool:
 	var marker: DungeonDoorView = _door_sprites.get(cell)
-	return _last_map == map and is_instance_valid(marker) and marker._state == DungeonDoor.State.CLOSED
+	return _last_map == map and is_instance_valid(marker) and marker._state in [DungeonDoor.State.CLOSED, DungeonDoor.State.LOCKED]
 
 
 func _wind_up_strike(away: Vector2, cell: Vector2i) -> void:
