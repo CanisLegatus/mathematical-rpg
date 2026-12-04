@@ -77,7 +77,7 @@ static func build(biome: int) -> DungeonMap:
 static func route(world: WorldState, target: Vector2i) -> Array[Vector2i]:
 	# A gateway is only entered when picked as the destination, never as an
 	# intermediate tile. It remains free terrain beside a diagonal.
-	return path(world.map, world.player.cell, target, world.enemy_occupancy(), true, world.map.portals)
+	return path(world.map, world.player.cell, target, world.traversal_occupancy(), true, world.map.portals)
 
 
 # Mobile taps plan only over explored cells, and don't route around
@@ -86,6 +86,10 @@ static func charted_route(world: WorldState, target: Vector2i) -> Array[Vector2i
 	if world.global_map == null:
 		return route(world, target)
 	var spotted := {}
+	if world.map.mentor_cell != INVALID:
+		spotted[world.map.mentor_cell] = true
+		if target == world.map.mentor_cell:
+			return []
 	for enemy in world.enemies:
 		if enemy.hp > 0 and world.visible_cells().has(enemy.cell):
 			spotted[enemy.cell] = true

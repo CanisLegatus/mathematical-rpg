@@ -93,7 +93,7 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 		foes.append(data)
 	return {
 		"size": map.size, "tiles": map.tiles, "start": map.start,
-		"biome": map.biome, "rooms": map.rooms, "spawns": map.enemy_spawns,
+		"biome": map.biome, "rooms": map.rooms, "spawns": map.enemy_spawns, "mentor_cell": map.mentor_cell,
 		"room_types": map.room_types, "room_bounds": map.room_bounds,
 		"room_at": map.room_at, "room_index_at": map.room_index_at,
 		"motifs": map.room_floor_motifs, "features": map.features,
@@ -176,6 +176,9 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 		door.swing_direction = swing
 		if not map.add_door(door):
 			return {}
+	var mentor: Variant = data.get("mentor_cell", Vector2i(-1, -1))
+	if mentor is Vector2i and map.is_floor(mentor) and not map.portals.has(mentor) and map.door_at(mentor) == null:
+		map.mentor_cell = mentor
 	var enemies: Array[EnemyState] = []
 	for foe: Dictionary in data["enemies"]:
 		if not foe.get("cell") is Vector2i or not map.is_surface(foe["cell"]) or map.object_at(foe["cell"]) != null or not foe.get("elite") is bool:

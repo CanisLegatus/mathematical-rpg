@@ -15,6 +15,7 @@ var rooms: Array[Vector2i] = []
 var enemy_spawns: Array[Vector2i] = []
 var start: Vector2i
 var exit: Vector2i
+var mentor_cell := Vector2i(-1, -1)
 var portals: Dictionary[Vector2i, Vector3i] = {}
 var doors: Dictionary[Vector2i, DungeonDoor] = {}
 

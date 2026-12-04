@@ -63,6 +63,17 @@ func enemy_occupancy() -> Dictionary:
 	return occupied
 
 
+func traversal_occupancy() -> Dictionary:
+	var occupied := enemy_occupancy()
+	if map.mentor_cell != NO_EXIT:
+		occupied[map.mentor_cell] = true
+	return occupied
+
+
+func near_mentor() -> bool:
+	return map.mentor_cell != NO_EXIT and DungeonMap.DIRECTIONS.has(map.mentor_cell - player.cell)
+
+
 func descend() -> void:
 	# Only legacy expeditions have an implicit next floor.
 	if global_map != null:
@@ -247,6 +258,8 @@ func _safe_door_landing(layout: DungeonMap, approach: Vector2i, residents: Array
 	for enemy in residents:
 		if enemy.hp > 0:
 			occupied[enemy.cell] = true
+	if layout.mentor_cell != NO_EXIT:
+		occupied[layout.mentor_cell] = true
 	if not occupied.has(approach):
 		return approach
 	# A pursuer may have moved onto that approach before this visit. Find
@@ -274,9 +287,47 @@ func _activate(at: Vector3i, local: Dictionary, arrival: Vector2i) -> void:
 	map = local["map"]
 	enemies = local["enemies"]
 	player.cell = arrival
+	if at == WorldAtlas.ORIGIN and map.mentor_cell == NO_EXIT and not RoomDungeon.topology(map).is_empty():
+		map.mentor_cell = _choose_mentor_stand(map, enemies, arrival)
 	_arrival_hold = arrival if map.portals.has(arrival) else NO_EXIT
 	_charted[at] = VISITED
 	reveal_from_player()
+
+
+func _choose_mentor_stand(layout: DungeonMap, locals: Array[EnemyState], arrival: Vector2i) -> Vector2i:
+	# Stand in an open room near the start, never in a route's choke point.
+	var reserved := {layout.start: true, arrival: true}
+	for resident in locals:
+		reserved[resident.cell] = true
+	for gate: Vector2i in layout.portals:
+		reserved[gate] = true
+		for delta in DungeonMap.DIRECTIONS:
+			reserved[gate + delta] = true
+	var distances := layout.distances(layout.start)
+	var best := NO_EXIT
+	var best_score := -INF
+	for i in range(distances.size()):
+		if distances[i] < 2:
+			continue
+		@warning_ignore("integer_division")
+		var cell := Vector2i(i % layout.size.x, i / layout.size.x)
+		if reserved.has(cell) or layout.doors.has(cell) or not layout.room_index_at.has(cell):
+			continue
+		var open_ring := true
+		for delta in DungeonMap.MOVE_DIRECTIONS:
+			var around := cell + delta
+			if not layout.is_floor(around) or layout.portals.has(around) or layout.doors.has(around):
+				open_ring = false
+				break
+		if not open_ring:
+			continue
+		var score := 16.0 - absf(float(distances[i]) - 3.0) * 2.0
+		if layout.room_index_at.get(cell) == layout.room_index_at.get(layout.start):
+			score += 8.0
+		if score > best_score:
+			best = cell
+			best_score = score
+	return best
 
 
 func _get_sector(at: Vector3i) -> Dictionary:

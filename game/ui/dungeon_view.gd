@@ -393,6 +393,14 @@ func _rebuild(world: WorldState) -> void:
 		if map.biome == RoomCatalog.Biome.SPACEX and not glow_bank.has(object.kind):
 			glow_bank[object.kind] = _make_glow(SPACE_TONES[object.kind])
 		_place_object(object, glow_bank.get(object.kind, glow))
+	if map.mentor_cell != ExplorationMap.INVALID and ResourceLoader.exists("res://assets/professor/mentor_field.png"):
+		var mentor := Sprite2D.new()
+		mentor.name = "ProfessorZhulben"
+		mentor.texture = load("res://assets/professor/mentor_field.png") as Texture2D
+		mentor.scale = Vector2.ONE * (float(CELL) / mentor.texture.get_width())
+		mentor.position = _tile_position(map.mentor_cell)
+		mentor.set_meta(&"cell", map.mentor_cell)
+		_residents.add_child(mentor)
 	if map.biome == RoomCatalog.Biome.BEAVER:
 		_place_beaver_residents(map)
 	_stairs.visible = world.global_map == null

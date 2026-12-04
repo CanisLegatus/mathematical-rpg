@@ -71,6 +71,9 @@ var _door_main_button: Button
 var _door_break_button: Button
 var _door_strike_pending := false
 var _object_view: ObjectInteraction
+var _professor_dialogue: ProfessorDialogue
+var _professor_arena: ProfessorArena
+var _professor_button: Button
 
 
 func _ready() -> void:
@@ -98,6 +101,16 @@ func _ready() -> void:
 	add_child(_atlas_view)
 	_atlas_view.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_atlas_view.closed.connect(_close_atlas)
+	_professor_dialogue = ProfessorDialogue.new()
+	add_child(_professor_dialogue)
+	_professor_dialogue.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_professor_dialogue.closed.connect(_professor_return)
+	_professor_dialogue.sparring_requested.connect(_start_professor_duel)
+	_professor_arena = ProfessorArena.new()
+	add_child(_professor_arena)
+	_professor_arena.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_professor_arena.closed.connect(_professor_return)
+	_professor_arena.hide()
 	_save_timer = Timer.new()
 	_save_timer.one_shot = true
 	_save_timer.timeout.connect(_persist_run)
@@ -313,6 +326,11 @@ func _build_exploration() -> void:
 	_door_break_button.size_flags_horizontal = SIZE_EXPAND_FILL
 	_door_break_button.pressed.connect(_use_door.bind(true))
 	_door_actions.add_child(_door_break_button)
+	_professor_button = _overlay_button("Поговорить", 46, 14, true)
+	_professor_button.size_flags_horizontal = SIZE_EXPAND_FILL
+	_professor_button.pressed.connect(_open_professor)
+	_door_actions.add_child(_professor_button)
+	_professor_button.hide()
 	_door_actions.hide()
 	_context.hide()
 	_toast = PanelContainer.new()
@@ -566,8 +584,40 @@ func _close_object() -> void:
 	_refresh()
 
 
+func _open_professor() -> void:
+	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or not _turns.world.near_mentor() \
+			or _door_strike_pending or _atlas_view.visible or _object_view.object != null:
+		return
+	_reset_route_motion()
+	_dungeon_view.focus_on(_turns.world.player.cell)
+	_dungeon_view.set_input_enabled(false)
+	_game.hide()
+	_professor_dialogue.present()
+
+
+func _start_professor_duel() -> void:
+	if not _professor_dialogue.visible or _turns == null:
+		return
+	_professor_dialogue.hide()
+	var duel := ProfessorDuel.new(_turns.world.player, _turns.world.seed_value ^ 0x4ab6081)
+	_professor_arena.present(duel)
+
+
+func _close_professor_overlay() -> void:
+	if _professor_arena.visible:
+		_professor_arena._leave()
+	elif _professor_dialogue.visible:
+		_professor_dialogue.dismiss()
+
+
+func _professor_return() -> void:
+	_professor_arena.hide()
+	_professor_dialogue.hide()
+	_refresh()
+
+
 func _open_atlas() -> void:
-	if _door_strike_pending or _turns == null or _turns.world.global_map == null or _turns.phase != TurnSystem.Phase.PLAYER:
+	if _professor_arena.visible or _professor_dialogue.visible or _door_strike_pending or _turns == null or _turns.world.global_map == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
 	if _object_view.object != null or _atlas_view.visible:
 		return
@@ -593,6 +643,8 @@ func _return_to_menu() -> void:
 	_toast.hide()
 	_reset_route_motion()
 	_object_view.dismiss()
+	_professor_dialogue.hide()
+	_professor_arena.hide()
 	_dungeon_view.set_input_enabled(false)
 	_battle.dismiss()
 	_game.hide()
@@ -619,7 +671,7 @@ func _reset_route_motion() -> void:
 
 
 func _route_to(cell: Vector2i) -> void:
-	if _door_strike_pending or _atlas_view.visible or _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+	if _professor_arena.visible or _professor_dialogue.visible or _door_strike_pending or _atlas_view.visible or _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
 	var world := _turns.world
 	if world.global_map != null and not world.explored_cells().has(cell):
@@ -629,7 +681,18 @@ func _route_to(cell: Vector2i) -> void:
 		_cross_current_gate()
 		return
 	var door: DungeonDoor = world.map.doors.get(cell)
-	if door != null and not door.passable():
+	if cell == world.map.mentor_cell:
+		if world.near_mentor():
+			_open_professor()
+			return
+		for side: Vector2i in DungeonMap.DIRECTIONS:
+			var candidate := cell + side
+			if world.map.portals.has(candidate) or world.enemy_at(candidate) != null:
+				continue
+			var approach := ExplorationMap.charted_route(world, candidate)
+			if not approach.is_empty() and (_path.is_empty() or approach.size() < _path.size()):
+				_path = approach
+	elif door != null and not door.passable():
 		if (world.player.cell - cell).abs().x + (world.player.cell - cell).abs().y == 1:
 			return
 		for side: Vector2i in DungeonMap.DIRECTIONS:
@@ -660,7 +723,7 @@ func _step_route() -> void:
 	var map := world.map
 	var target: Vector2i = _path.pop_front()
 	var direction := target - world.player.cell
-	if not map.can_step(world.player.cell, target, world.enemy_occupancy(), true):
+	if not map.can_step(world.player.cell, target, world.traversal_occupancy(), true):
 		_cancel_route()
 		return
 	_segment_start = _dungeon_view.hero_visual_position()
@@ -794,7 +857,9 @@ func _notification(what: int) -> void:
 	if what in [NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_WM_CLOSE_REQUEST]:
 		_persist_run()
 	elif what == NOTIFICATION_WM_GO_BACK_REQUEST and is_node_ready():
-		if _atlas_view.visible:
+		if _professor_arena.visible or _professor_dialogue.visible:
+			_close_professor_overlay()
+		elif _atlas_view.visible:
 			_close_atlas()
 		elif _object_view.object != null:
 			_close_object()
@@ -805,7 +870,7 @@ func _notification(what: int) -> void:
 
 
 func _move(direction: Vector2i) -> void:
-	if _door_strike_pending or _object_view.object != null or _atlas_view.visible:
+	if _professor_arena.visible or _professor_dialogue.visible or _door_strike_pending or _object_view.object != null or _atlas_view.visible:
 		return
 	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
@@ -886,7 +951,7 @@ func _round_description(result: CombatSystem.Round) -> String:
 
 
 func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
-	if _turns == null or _object_view.object != null or _atlas_view.visible:
+	if _turns == null or _object_view.object != null or _atlas_view.visible or _professor_dialogue.visible or _professor_arena.visible:
 		return
 	var world: WorldState = _turns.world
 	var player: PlayerState = world.player
@@ -948,8 +1013,10 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		_object_button.visible = adjacent != null and not crossing
 		if adjacent != null:
 			_object_button.tooltip_text = adjacent.display_name()
-		_door_actions.visible = door != null or adjacent != null or crossing
-		_context.visible = (door != null or adjacent != null or crossing) and not _stats_panel.visible
+		var mentor := _turns.phase == TurnSystem.Phase.PLAYER and world.near_mentor() and not _door_strike_pending
+		_professor_button.visible = mentor and not crossing
+		_door_actions.visible = door != null or adjacent != null or crossing or mentor
+		_context.visible = _door_actions.visible and not _stats_panel.visible
 		if crossing:
 			_status.text = "Открытый проход в соседний сектор"
 			_door_main_button.show()
@@ -964,10 +1031,10 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 			_door_main_button.visible = not locked
 			_door_main_button.text = "Открыть" if shut else "Закрыть"
 			_door_break_button.visible = shut
-		elif adjacent != null:
+		else:
 			_door_main_button.hide()
 			_door_break_button.hide()
-			_status.text = adjacent.display_name()
+			_status.text = "Профессор Жульбэн" if mentor else adjacent.display_name() if adjacent != null else ""
 	if _turns.phase == TurnSystem.Phase.COMBAT and not _door_strike_pending:
 		_battle.present(_turns.combat, player, _feedback)
 	else:
@@ -979,6 +1046,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if not key.pressed:
 		return
 	if _door_strike_pending:
+		get_viewport().set_input_as_handled()
+		return
+	if _professor_arena.visible or _professor_dialogue.visible:
+		if key.keycode == KEY_ESCAPE:
+			_close_professor_overlay()
 		get_viewport().set_input_as_handled()
 		return
 	if _atlas_view.visible:
@@ -1000,6 +1072,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		_combat_key(key)
 	elif key.physical_keycode == KEY_SPACE and not key.echo:
 		_wait_turn()
+		get_viewport().set_input_as_handled()
+	elif key.physical_keycode == KEY_E and not key.echo and _turns.world.near_mentor():
+		_open_professor()
 		get_viewport().set_input_as_handled()
 	elif key.physical_keycode == KEY_E and not key.echo and (_nearby_door() != null or _turns.can_cross_broken_gateway()):
 		_use_door(false)

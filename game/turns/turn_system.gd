@@ -26,7 +26,7 @@ func move(direction: Vector2i, now_ms: int) -> bool:
 		if outward.z == 0 and direction == Vector2i(outward.x, outward.y) and cross_broken_gateway():
 			return true
 	var target: Vector2i = world.player.cell + direction
-	if not world.map.can_step(world.player.cell, target, world.enemy_occupancy(), true):
+	if (target == world.map.mentor_cell and world.map.contains(target)) or not world.map.can_step(world.player.cell, target, world.traversal_occupancy(), true):
 		return false
 	turn_count += 1
 	_enemy_cursor = 0
@@ -130,7 +130,7 @@ func _begin_combat(enemy: EnemyState, now_ms: int) -> void:
 func _advance_enemies(now_ms: int) -> void:
 	phase = Phase.ENEMIES
 	var distances := PackedInt32Array()
-	var occupied := world.enemy_occupancy()
+	var occupied := world.traversal_occupancy()
 	var player_cell := world.player.cell
 	# Pursuers can engage a hero at a doorway, but do not occupy a paired
 	# arrival cell or travel through sectors while their sector is inactive.
