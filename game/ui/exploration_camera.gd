@@ -18,6 +18,8 @@ var _last_player := Vector2.ZERO
 var _follow_target := Vector2.ZERO
 var _follow_velocity := Vector2.ZERO
 var _raster := 1.0
+var _default_zoom := 1.0
+var _chosen_zoom := false
 var _manual_until_ms := 0
 var _following := false
 var _mouse_button := MOUSE_BUTTON_NONE
@@ -42,7 +44,18 @@ func set_raster_scale(value: float) -> void:
 	force_update_scroll()
 
 
-func reset_to(player_world: Vector2, map_rect: Rect2) -> void:
+func set_default_zoom(value: float) -> void:
+	var next := clampf(value, MIN_ZOOM, MAX_ZOOM)
+	if is_equal_approx(next, _default_zoom):
+		return
+	_default_zoom = next
+	if not _chosen_zoom:
+		zoom = Vector2.ONE * (_default_zoom * _raster)
+		_set_center(global_position)
+
+
+func reset_to(player_world: Vector2, map_rect: Rect2, preserve_zoom := true) -> void:
+	_chosen_zoom = preserve_zoom and _chosen_zoom
 	_map_rect = map_rect
 	_last_player = player_world
 	_manual_until_ms = 0
@@ -51,7 +64,8 @@ func reset_to(player_world: Vector2, map_rect: Rect2) -> void:
 	_touches.clear()
 	_touch_gesture = false
 	_follow_velocity = Vector2.ZERO
-	zoom = Vector2.ONE * _raster
+	if not _chosen_zoom:
+		zoom = Vector2.ONE * (_default_zoom * _raster)
 	_set_center(player_world)
 
 
@@ -156,7 +170,9 @@ func _zoom_around(previous_pixel: Vector2, pixel: Vector2, wanted_zoom: float) -
 	_follow_velocity = Vector2.ZERO
 	_manual_until_ms = Time.get_ticks_msec() + MANUAL_GRACE_MS
 	var anchor := world_from_viewport(previous_pixel)
-	zoom = Vector2.ONE * clampf(wanted_zoom, MIN_ZOOM * _raster, MAX_ZOOM * _raster)
+	var next := clampf(wanted_zoom, MIN_ZOOM * _raster, MAX_ZOOM * _raster)
+	_chosen_zoom = _chosen_zoom or not is_equal_approx(next, zoom.x)
+	zoom = Vector2.ONE * next
 	_set_center(anchor - (pixel - _viewport_size() * 0.5) / zoom)
 
 

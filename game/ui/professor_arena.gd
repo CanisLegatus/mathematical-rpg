@@ -12,6 +12,11 @@ const EDGE := Color("#80613e")
 const OPENING := "«Начинайте. Мне любопытно, где вы ошибётесь»."
 const BG := "res://assets/professor/arena_background.jpg"
 const HERO := "res://assets/professor/arena_hero.png"
+const PLAYER_X := 0.185
+const PROFESSOR_X := 0.815
+const FEEDBACK_LIFETIME := 1.75
+const STAMINA_COLOR := Color("#b5ce83")
+const MAGIC_COLOR := Color("#78bdf5")
 
 var _duel: ProfessorDuel
 var _root: VBoxContainer
@@ -34,12 +39,12 @@ var _exit: Button
 var _professor: ProfessorAnimator
 var _hero: TextureRect
 var _hero_home: Vector2
-var _effect: Label
+var _feedback: Control
 var _player_shadow: Polygon2D
-var _prof_shadow: Polygon2D
 var _playing := false
 var _session := 0
 var _held := &""
+var _chrome_scale := 1.0
 
 
 func _ready() -> void:
@@ -166,8 +171,6 @@ func _build_stage() -> void:
 	shade.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_player_shadow = _shadow()
 	_stage.add_child(_player_shadow)
-	_prof_shadow = _shadow()
-	_stage.add_child(_prof_shadow)
 	_hero = DungeonStyle.image_rect(_load_art(HERO, "res://assets/hero.png"), false)
 	_stage.add_child(_hero)
 	_professor = ProfessorAnimator.new()
@@ -177,11 +180,10 @@ func _build_stage() -> void:
 	_combat_fx = ProfessorArenaFX.new()
 	_stage.add_child(_combat_fx)
 	_combat_fx.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	_effect = DungeonStyle.label("", 26, GOLD, true)
-	_effect.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_effect.mouse_filter = MOUSE_FILTER_IGNORE
-	_effect.hide()
-	_stage.add_child(_effect)
+	_feedback = Control.new()
+	_feedback.mouse_filter = MOUSE_FILTER_IGNORE
+	_stage.add_child(_feedback)
+	_feedback.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_stage.resized.connect(_layout_stage)
 	_layout_stage()
 
@@ -190,13 +192,33 @@ func _responsive(body: HBoxContainer, stage_panel: PanelContainer) -> void:
 	var landscape := size.x > size.y * 1.16 and size.x >= 620.0
 	if landscape and _actions_panel.get_parent() != body:
 		_actions_panel.reparent(body, false)
-		_actions_panel.custom_minimum_size.x = 265.0
+		_actions_panel.custom_minimum_size.x = 375.0
 		_actions_panel.size_flags_horizontal = SIZE_FILL
 		stage_panel.size_flags_horizontal = SIZE_EXPAND_FILL
 	elif not landscape and _actions_panel.get_parent() != _root:
 		_actions_panel.reparent(_root, false)
 		_actions_panel.custom_minimum_size.x = 0.0
 		_actions_panel.size_flags_horizontal = SIZE_EXPAND_FILL
+	var scale_now := 1.45 if landscape else 1.0
+	if not is_equal_approx(scale_now, _chrome_scale):
+		_chrome_scale = scale_now
+		_scale_chrome(_root, scale_now)
+
+
+func _scale_chrome(node: Node, factor: float) -> void:
+	if node == _stage:
+		return
+	if node is Label or node is Button or node is LineEdit or node is ProgressBar:
+		var control := node as Control
+		if not control.has_meta(&"portrait_min"):
+			control.set_meta(&"portrait_min", control.custom_minimum_size)
+			control.set_meta(&"portrait_font", control.get_theme_font_size("font_size"))
+		var portrait_min: Vector2 = control.get_meta(&"portrait_min")
+		var portrait_font: int = control.get_meta(&"portrait_font")
+		control.custom_minimum_size = portrait_min * factor
+		control.add_theme_font_size_override("font_size", roundi(portrait_font * factor))
+	for child: Node in node.get_children():
+		_scale_chrome(child, factor)
 
 
 func _layout_stage() -> void:
@@ -208,18 +230,34 @@ func _layout_stage() -> void:
 	var art_size := _artwork.texture.get_size()
 	_artwork.size = art_size * maxf(w / art_size.x, h / art_size.y)
 	_artwork.position = Vector2((w - _artwork.size.x) * 0.055, (h - _artwork.size.y) * 0.75)
-	var figure_height := minf(h * 0.78, w * 0.77)
+	var figure_height := minf(h * 0.77, w * 0.62)
 	var hero_ratio := _hero.texture.get_size().aspect()
-	_hero.size.y = minf(figure_height * 0.91, w * 0.40 / hero_ratio)
+	_hero.size.y = minf(figure_height * 0.91, w * 0.35 / hero_ratio)
 	_hero.size.x = _hero.size.y * hero_ratio
-	_hero_home = Vector2(w * 0.27 - _hero.size.x * 0.5, floor_y - _hero.size.y * 0.985)
+	var player_x := w * PLAYER_X
+	var professor_x := w * PROFESSOR_X
+	_hero_home = Vector2(player_x - _hero.size.x * 0.5, floor_y - _hero.size.y * 0.985)
 	_hero.position = _hero_home
 	_hero.pivot_offset = Vector2(_hero.size.x * 0.5, _hero.size.y * 0.9)
-	_professor.size = Vector2(minf(w * 0.57, figure_height * 0.85), figure_height)
-	_professor.position = Vector2(w * 0.70 - _professor.size.x * 0.5, floor_y - figure_height * 0.98)
-	_player_shadow.position = Vector2(w * 0.27, floor_y)
-	_prof_shadow.position = Vector2(w * 0.70, floor_y)
-	_effect.size = Vector2(w * 0.46, 35)
+	_professor.size = Vector2(minf(w * 0.49, figure_height * 0.85), figure_height)
+	_professor.position = Vector2(professor_x - _professor.size.x * 0.54, floor_y - figure_height * 0.965)
+	_player_shadow.position = Vector2(player_x, floor_y)
+	var target := _hero_contact()
+	_professor.book_advance = maxf(0.0, professor_x - target.x - 247.0 * _professor.pose_unit())
+	_professor.force_target = target - _professor.position
+
+
+func _hero_contact() -> Vector2:
+	# Pixel-space anchors follow the painted hand/torso at any viewport aspect.
+	return _hero_home + _hero.size * Vector2(0.76, 0.32)
+
+
+func _professor_contact() -> Vector2:
+	return _professor.position + _professor.pose_origin() + Vector2(-72.0, -241.0) * _professor.pose_unit()
+
+
+func _stage_uv(point: Vector2) -> Vector2:
+	return point / _stage.size.max(Vector2.ONE)
 
 
 static func _shadow() -> Polygon2D:
@@ -243,11 +281,29 @@ func _fighter(parent: HBoxContainer, title: String, accent: Color) -> Dictionary
 	var display_name := DungeonStyle.label(title, 14, PAPER, true)
 	display_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	stack.add_child(display_name)
-	var hp := DungeonStyle.bar(accent, 7)
-	stack.add_child(hp)
-	var meters := DungeonStyle.label("", 11, MUTED)
-	stack.add_child(meters)
-	return {"hp": hp, "meters": meters}
+	return {
+		"hp": _meter(stack, "Здоровье", accent),
+		"stamina": _meter(stack, "Выносл.", STAMINA_COLOR),
+		"calc": _meter(stack, "÷ Матем.", MAGIC_COLOR),
+	}
+
+
+func _meter(parent: VBoxContainer, title: String, tint: Color) -> Dictionary:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	parent.add_child(row)
+	var caption := DungeonStyle.label(title, 10, tint)
+	caption.custom_minimum_size.x = 46.0
+	row.add_child(caption)
+	var bar := DungeonStyle.bar(tint, 8)
+	bar.size_flags_horizontal = SIZE_EXPAND_FILL
+	bar.size_flags_vertical = SIZE_SHRINK_CENTER
+	row.add_child(bar)
+	var amount := DungeonStyle.label("", 10, PAPER)
+	amount.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	amount.custom_minimum_size.x = 30.0
+	row.add_child(amount)
+	return {"bar": bar, "amount": amount}
 
 
 func _add_action(action: int, title: String, hint: String, accent: Color) -> void:
@@ -293,7 +349,7 @@ func present(duel: ProfessorDuel) -> void:
 	_playing = false
 	_duel = duel
 	_answer.clear()
-	_effect.hide()
+	_clear_feedback()
 	_held = &""
 	show()
 	_update()
@@ -306,8 +362,10 @@ func _update() -> void:
 	var ended := _is_finished() and not _playing
 	if not _playing:
 		_round.text = "ХОД %02d" % _duel.round_number
-		_set_fighter(_left, _duel.player_hp, _duel.player_hp_max, _duel.player_stamina, _duel.player_calc)
-		_set_fighter(_right, _duel.professor_hp, _duel.professor_hp_max, _duel.professor_stamina, _duel.professor_calc)
+		_set_meter(_left["hp"], _duel.player_hp, _duel.player_hp_max)
+		_sync_resources(true)
+		_set_meter(_right["hp"], _duel.professor_hp, _duel.professor_hp_max)
+		_sync_resources(false)
 		_result.text = OPENING if _duel.round_number == 1 and _duel.phase == ProfessorDuel.Phase.CHOOSE else _duel.last_message
 	_status.text = _status_text()
 	_status.add_theme_color_override("font_color", BLUE if question or _duel.intent in [ProfessorDuel.Intent.FORCE, ProfessorDuel.Intent.WEAK_FORCE] and not ended else GOLD)
@@ -330,18 +388,27 @@ func _update() -> void:
 			option.size_flags_horizontal = SIZE_EXPAND_FILL
 			option.pressed.connect(_send_answer.bind(value))
 			_answer_options.add_child(option)
+			_scale_chrome(option, _chrome_scale)
 		_answer_options.visible = not _duel.question_options.is_empty()
 	_exit.text = "Вернуться к заставе" if ended else "Остановить спарринг"
 	_exit.disabled = _playing
 
 
-func _set_fighter(cursor: Dictionary, health: int, max_health: int, stamina: int, calc: int) -> void:
-	var hp: ProgressBar = cursor["hp"]
-	hp.max_value = max_health
-	hp.value = health
-	var detail: Label = cursor["meters"]
-	detail.text = "%d/%d ЗД  ·  %d ВЫН  ·  %d ÷" % [health, max_health, stamina, calc]
-	detail.tooltip_text = "%d здоровья · %d выносливости · %d Исчисления" % [health, stamina, calc]
+func _sync_resources(player: bool) -> void:
+	if player:
+		_set_meter(_left["stamina"], _duel.player_stamina, _duel.player_stamina_max)
+		_set_meter(_left["calc"], _duel.player_calc, _duel.player_calc_max)
+	else:
+		_set_meter(_right["stamina"], _duel.professor_stamina, _duel.professor_stamina_max)
+		_set_meter(_right["calc"], _duel.professor_calc, _duel.professor_calc_max)
+
+
+func _set_meter(meter: Dictionary, amount: int, maximum: int) -> void:
+	var bar: ProgressBar = meter["bar"]
+	bar.max_value = maximum
+	bar.value = amount
+	var detail: Label = meter["amount"]
+	detail.text = "%d/%d" % [amount, maximum]
 
 
 func _status_text() -> String:
@@ -412,6 +479,7 @@ func _state_for_intent() -> StringName:
 func _play_exchange() -> void:
 	_playing = true
 	_update()
+	_sync_resources(true)
 	var token := _session
 	var held_played := false
 	for event: Dictionary in _duel.last_exchange:
@@ -430,8 +498,11 @@ func _play_exchange() -> void:
 			_held = &""
 			await _professor.finished
 		elif actor == "player" and kind in ["strike", "force", "weak_force"]:
-			_player_motion(kind, event.get("damage", 0))
-			await _stage.get_tree().create_timer(0.40).timeout
+			var motion := _player_motion(kind, event)
+			await motion.finished
+		elif kind == "rest":
+			_sync_resources(actor == "player")
+			_float_feedback("Передышка", PLAYER_X if actor == "player" else PROFESSOR_X, STAMINA_COLOR)
 	if token != _session:
 		return
 	if not held_played and _held != &"idle":
@@ -444,8 +515,8 @@ func _play_exchange() -> void:
 func _hero_response(event: Dictionary) -> void:
 	var kind: String = event.get("kind", "")
 	var damage: int = event.get("damage", 0)
-	var outcome := "Разложено" if event.get("countered", false) else ("Блок" if event.get("blocked", false) else ("Мимо" if damage == 0 else ""))
-	# Defer the reaction to the animator's contact event, not the action tap.
+	var outcome := "Разложено" if event.get("countered", false) else ("Блок" if event.get("blocked", false) else ("Уворот" if damage == 0 else ""))
+	# Resolve feedback at book contact or when the force reaches the hero.
 	_stage.set_meta(&"hero_reaction", {"outcome": outcome, "damage": damage, "force": kind != "book"})
 
 
@@ -458,42 +529,82 @@ func _professor_impact(_state: StringName) -> void:
 	var shift := -19.0 if response["force"] else -12.0
 	var outcome: String = response["outcome"]
 	if outcome in ["Разложено", "Блок"]:
-		_combat_fx.fire(&"ward" if outcome == "Разложено" else &"shield", Vector2(0.38, 0.57), Vector2(0.38, 0.57))
-	_flash(outcome if not outcome.is_empty() else "−%d" % damage, 0.27, Color("#f3af8c") if damage > 0 else BLUE)
-	var motion := create_tween().set_trans(Tween.TRANS_QUAD)
-	motion.tween_property(_hero, "position:x", _hero_home.x + shift, 0.075).set_ease(Tween.EASE_OUT)
-	motion.tween_property(_hero, "position:x", _hero_home.x, 0.18).set_ease(Tween.EASE_IN_OUT)
+		var contact := _stage_uv(_hero_contact())
+		_combat_fx.fire(&"ward" if outcome == "Разложено" else &"shield", contact, contact)
+	var detail := "−%d" % damage if damage > 0 else ""
+	var caption := " · ".join(PackedStringArray([outcome, detail])) if not outcome.is_empty() and not detail.is_empty() else outcome + detail
+	_float_feedback(caption, PLAYER_X, GOLD if outcome == "Блок" else (Color("#f3af8c") if damage > 0 else BLUE))
+	_set_meter(_left["hp"], _duel.player_hp, _duel.player_hp_max)
+	_sync_resources(false)
+	if damage > 0 or outcome == "Уворот":
+		var motion := create_tween().set_trans(Tween.TRANS_QUAD)
+		motion.tween_property(_hero, "position:x", _hero_home.x + shift, 0.075).set_ease(Tween.EASE_OUT)
+		motion.tween_property(_hero, "position:x", _hero_home.x, 0.18).set_ease(Tween.EASE_IN_OUT)
 
 
-func _player_motion(kind: String, damage: int) -> void:
+func _player_motion(kind: String, event: Dictionary) -> Tween:
+	var damage: int = event.get("damage", 0)
+	var melee := kind == "strike"
+	var correct: bool = event.get("correct", true)
+	var launch := _hero_contact()
+	var target := _professor_contact()
 	var motion := create_tween().set_trans(Tween.TRANS_QUAD)
-	var lunge := minf(52.0, _stage.size.x * 0.17) if kind == "strike" else 6.0
+	var lunge := maxf(0.0, target.x - launch.x - 12.0) if melee else 0.0
 	var old_modulate := _hero.modulate
-	if kind != "strike":
+	if melee:
+		motion.tween_property(_hero, "position:x", _hero_home.x + lunge, 0.18).set_ease(Tween.EASE_IN)
+	else:
 		_hero.modulate = Color("#aee7ff")
-	motion.tween_property(_hero, "position:x", _hero_home.x + lunge, 0.12).set_ease(Tween.EASE_IN)
+		motion.tween_callback(func() -> void:
+			if correct:
+				_combat_fx.fire(&"weak" if kind == "weak_force" else &"force", _stage_uv(launch), _stage_uv(target))
+		)
+		motion.tween_interval(0.18)
 	motion.tween_callback(func() -> void:
-		if kind != "strike":
-			_combat_fx.fire(&"weak" if kind == "weak_force" else &"force", Vector2(0.40, 0.56), Vector2(0.68, 0.53))
-		else:
-			_combat_fx.fire(&"slash", Vector2(0.47, 0.57), Vector2(0.64, 0.53))
+		if melee:
+			var contact := _stage_uv(target)
+			_combat_fx.fire(&"slash", contact - Vector2(0.035, 0.02), contact + Vector2(0.01, 0.0))
 		if damage > 0:
+			_set_meter(_right["hp"], _duel.professor_hp, _duel.professor_hp_max)
 			_professor.play(&"hurt")
 			_held = &""
-		_flash("−%d" % damage if damage > 0 else "Мимо", 0.70, GOLD if kind == "strike" else BLUE)
+		var caption := "−%d" % damage if damage > 0 else ("Рассеялось" if not correct else "Мимо")
+		_float_feedback(caption, PROFESSOR_X if correct else PLAYER_X, GOLD if melee else BLUE)
 	)
-	motion.tween_property(_hero, "position:x", _hero_home.x, 0.19).set_ease(Tween.EASE_OUT)
+	motion.tween_property(_hero, "position:x", _hero_home.x, 0.20).set_ease(Tween.EASE_OUT)
 	motion.tween_callback(func() -> void: _hero.modulate = old_modulate)
+	return motion
 
 
-func _flash(text: String, anchor: float, color: Color) -> void:
-	_effect.text = text
-	_effect.modulate = color
-	_effect.position = Vector2(_stage.size.x * anchor - _effect.size.x * 0.5, _stage.size.y * 0.22)
-	_effect.show()
-	var fade := create_tween().set_parallel(true)
-	fade.tween_property(_effect, "modulate:a", 0.0, 0.35)
-	fade.tween_property(_effect, "position:y", _stage.size.y * 0.16, 0.35)
+func _float_feedback(caption: String, anchor: float, color: Color) -> void:
+	if caption.is_empty():
+		return
+	var marker := DungeonStyle.label(caption, roundi(22.0 * _chrome_scale), color, true)
+	marker.add_theme_color_override("font_outline_color", Color("#151219"))
+	marker.add_theme_constant_override("outline_size", 6)
+	marker.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	marker.mouse_filter = MOUSE_FILTER_IGNORE
+	_feedback.add_child(marker)
+	marker.size = marker.get_combined_minimum_size()
+	var start_x := clampf(_stage.size.x * anchor - marker.size.x * 0.5, 6.0, _stage.size.x - marker.size.x - 6.0)
+	var head_y := _hero_home.y + _hero.size.y * 0.05 if anchor == PLAYER_X else _professor.position.y + _professor.pose_origin().y - 385.0 * _professor.pose_unit()
+	var start_y := maxf(40.0, head_y - marker.size.y - 8.0)
+	# If two events concern the same fighter, stagger them without cancelling either tween.
+	for older: Control in _feedback.get_children():
+		if older != marker and absf(older.position.x - start_x) < 70.0:
+			start_y = maxf(start_y, older.position.y + marker.size.y + 3.0)
+	marker.position = Vector2(start_x, start_y)
+	var rise := minf(start_y - 4.0, clampf(_stage.size.y * 0.14, 33.0, 76.0))
+	var fade := marker.create_tween().set_parallel(true)
+	fade.tween_property(marker, "position:y", start_y - rise, FEEDBACK_LIFETIME).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	fade.tween_property(marker, "modulate:a", 0.0, FEEDBACK_LIFETIME - 0.45).set_delay(0.45)
+	fade.chain().tween_callback(marker.queue_free)
+
+
+func _clear_feedback() -> void:
+	for marker in _feedback.get_children():
+		_feedback.remove_child(marker)
+		marker.queue_free()
 
 
 func _leave() -> void:
@@ -502,6 +613,7 @@ func _leave() -> void:
 	_session += 1
 	_duel = null
 	_held = &""
+	_clear_feedback()
 	_professor.play(&"idle")
 	hide()
 	closed.emit()

@@ -18,6 +18,10 @@ const RECOVER := [0, 1, 2, 3, 4, 5, 1, 0]
 const PALE_BLUE := Color("#daefff")
 const BLUE := Color("#5bbafc")
 const GOLD := Color("#f6c883")
+const FORCE_FLIGHT := 0.16
+
+var book_advance := 0.0
+var force_target := Vector2.ZERO
 
 var _book: Texture2D
 var _cast: Texture2D
@@ -79,6 +83,8 @@ func _process(delta: float) -> void:
 		return
 	_clock += delta
 	_effect_age += delta
+	if _state in [&"cast", &"weak_cast"] and _frame >= 4 and _effect_age >= FORCE_FLIGHT:
+		_send_impact()
 	if _state != &"idle":
 		var dwell := _dwell()
 		if not (_hold and _frame == 2):
@@ -86,15 +92,14 @@ func _process(delta: float) -> void:
 			while _frame_time >= float(dwell[_frame]):
 				_frame_time -= float(dwell[_frame])
 				_frame += 1
-				if _frame == 4 and not _impact_sent and _state in [&"book", &"cast", &"weak_cast"]:
-					_impact_sent = true
+				if _frame == 4 and _state in [&"book", &"cast", &"weak_cast"]:
 					_effect_age = 0.0
-					var playing := _state
-					impact.emit(playing)
-					if _state != playing or _frame != 4:
-						break
+					if _state == &"book":
+						_send_impact()
 				if _frame >= dwell.size():
 					var playing := _state
+					if playing in [&"cast", &"weak_cast"]:
+						_send_impact()
 					_state = &"idle"
 					_frame = 0
 					_frame_time = 0.0
@@ -105,6 +110,35 @@ func _process(delta: float) -> void:
 					_frame_time = 0.0
 					break
 	queue_redraw()
+
+
+func _send_impact() -> void:
+	if not _impact_sent:
+		_impact_sent = true
+		impact.emit(_state)
+
+
+func pose_unit() -> float:
+	return minf(size.y / 405.0, size.x / 254.0)
+
+
+func pose_origin() -> Vector2:
+	return Vector2(size.x * 0.54, size.y * 0.965)
+
+
+func book_displacement() -> float:
+	if _state != &"book" or _frame < 2:
+		return 0.0
+	if _frame == 2:
+		return book_advance * 0.72 * smoothstep(0.0, BOOK_DWELL[2], _frame_time)
+	if _frame == 3:
+		return book_advance * (0.72 + 0.28 * clampf(_frame_time / BOOK_DWELL[3], 0.0, 1.0))
+	if _frame == 4:
+		return book_advance
+	var elapsed := _frame_time
+	for frame in range(5, _frame):
+		elapsed += BOOK_DWELL[frame]
+	return book_advance * (1.0 - smoothstep(0.0, BOOK_DWELL[5] + BOOK_DWELL[6] + BOOK_DWELL[7], elapsed))
 
 
 func _draw() -> void:
@@ -121,8 +155,8 @@ func _draw() -> void:
 		pose = 0
 	else:
 		pose = RECOVER[mini(_frame, RECOVER.size() - 1)]
-	var unit := minf(size.y / 405.0, size.x / 254.0)
-	var base := Vector2(size.x * 0.54, size.y * 0.965)
+	var unit := pose_unit()
+	var base := pose_origin() - Vector2(book_displacement(), 0.0)
 	if unit <= 0.0:
 		return
 	var root := base
@@ -176,16 +210,19 @@ func _draw_action_markers(base: Vector2, unit: float) -> void:
 		draw_line(lower, corner, Color(BLUE, alpha * 0.68), 1.0 * unit, true)
 		_draw_vector(tip, Vector2(-0.88, -0.4), 9.0 * unit, Color(PALE_BLUE, alpha))
 		draw_circle(corner, 2.1 * unit, Color(PALE_BLUE, alpha))
-	if _effect_age < 0.34:
-		var alpha := (0.62 if weak else 0.99) * (1.0 - _effect_age / 0.34)
-		var center := palm + Vector2(-35.0 - _effect_age * (440.0 if weak else 640.0), -2.0) * unit
+	if _effect_age < 0.28:
+		var alpha := (0.62 if weak else 0.99) * (1.0 - _effect_age / 0.28)
+		var release := base + palm_offsets[4] * unit
+		var distance := clampf(_effect_age / FORCE_FLIGHT, 0.0, 1.0)
+		var center := release.lerp(force_target, distance)
 		var reach := (36.0 if weak else 59.0) * unit
+		var direction := release.direction_to(force_target)
 		for i in range(2 if weak else 3):
-			var line := center + Vector2(0, (float(i) - 1.0) * 11.0 * unit)
-			var end := line + Vector2.LEFT * reach
-			draw_line(line, end, Color(BLUE, alpha * 0.28), 5.0 * unit, true)
-			draw_line(line, end, Color(PALE_BLUE, alpha * 0.90), 1.1 * unit, true)
-			_draw_vector(end, Vector2.LEFT, 9.0 * unit, Color(PALE_BLUE, alpha * 0.80))
+			var tip := center + Vector2(0, (float(i) - 1.0) * 11.0 * unit)
+			var tail := tip - direction * reach
+			draw_line(tail, tip, Color(BLUE, alpha * 0.28), 5.0 * unit, true)
+			draw_line(tail, tip, Color(PALE_BLUE, alpha * 0.90), 1.1 * unit, true)
+			_draw_vector(tip, direction, 9.0 * unit, Color(PALE_BLUE, alpha * 0.80))
 		if not weak:
 			draw_arc(palm, (24.0 + _effect_age * 72.0) * unit, PI * 0.52, PI * 1.48, 24,
 				Color(BLUE, alpha * 0.65), 1.5 * unit, true)

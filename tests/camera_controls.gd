@@ -83,13 +83,33 @@ func _run() -> void:
 		_mouse(pivot, MOUSE_BUTTON_WHEEL_DOWN, true)
 	_check(is_equal_approx(_camera.zoom.x, ExplorationCamera.MIN_ZOOM), "wheel minimum prevents absurd zoom out")
 
+	# The field sets the starting zoom from orientation. A manual choice
+	# survives both changing sectors and changing orientation.
+	var calibrated := ExplorationCamera.new()
+	vp.add_child(calibrated)
+	calibrated.set_raster_scale(2.0)
+	calibrated.set_default_zoom(DungeonView.PORTRAIT_ZOOM)
+	calibrated.reset_to(START, Rect2(0, 0, 2048, 2048))
+	_check(is_equal_approx(calibrated.zoom.x, 2.56), "portrait default presents larger tiles")
+	_check(calibrated.world_from_viewport(CENTER).is_equal_approx(START), "portrait scale preserves tap mapping")
+	calibrated.set_default_zoom(DungeonView.LANDSCAPE_ZOOM)
+	_check(is_equal_approx(calibrated.zoom.x, 3.20), "rotation adapts default scale")
+	var gesture := InputEventMagnifyGesture.new()
+	gesture.factor = 1.08
+	calibrated.handle_pointer(gesture, CENTER)
+	var chosen := calibrated.zoom.x
+	calibrated.set_default_zoom(DungeonView.PORTRAIT_ZOOM)
+	calibrated.reset_to(START + Vector2(32, 0), Rect2(0, 0, 2048, 2048))
+	_check(is_equal_approx(calibrated.zoom.x, chosen), "manual zoom survives orientation and a new sector")
+	_check(calibrated.world_from_viewport(CENTER).is_equal_approx(START + Vector2(32, 0)), "new sector remains centered")
+
 	if _failures == 0:
 		print("EXPLORATION_CAMERA_OK")
 	quit(1 if _failures else 0)
 
 
 func _reset() -> void:
-	_camera.reset_to(START, Rect2(0, 0, 2048, 2048))
+	_camera.reset_to(START, Rect2(0, 0, 2048, 2048), false)
 
 
 func _check(test: bool, label: String) -> void:

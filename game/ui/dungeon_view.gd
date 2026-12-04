@@ -13,6 +13,8 @@ const ELITE: Texture2D = preload("res://assets/elite.png")
 const ART_CELL := 128
 const ART_SCALE := float(CELL) / ART_CELL
 const RASTER := 2.0
+const PORTRAIT_ZOOM := 1.28
+const LANDSCAPE_ZOOM := 1.60
 const RAM_RECOIL_SECONDS := 0.27
 const RAM_RECOIL_PIXELS := 11.0
 const RAM_IMPACT_SHADER: Shader = preload("res://game/ui/ram_impact.gdshader")
@@ -90,7 +92,6 @@ func _ready() -> void:
 	_field_surface.texture = _viewport.get_texture()
 	_ram_lens.shader = RAM_IMPACT_SHADER
 	resized.connect(_resize_surface)
-	_resize_surface()
 	for layer in [_tiles, _motifs]:
 		layer.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	_decorations.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
@@ -110,6 +111,7 @@ func _ready() -> void:
 	_viewport.add_child(_fog)
 	_viewport.add_child(_camera)
 	_camera.set_raster_scale(RASTER)
+	_resize_surface()
 	_camera.world_tapped.connect(_world_tapped)
 	_camera.manipulated.connect(func() -> void: camera_manipulated.emit())
 	_actors.add_child(_stairs)
@@ -135,6 +137,8 @@ func _ready() -> void:
 
 func _resize_surface() -> void:
 	_viewport.size = Vector2i(Vector2(2, 2).max((size * RASTER).round()))
+	if _camera.is_inside_tree() and size.x > 0.0 and size.y > 0.0:
+		_camera.set_default_zoom(PORTRAIT_ZOOM if size.y >= size.x else LANDSCAPE_ZOOM)
 
 
 func set_input_enabled(enabled: bool) -> void:
