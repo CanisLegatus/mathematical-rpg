@@ -1,14 +1,14 @@
 # Mathematical RPG · First Dungeon
 
-MVP 0.1 двухмерной пошаговой RPG. Исследуйте подземелье, решайте арифметические задачи в бою и ищите лестницу. После гибели можно начать новый забег. Игра работает целиком офлайн.
+Двухмерная пошаговая RPG, где исход боя зависит от арифметики. В 0.2.0 можно отдельно проверить исследование четырёх биомов: Старой заставы, Соляной крипты, Корневого архива и Медного лабиринта. Тестовые карты без противников; существующий забег с боями по-прежнему запускается кнопкой «Начать забег». Игра работает офлайн.
 
 ## Запуск
 
 - **Android** — установите `MathematicalRPG-0.1.0.apk` из [GitHub Releases](https://github.com/CanisLegatus/mathematical-rpg/releases). APK подписан ключом проекта. Поддерживаются Android 7.0 и выше, ABI arm64-v8a, armeabi-v7a и x86_64.
-- **Linux x86_64** — распакуйте `MathematicalRPG-0.1.0-Linux-x86_64.zip` из того же релиза и запустите `./MathematicalRPG.x86_64`. Если при распаковке потерялось право запуска, выполните `chmod +x MathematicalRPG.x86_64`.
+- **Linux x86_64** — распакуйте `MathematicalRPG-0.2.0-Linux-x86_64.zip` из [релиза 0.2.0](https://github.com/CanisLegatus/mathematical-rpg/releases/tag/v0.2.0) и запустите `./MathematicalRPG.x86_64`. Если при распаковке потерялось право запуска, выполните `chmod +x MathematicalRPG.x86_64`.
 - **Из исходников** — импортируйте `project.godot` в Godot **4.7.2 stable** и запустите проект клавишей F5. Для запуска из терминала после импорта выполните `godot --path .`.
 
-На Android используйте стрелки и клавиатуру на экране. На Linux работают стрелки или WASD, цифры 1–3 для выбора действия, цифры и Backspace для ввода. Enter подтверждает ответ. Пустой код подземелья создаёт случайный забег. Целочисленный код воспроизводит этажи при тех же настройках и версии игры.
+В меню нажмите название биома, чтобы открыть его тестовую карту. Тап или клик по проходимой клетке строит маршрут, а повторный тап меняет цель. После входа в бой или смены этажа маршрут прекращается. Свайп перемещает камеру, щипок меняет масштаб. На компьютере можно перетащить поле мышью и прокручивать колесо. Камера не следует за каждым шагом: она плавно возвращает героя ближе к центру, только когда он подходит к краю кадра. На Linux также работают WASD/стрелки и существующие боевые клавиши. Пустой код подземелья создаёт случайный забег. Целочисленный код воспроизводит этажи при тех же настройках и версии игры.
 
 ## Архитектура
 
@@ -33,6 +33,8 @@ MVP 0.1 двухмерной пошаговой RPG. Исследуйте под
 ```sh
 godot --headless --editor --path . --import
 godot --headless --path . --script tests/run.gd
+godot --headless --path . --script tests/camera_controls.gd
+godot --headless --path . --script tests/exploration_preview.gd
 ```
 
 Для экспорта установите шаблоны Godot 4.7.2. Для Android в настройках редактора укажите путь к JDK 17 и Android SDK. Для локального APK можно использовать отладочный ключ. Релизный APK собирается через `--export-release` с параметрами подписания проекта, заданными в настройках экспорта или переменных окружения Godot. Преднастроенный Android-шаблон Godot поддерживает экспорт APK без проекта Gradle.
@@ -40,8 +42,8 @@ godot --headless --path . --script tests/run.gd
 ```sh
 mkdir -p builds
 godot --headless --path . --export-release Linux builds/MathematicalRPG.x86_64
-godot --headless --path . --export-debug Android builds/MathematicalRPG-0.1.0.apk
-zip -j builds/MathematicalRPG-0.1.0-Linux-x86_64.zip \
+godot --headless --path . --export-debug Android builds/MathematicalRPG-0.2.0.apk
+zip -j builds/MathematicalRPG-0.2.0-Linux-x86_64.zip \
   builds/MathematicalRPG.x86_64 LICENSE licenses/*.txt assets/NOTO-LICENSE.txt
 ```
 

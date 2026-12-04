@@ -1,0 +1,71 @@
+name: Publish MRPG v0.2.0
+on:
+  push:
+    branches: [main]
+    paths: [project.godot]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: publish-mrpg-0.2.0
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'CanisLegatus/mathematical-rpg' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check release target
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! grep -Fxq 'config/version="0.2.0"' project.godot || gh release view v0.2.0 >/dev/null 2>&1; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up Godot 4.7.2
+        if: steps.target.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/mrpg-tools"
+          base=https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable
+          mkdir -p "$work" "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          cd "$work"
+          curl -fLsS --retry 3 "$base/Godot_v4.7.2-stable_linux.x86_64.zip" -o engine.zip
+          curl -fLsS --retry 3 "$base/Godot_v4.7.2-stable_export_templates.tpz" -o template.tpz
+          printf '%s  %s\n' cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4 engine.zip f298490b8d44d934be425a5a65a51bf15f422428b229a06a6e11d9ffea248011 template.tpz | sha256sum -c
+          unzip -q engine.zip
+          mv Godot_v4.7.2-stable_linux.x86_64 godot
+          chmod +x godot
+          unzip -j -q template.tpz templates/linux_release.x86_64 templates/version.txt -d "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          echo "$work" >> "$GITHUB_PATH"
+      - name: Test and build Linux
+        if: steps.target.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          godot --headless --editor --path . --import
+          godot --headless --path . --script tests/run.gd
+          for script in tests/camera_controls.gd tests/exploration_preview.gd; do
+            if [[ -f "$script" ]]; then godot --headless --path . --script "$script"; fi
+          done
+          mkdir -p dist
+          godot --headless --path . --export-release Linux "$PWD/dist/MathematicalRPG.x86_64"
+          ./dist/MathematicalRPG.x86_64 --headless --quit-after 12
+          zip -jq dist/MathematicalRPG-0.2.0-Linux-x86_64.zip dist/MathematicalRPG.x86_64 LICENSE licenses/*.txt assets/NOTO-LICENSE.txt
+          (cd dist && sha256sum MathematicalRPG-0.2.0-Linux-x86_64.zip > SHA256SUMS)
+      - name: Publish v0.2.0
+        if: steps.target.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.2.0 dist/MathematicalRPG-0.2.0-Linux-x86_64.zip dist/SHA256SUMS \
+            --target "$GITHUB_SHA" --title "MRPG 0.2.0 · Exploration" \
+            --notes "Четыре биома для тестирования исследования, вход из меню, мягкая камера, перетаскивание и зум, ходьба по нажатию на клетку. Бои не менялись. В релизе сборка Linux x86_64."

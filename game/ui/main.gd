@@ -29,6 +29,10 @@ var _status: Label
 var _health: ProgressBar
 var _experience: ProgressBar
 var _feedback: String = ""
+var _preview_biome := -1
+var _path: Array[Vector2i] = []
+var _stepper := Timer.new()
+var _preview_steps := 0
 
 
 func _ready() -> void:
@@ -46,17 +50,20 @@ func _ready() -> void:
 	_battle.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_battle.action_chosen.connect(_choose)
 	_battle.submitted.connect(_answer)
+	_stepper.wait_time = 0.11
+	_stepper.timeout.connect(_step_route)
+	add_child(_stepper)
 
 
 func _build_menu() -> void:
-	_menu = DungeonStyle.column(18)
+	_menu = DungeonStyle.column(12)
 	add_child(_menu)
 	_menu.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_menu.offset_left = 30
 	_menu.offset_right = -30
 	_menu.offset_top = 34
 	_menu.offset_bottom = -36
-	var brand: Label = DungeonStyle.label("MATHEMATICAL RPG   /   0.1", 14, DungeonStyle.GOLD)
+	var brand: Label = DungeonStyle.label("MATHEMATICAL RPG   /   0.2", 14, DungeonStyle.GOLD)
 	_menu.add_child(brand)
 	_menu_title = DungeonStyle.label("Первое\nподземелье", 44, DungeonStyle.PAPER, true)
 	_menu_title.add_theme_constant_override("line_spacing", -8)
@@ -83,10 +90,18 @@ func _build_menu() -> void:
 	start.add_theme_stylebox_override("normal", DungeonStyle.box(Color("#4b3224"), DungeonStyle.GOLD))
 	start.pressed.connect(_start)
 	entry.add_child(start)
-	var instructions: String = "Стрелки / WASD — ход · 1–3 — действие"
-	if OS.has_feature("mobile"):
-		instructions = "Стрелки на экране — ход по клеткам"
-	var keys: Label = DungeonStyle.label(instructions, 13, DungeonStyle.MUTED)
+	entry.add_child(DungeonStyle.label("ТЕСТОВЫЙ ВХОД · БЕЗ БОЯ", 12, DungeonStyle.GOLD))
+	var biomes := GridContainer.new()
+	biomes.columns = 2
+	biomes.add_theme_constant_override("h_separation", 6)
+	biomes.add_theme_constant_override("v_separation", 6)
+	entry.add_child(biomes)
+	for biome in range(ExplorationMap.NAMES.size()):
+		var button := DungeonStyle.button(ExplorationMap.NAMES[biome], 46, 13)
+		button.size_flags_horizontal = SIZE_EXPAND_FILL
+		button.pressed.connect(_start_preview.bind(biome))
+		biomes.add_child(button)
+	var keys: Label = DungeonStyle.label("Тап по клетке · свайп и щипок для камеры", 13, DungeonStyle.MUTED)
 	keys.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_menu.add_child(keys)
 
@@ -110,6 +125,9 @@ func _build_exploration() -> void:
 	_floor_seed = DungeonStyle.label("", 13, DungeonStyle.GOLD)
 	_floor_seed.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	banner.add_child(_floor_seed)
+	var leave := DungeonStyle.button("Меню", 40, 13)
+	leave.pressed.connect(_return_to_menu)
+	banner.add_child(leave)
 
 	var status_frame := PanelContainer.new()
 	status_frame.add_theme_stylebox_override("panel", DungeonStyle.box(DungeonStyle.PANEL, DungeonStyle.LINE, 10))
@@ -138,34 +156,73 @@ func _build_exploration() -> void:
 
 	_dungeon_view = DungeonView.new()
 	_game.add_child(_dungeon_view)
+	_dungeon_view.tile_tapped.connect(_route_to)
 	_status = DungeonStyle.label("", 15, DungeonStyle.GOLD)
 	_status.custom_minimum_size.y = 44
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_game.add_child(_status)
-	var gap := Control.new()
-	gap.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_game.add_child(gap)
-
-	var dpad := GridContainer.new()
-	dpad.columns = 3
-	dpad.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	dpad.add_theme_constant_override("h_separation", 7)
-	dpad.add_theme_constant_override("v_separation", 5)
-	_game.add_child(dpad)
-	dpad.add_child(Control.new())
-	_add_direction(dpad, "↑", "Вверх", Vector2i.UP)
-	dpad.add_child(Control.new())
-	_add_direction(dpad, "←", "Влево", Vector2i.LEFT)
-	_add_direction(dpad, "↓", "Вниз", Vector2i.DOWN)
-	_add_direction(dpad, "→", "Вправо", Vector2i.RIGHT)
+	_status.custom_minimum_size.y = 28
 
 
-func _add_direction(dpad: GridContainer, caption: String, tip: String, direction: Vector2i) -> void:
-	var button: Button = DungeonStyle.button(caption, 52, 26)
-	button.custom_minimum_size.x = 76
-	button.tooltip_text = tip
-	button.pressed.connect(_move.bind(direction))
-	dpad.add_child(button)
+func _start_preview(biome: int) -> void:
+	_cancel_route()
+	_preview_biome = biome
+	_preview_steps = 0
+	var world := WorldState.new(0, BALANCE, DUNGEON, SKELETON, ELITE)
+	world.map = ExplorationMap.build(biome)
+	world.player.cell = world.map.start
+	world.enemies.clear()
+	_turns = TurnSystem.new(world, ARITHMETIC)
+	_feedback = "Тап: идти · свайп: осмотреться · щипок: масштаб"
+	_seed_input.release_focus()
+	_menu.hide()
+	_refresh()
+
+
+func _return_to_menu() -> void:
+	_cancel_route()
+	_dungeon_view.set_input_enabled(false)
+	_battle.dismiss()
+	_game.hide()
+	_turns = null
+	_menu_title.text = "Первое\nподземелье"
+	_menu_summary.text = "Решайте задачи в бою и ищите лестницу на следующий этаж."
+	_menu.show()
+
+
+func _cancel_route() -> void:
+	_path.clear()
+	_stepper.stop()
+	_dungeon_view.mark_destination(ExplorationMap.INVALID)
+
+
+func _route_to(cell: Vector2i) -> void:
+	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+		return
+	_cancel_route()
+	_path = ExplorationMap.route(_turns.world, cell)
+	if _path.is_empty():
+		return
+	_dungeon_view.mark_destination(cell)
+	_step_route()
+	if not _path.is_empty():
+		_stepper.start()
+
+
+func _step_route() -> void:
+	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or _path.is_empty():
+		_cancel_route()
+		return
+	var world := _turns.world
+	var map := world.map
+	var target: Vector2i = _path.pop_front()
+	var direction := target - world.player.cell
+	if not DungeonMap.DIRECTIONS.has(direction) or not map.is_floor(target):
+		_cancel_route()
+		return
+	_move(direction)
+	if _path.is_empty() or _turns.phase != TurnSystem.Phase.PLAYER or world.map != map:
+		_cancel_route()
 
 
 func _start() -> void:
@@ -173,6 +230,8 @@ func _start() -> void:
 	if not code.is_empty() and (not code.is_valid_int() or code.to_int() < -2147483648 or code.to_int() > 2147483647):
 		_menu_summary.text = "Введите целое число от −2 147 483 648 до 2 147 483 647."
 		return
+	_cancel_route()
+	_preview_biome = -1
 	_seed_input.release_focus()
 	_seed_input.text = ""
 	var run_seed: int = randi_range(0, 2147483647) if code.is_empty() else code.to_int()
@@ -185,6 +244,14 @@ func _start() -> void:
 
 func _move(direction: Vector2i) -> void:
 	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+		return
+	if _preview_biome >= 0:
+		var target := _turns.world.player.cell + direction
+		if _turns.world.map.is_floor(target):
+			_turns.world.player.cell = target
+			_preview_steps += 1
+			_feedback = "Лестница · выход отключён в режиме осмотра" if target == _turns.world.map.exit else ""
+			_refresh()
 		return
 	var previous_floor: int = _turns.world.floor_number
 	if _turns.move(direction, Time.get_ticks_msec()):
@@ -236,6 +303,7 @@ func _refresh() -> void:
 	var world: WorldState = _turns.world
 	var player: PlayerState = world.player
 	if _turns.phase == TurnSystem.Phase.FINISHED:
+		_dungeon_view.set_input_enabled(false)
 		_battle.dismiss()
 		_game.hide()
 		_menu_title.text = "Забег\nокончен"
@@ -246,9 +314,11 @@ func _refresh() -> void:
 		return
 	var full_combat: bool = _turns.phase == TurnSystem.Phase.COMBAT and not _turns.combat.quick
 	_game.visible = not full_combat
+	_dungeon_view.set_input_enabled(_turns.phase == TurnSystem.Phase.PLAYER)
 	if not full_combat:
-		_floor_label.text = "Этаж %d" % world.floor_number
-		_floor_seed.text = "Код %d" % world.seed_value
+		_floor_label.text = ExplorationMap.NAMES[_preview_biome] if _preview_biome >= 0 else "Этаж %d" % world.floor_number
+		_floor_label.add_theme_font_size_override("font_size", 21 if _preview_biome >= 0 else 29)
+		_floor_seed.text = "" if _preview_biome >= 0 else "Код %d" % world.seed_value
 		_health_label.text = "Здоровье  %d/%d" % [player.hp, player.max_hp]
 		_experience_label.text = "Ур. %d    Опыт %d/%d" % [player.level, player.experience, player.experience_target]
 		_stats.text = "Сила %d     Защита %d     Ловкость %d     Интеллект %d" % [player.strength, player.defense, player.agility, player.intellect]
@@ -256,8 +326,8 @@ func _refresh() -> void:
 		_health.value = player.hp
 		_experience.max_value = player.experience_target
 		_experience.value = player.experience
-		_status.text = _feedback if not _feedback.is_empty() else "Шагов %d" % _turns.turn_count
-		_dungeon_view.draw_state(world)
+		_status.text = _feedback if not _feedback.is_empty() else "Шагов %d" % (_preview_steps if _preview_biome >= 0 else _turns.turn_count)
+		_dungeon_view.draw_state(world, maxi(_preview_biome, 0))
 	if _turns.phase == TurnSystem.Phase.COMBAT:
 		_battle.present(_turns.combat, player, _feedback)
 	else:
@@ -276,6 +346,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if _turns.phase == TurnSystem.Phase.COMBAT:
 		_combat_key(key)
 	elif DIRECTIONS_BY_KEY.has(key.physical_keycode):
+		_cancel_route()
 		_move(DIRECTIONS_BY_KEY[key.physical_keycode])
 		get_viewport().set_input_as_handled()
 
