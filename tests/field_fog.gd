@@ -59,7 +59,7 @@ func _run() -> void:
 	game._refresh()
 	_check(fog.sees(enemy.cell) and view._enemy_sprites[0].visible and fog._image.get_pixelv(enemy.cell).a < 0.01,
 		"Open doorway reveals enemy on the ray")
-	_check(not fog.sees(Vector2i(10, 5)) and not fog.sees(Vector2i(7, 2)),
+	_check(not fog.sees(Vector2i(11, 5)) and not fog.sees(Vector2i(7, 2)),
 		"Opening a doorway does not reveal the whole room, through a jamb or beyond range")
 	_check(map.is_floor(Vector2i(7, 3)) and not world._visible_from(Vector2i(5, 5), Vector2i(7, 3)),
 		"Two walls at a corner prevent a diagonal sight leak")
@@ -68,7 +68,7 @@ func _run() -> void:
 			var probe := Vector2i(x, y)
 			_check(world._visible_from(map.start, probe) == world._visible_from(probe, map.start),
 				"Sight between transparent cells is reciprocal")
-	world.player.cell = Vector2i(13, 5)
+	world.player.cell = Vector2i(14, 5)
 	door.state = DungeonDoor.State.LOCKED # Simulate a change out of sight.
 	enemy.cell = Vector2i(7, 5)
 	world.reveal_from_player()
@@ -104,6 +104,21 @@ func _run() -> void:
 	_check(fog.sees(Vector2i(8, 5)) and not game._door_strike_pending, "Impact uncovers only the newly visible tiles")
 	# Let the headless audio mixer retire playback before removing the scene.
 	await create_timer(DoorBurst.IMPACT_SFX.get_length() + 0.1).timeout
+	var hall := DungeonMap.new(Vector2i(19, 19))
+	for y in range(1, 18):
+		for x in range(1, 18):
+			hall.carve(Vector2i(x, y))
+	world.map = hall
+	world.player.cell = Vector2i(9, 9)
+	world.reveal_from_player()
+	for direction: Vector2i in DungeonMap.DIRECTIONS:
+		_check(world.visible_cells().has(world.player.cell + direction * 6)
+			and not world.visible_cells().has(world.player.cell + direction * 7),
+			"The open hall has a radius of six tiles in every cardinal direction")
+	for diagonal: Vector2i in [Vector2i(-1, -1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(1, 1)]:
+		_check(world.visible_cells().has(world.player.cell + diagonal * 4)
+			and not world.visible_cells().has(world.player.cell + diagonal * 5),
+			"The circular radius reaches four diagonal cells, not five")
 	game._start_preview(RoomCatalog.Biome.STARTER)
 	_check(not view._fog.visible, "Biome showcase stays fully lit")
 	game.queue_free()

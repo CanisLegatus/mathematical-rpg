@@ -4,7 +4,7 @@ extends RefCounted
 enum { UNKNOWN, DISCOVERED, VISITED }
 
 const DEFAULT_SAVE_PATH := "user://expedition.save"
-const FOG_RADIUS := 5
+const FOG_RADIUS := 6
 const NO_EXIT := Vector2i(-1, -1)
 
 var map: DungeonMap
