@@ -2,6 +2,7 @@ class_name ObjectInteraction
 extends Control
 
 signal closed
+signal inspected
 var object: FieldObject
 var _title_label: Label
 var _room_label: Label
@@ -68,7 +69,10 @@ func present(target: FieldObject, texture: Texture2D) -> void:
 	_inspect.disabled = false
 	show()
 	_refresh_ambient()
-	_inspect.grab_focus()
+	if object.inspected:
+		inspect()
+	else:
+		_inspect.grab_focus()
 
 
 func inspect() -> void:
@@ -94,9 +98,13 @@ func inspect() -> void:
 		details = FieldObject.LUMBER_INSPECTIONS[object.kind]
 	elif object.biome == RoomCatalog.Biome.OUTCAST:
 		details = FieldObject.OUTCAST_INSPECTIONS[object.kind]
+	var first_inspection := not object.inspected
+	object.inspected = true
 	_description.text = details
 	_inspect.disabled = true
 	_back.grab_focus()
+	if first_inspection:
+		inspected.emit()
 
 
 func _refresh_ambient() -> void:

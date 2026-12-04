@@ -118,6 +118,7 @@ var biome: int
 var room_index: int
 var kind: int
 var footprint: Rect2i
+var inspected := false
 
 
 func _init(biome_id: int, index: int, type_id: int, bounds: Rect2i) -> void:

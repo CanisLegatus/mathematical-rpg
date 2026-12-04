@@ -25,6 +25,12 @@ if [[ "${GITHUB_REF:-}" == refs/heads/main ]]; then
     push)
       before="${RELEASE_BEFORE:-}"
       if [[ "$before" =~ ^[0-9a-f]{40}$ && ! "$before" =~ ^0+$ ]]; then
+        pin=tools/release/android-preview-cert.sha256
+        if git cat-file -e "$before:$pin" 2>/dev/null; then
+          [[ "$(git show "$before:$pin")" == "$(cat "$pin")" ]] || {
+            echo "Changing the Preview certificate would break installed updates." >&2; exit 1;
+          }
+        fi
         old=$(git show "$before:project.godot" | version)
         if [[ "$old" != "$current" ]]; then
           [[ "$old" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 1

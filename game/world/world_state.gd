@@ -1,6 +1,12 @@
 class_name WorldState
 extends RefCounted
 
+enum { UNKNOWN, DISCOVERED, VISITED }
+
+const DEFAULT_SAVE_PATH := "user://expedition.save"
+const FOG_RADIUS := 5
+const NO_EXIT := Vector2i(-1, -1)
+
 var map: DungeonMap
 var player: PlayerState
 var enemies: Array[EnemyState] = []
@@ -10,10 +16,20 @@ var balance: GameBalance
 var dungeon_settings: DungeonSettings
 var regular_profile: EnemyProfile
 var elite_profile: EnemyProfile
+var coordinates: Vector3i = WorldAtlas.ORIGIN
+var global_map: WorldAtlas
 var _themed_run := false
+var _residents: Dictionary[Vector3i, Dictionary] = {}
+var _snapshots: Dictionary[Vector3i, Dictionary] = {}
+var _charted: Dictionary[Vector3i, int] = {}
+var _known_links: Dictionary[Vector3i, Array] = {}
+var _known_cells: Dictionary[Vector3i, Dictionary] = {}
+var _visible: Dictionary[Vector2i, bool] = {}
+var _arrival_hold := NO_EXIT
 
 
-func _init(run_seed: int, rules: GameBalance, settings: DungeonSettings, regular: EnemyProfile, elite: EnemyProfile, themed_run: bool = false) -> void:
+func _init(run_seed: int, rules: GameBalance, settings: DungeonSettings, regular: EnemyProfile, elite: EnemyProfile,
+		themed_run: bool = false, global_expedition: bool = false, bootstrap: bool = true) -> void:
 	seed_value = run_seed
 	balance = rules
 	dungeon_settings = settings
@@ -21,7 +37,13 @@ func _init(run_seed: int, rules: GameBalance, settings: DungeonSettings, regular
 	elite_profile = elite
 	_themed_run = themed_run
 	player = PlayerState.new(balance)
-	_build_floor()
+	if global_expedition:
+		global_map = WorldAtlas.new(seed_value)
+		if bootstrap:
+			var first := _get_sector(coordinates)
+			_activate(coordinates, first, first["map"].start)
+	else:
+		_build_floor()
 
 
 func enemy_at(cell: Vector2i) -> EnemyState:
@@ -31,7 +53,18 @@ func enemy_at(cell: Vector2i) -> EnemyState:
 	return null
 
 
+func enemy_occupancy() -> Dictionary:
+	var occupied := {}
+	for enemy in enemies:
+		if enemy.hp > 0:
+			occupied[enemy.cell] = true
+	return occupied
+
+
 func descend() -> void:
+	# Only legacy expeditions have an implicit next floor.
+	if global_map != null:
+		return
 	floor_number += 1
 	player.hp = mini(player.max_hp, player.hp + balance.recovery_per_floor)
 	_build_floor()
@@ -40,13 +73,321 @@ func descend() -> void:
 func _build_floor() -> void:
 	var floor_seed := seed_value ^ (floor_number - 1) * 0x5bd1e995
 	if _themed_run:
+		@warning_ignore("integer_division")
 		var biome := ((floor_number - 1) / 2) % RoomCatalog.KEYS.size()
 		map = RoomDungeon.generate(biome, floor_number, floor_seed)
 	else:
 		map = WorldGenerator.generate(dungeon_settings, floor_seed)
 	player.cell = map.start
-	enemies.clear()
-	for i in range(map.enemy_spawns.size()):
-		var elite: bool = (i + 1) % maxi(1, balance.elite_interval) == 0
-		var profile: EnemyProfile = elite_profile if elite else regular_profile
-		enemies.append(EnemyState.new(profile, map.enemy_spawns[i], floor_number, elite, balance))
+	enemies = _new_enemies(map, floor_number)
+
+
+func _new_enemies(layout: DungeonMap, depth: int) -> Array[EnemyState]:
+	var result: Array[EnemyState] = []
+	for i in range(layout.enemy_spawns.size()):
+		var elite := (i + 1) % maxi(1, balance.elite_interval) == 0
+		var profile := elite_profile if elite else regular_profile
+		result.append(EnemyState.new(profile, layout.enemy_spawns[i], depth, elite, balance))
+	return result
+
+
+func generated_sector_count() -> int:
+	# Snapshots count as already generated even if their nodes aren't loaded.
+	return _residents.size() + _snapshots.size()
+
+
+func resident_sector_count() -> int:
+	return _residents.size()
+
+
+func atlas_sector(at: Vector3i) -> Dictionary:
+	var status: int = _charted.get(at, UNKNOWN)
+	var links: Array[Vector3i] = []
+	if global_map == null or status == UNKNOWN:
+		return {"status": UNKNOWN, "biome": -1, "title": "", "faction": "", "links": links}
+	for neighbor: Vector3i in _known_links.get(at, []):
+		if _charted.get(neighbor, UNKNOWN) != UNKNOWN:
+			links.append(neighbor)
+	var biome := global_map.biome_at(at)
+	return {
+		"status": status, "biome": biome, "title": global_map.site_title(at),
+		"faction": global_map.faction_at(at), "links": links,
+	}
+
+
+func explored_cells() -> Dictionary:
+	return _known_cells.get(coordinates, {})
+
+
+func visible_cells() -> Dictionary:
+	return _visible
+
+
+func reveal_from_player(radius: int = FOG_RADIUS) -> void:
+	if global_map == null or map == null:
+		return
+	if player.cell != _arrival_hold:
+		_arrival_hold = NO_EXIT
+	radius = clampi(radius, 0, 12)
+	_visible.clear()
+	if not _known_cells.has(coordinates):
+		_known_cells[coordinates] = {}
+	var known: Dictionary = _known_cells[coordinates]
+	var hero := player.cell
+	for y in range(hero.y - radius, hero.y + radius + 1):
+		for x in range(hero.x - radius, hero.x + radius + 1):
+			var cell := Vector2i(x, y)
+			if not map.contains(cell) or (cell - hero).length_squared() > radius * radius:
+				continue
+			if not _visible_from(hero, cell):
+				continue
+			_visible[cell] = true
+			known[cell] = true
+			if map.portals.has(cell):
+				_learn_link(coordinates, map.portals[cell])
+
+
+func _visible_from(a: Vector2i, b: Vector2i) -> bool:
+	var cell := a
+	var magnitude := (b - a).abs()
+	var direction := (b - a).sign()
+	var error := magnitude.x - magnitude.y
+	while cell != b:
+		var previous := cell
+		var doubled := 2 * error
+		if doubled > -magnitude.y:
+			error -= magnitude.y
+			cell.x += direction.x
+		if doubled < magnitude.x:
+			error += magnitude.x
+			cell.y += direction.y
+		var step := cell - previous
+		if step.x != 0 and step.y != 0:
+			var flank_x := previous + Vector2i(step.x, 0)
+			var flank_y := previous + Vector2i(0, step.y)
+			if not map.is_floor(flank_x) and not map.is_floor(flank_y):
+				return false
+		if cell != b and not map.is_floor(cell):
+			return false
+	return true
+
+
+func _learn_link(a: Vector3i, b: Vector3i) -> void:
+	if not global_map.links_between(a, b):
+		return
+	_charted[a] = maxi(_charted.get(a, UNKNOWN), DISCOVERED)
+	_charted[b] = maxi(_charted.get(b, UNKNOWN), DISCOVERED)
+	for pair in [[a, b], [b, a]]:
+		if not _known_links.has(pair[0]):
+			var links: Array[Vector3i] = []
+			_known_links[pair[0]] = links
+		if pair[1] not in _known_links[pair[0]]:
+			_known_links[pair[0]].append(pair[1])
+
+
+func transition_via(cell: Vector2i) -> bool:
+	# Must actually occupy a nearby-map gateway. An atlas click is not travel.
+	if global_map == null or cell != player.cell or cell == _arrival_hold or not map.portals.has(cell):
+		return false
+	var from := coordinates
+	var target := map.portals[cell]
+	if not global_map.links_between(from, target):
+		return false
+	var next := _get_sector(target)
+	if next.is_empty():
+		return false
+	var layout: DungeonMap = next["map"]
+	var arrival := NO_EXIT
+	for gate: Vector2i in layout.portals:
+		if layout.portals[gate] == from:
+			arrival = gate
+			break
+	if not layout.is_floor(arrival):
+		return false
+	_learn_link(from, target)
+	# Fully realized geometry remains resident only while the sector is active.
+	# Snapshot once at departure, then autosaves reuse inactive value records.
+	_snapshots[from] = ExpeditionSave.encode_local(map, enemies)
+	_residents.erase(from)
+	_activate(target, next, arrival)
+	return true
+
+
+func _activate(at: Vector3i, local: Dictionary, arrival: Vector2i) -> void:
+	coordinates = at
+	floor_number = at.z + 1
+	map = local["map"]
+	enemies = local["enemies"]
+	player.cell = arrival
+	_arrival_hold = arrival if map.portals.has(arrival) else NO_EXIT
+	_charted[at] = VISITED
+	reveal_from_player()
+
+
+func _get_sector(at: Vector3i) -> Dictionary:
+	if _residents.has(at):
+		return _residents[at]
+	var local: Dictionary
+	if _snapshots.has(at):
+		local = ExpeditionSave.decode_local(_snapshots[at], regular_profile, elite_profile, balance)
+		if local.is_empty():
+			return {}
+		_snapshots.erase(at)
+	else:
+		var biome := global_map.biome_at(at)
+		if biome < 0:
+			return {}
+		var layout := RoomDungeon.generate(biome, 1 + at.z * 2, global_map.local_seed(at))
+		_install_portals(layout, at)
+		local = {"map": layout, "enemies": _new_enemies(layout, at.z + 1)}
+	_residents[at] = local
+	return local
+
+
+func _install_portals(layout: DungeonMap, at: Vector3i) -> void:
+	var distances := layout.distances(layout.start)
+	var walkable := 0
+	for distance in distances:
+		walkable += int(distance >= 0)
+	var reserved: Dictionary[Vector2i, bool] = {layout.start: true}
+	for spawn in layout.enemy_spawns:
+		reserved[spawn] = true
+	for neighbor in global_map.neighbors(at):
+		var gate := _choose_gate(layout, neighbor - at, distances, reserved, walkable)
+		if layout.is_floor(gate):
+			layout.portals[gate] = neighbor
+			reserved[gate] = true
+		else:
+			push_error("No reachable gateway for %s → %s" % [at, neighbor])
+	layout.exit = NO_EXIT
+
+
+func _choose_gate(layout: DungeonMap, direction: Vector3i, distances: PackedInt32Array,
+		reserved: Dictionary[Vector2i, bool], walkable: int) -> Vector2i:
+	var candidates: Array[Dictionary] = []
+	# A roomy portal is preferred, but selection also tests connectivity with
+	# all gateway cells removed, since those auto-transition when walked into.
+	for cell: Vector2i in layout.room_index_at:
+		if not layout.is_floor(cell) or reserved.has(cell):
+			continue
+		var distance := distances[layout.index(cell)]
+		if distance < 1:
+			continue
+		var opening := 0
+		for delta in DungeonMap.DIRECTIONS:
+			opening += int(layout.is_floor(cell + delta))
+		var score := 0.0
+		if direction.z > 0:
+			score = distance
+		elif direction.z < 0:
+			score = -absf(distance - 4.0)
+		else:
+			var projection := direction.x * cell.x + direction.y * cell.y
+			score = float(projection) + float(distance) * 0.06
+		score += 150.0 if opening >= 3 else 0.0
+		candidates.append({"cell": cell, "score": score})
+	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if a["score"] == b["score"]:
+			return layout.index(a["cell"]) < layout.index(b["cell"])
+		return a["score"] > b["score"]
+	)
+	for item in candidates:
+		var candidate: Vector2i = item["cell"]
+		if _leaves_walkable_routes(layout, candidate, walkable - layout.portals.size() - 1):
+			return candidate
+	return NO_EXIT
+
+
+func _leaves_walkable_routes(layout: DungeonMap, candidate: Vector2i, expected: int) -> bool:
+	if not _gate_has_approach(layout, candidate, candidate):
+		return false
+	for former: Vector2i in layout.portals:
+		if not _gate_has_approach(layout, former, candidate):
+			return false
+	var seen := PackedByteArray()
+	seen.resize(layout.tiles.size())
+	seen[layout.index(layout.start)] = 1
+	var queue: Array[Vector2i] = [layout.start]
+	var head := 0
+	while head < queue.size():
+		var p := queue[head]
+		head += 1
+		for direction in DungeonMap.DIRECTIONS:
+			var q := p + direction
+			if q != candidate and layout.is_floor(q) and not layout.portals.has(q):
+				var i := layout.index(q)
+				if seen[i] == 0:
+					seen[i] = 1
+					queue.append(q)
+	return queue.size() == expected
+
+
+func _gate_has_approach(layout: DungeonMap, gate: Vector2i, candidate: Vector2i) -> bool:
+	for direction in DungeonMap.DIRECTIONS:
+		var q := gate + direction
+		if q != candidate and not layout.portals.has(q) and layout.is_floor(q):
+			return true
+	return false
+
+
+func save_expedition(turn_count: int, path: String = DEFAULT_SAVE_PATH) -> Error:
+	if global_map == null or map == null or player.hp <= 0 or turn_count < 0:
+		return ERR_INVALID_DATA
+	var locals := _snapshots.duplicate()
+	for at: Vector3i in _residents:
+		var local: Dictionary = _residents[at]
+		locals[at] = ExpeditionSave.encode_local(local["map"], local["enemies"])
+	return ExpeditionSave.write(path, {
+		"seed": seed_value, "coordinates": coordinates, "turn_count": turn_count,
+		"player": ExpeditionSave.encode_player(player), "locals": locals,
+		"charted": _charted, "links": _known_links, "known_cells": _known_cells,
+	})
+
+
+static func has_saved_expedition(path: String = DEFAULT_SAVE_PATH) -> bool:
+	return FileAccess.file_exists(path)
+
+
+static func clear_saved_expedition(path: String = DEFAULT_SAVE_PATH) -> Error:
+	return ExpeditionSave.clear(path)
+
+
+static func load_expedition(rules: GameBalance, settings: DungeonSettings, regular: EnemyProfile, elite: EnemyProfile,
+		path: String = DEFAULT_SAVE_PATH) -> Dictionary:
+	var data := ExpeditionSave.read(path)
+	if not data.get("seed") is int or not data.get("coordinates") is Vector3i or not data.get("turn_count") is int or data["turn_count"] < 0:
+		return {}
+	for key in ["locals", "charted", "links", "known_cells"]:
+		if not data.get(key) is Dictionary:
+			return {}
+	var world := WorldState.new(data["seed"], rules, settings, regular, elite, true, true, false)
+	var at: Vector3i = data["coordinates"]
+	if world.global_map.biome_at(at) == -1 or not data["locals"].has(at):
+		return {}
+	for sector: Variant in data["locals"]:
+		if not sector is Vector3i or world.global_map.biome_at(sector) < 0 or not data["locals"][sector] is Dictionary:
+			return {}
+		world._snapshots[sector] = data["locals"][sector]
+		world._charted[sector] = VISITED
+	for sector: Variant in data["charted"]:
+		if sector is Vector3i and world.global_map.biome_at(sector) >= 0 and data["charted"][sector] == DISCOVERED:
+			world._charted[sector] = maxi(world._charted.get(sector, UNKNOWN), DISCOVERED)
+	for sector: Variant in data["links"]:
+		if not sector is Vector3i or not world._charted.has(sector) or not data["links"][sector] is Array:
+			continue
+		for neighbor: Variant in data["links"][sector]:
+			if neighbor is Vector3i and world._charted.has(neighbor):
+				world._learn_link(sector, neighbor)
+	for sector: Variant in data["known_cells"]:
+		if not sector is Vector3i or not world._snapshots.has(sector) or not data["known_cells"][sector] is Dictionary:
+			continue
+		var known := {}
+		for cell: Variant in data["known_cells"][sector]:
+			if cell is Vector2i:
+				known[cell] = true
+		world._known_cells[sector] = known
+	var active := world._get_sector(at)
+	if active.is_empty() or not ExpeditionSave.decode_player(world.player, data.get("player"), active["map"]):
+		return {}
+	world._activate(at, active, world.player.cell)
+	return {"world": world, "turn_count": data["turn_count"]}

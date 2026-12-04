@@ -63,7 +63,7 @@ func _run() -> void:
 		_check(view._has_wall_caps and view._tiles.tile_set.has_source(1), "Missing orthographic wall cap atlas")
 		if view._has_wall_caps:
 			var walls := view._tiles.tile_set.get_source(1) as TileSetAtlasSource
-			_check(walls.texture.get_size() == Vector2(256, 128), "Wall atlas is two top-down cells")
+			_check(walls.texture.get_size() == Vector2(512, 512), "Wall atlas covers all sixteen combinations")
 		var dist := map.distances(map.start)
 		var rendered_floor_count := 0
 		for y in range(map.size.y):
@@ -80,12 +80,21 @@ func _run() -> void:
 				if tile != Vector2i(-1, -1):
 					_check(source in [0, 2] if render_is_floor else source == 1,
 						"Rendered wall used legacy facing art or wrong source")
+				if source == 1:
+					var expected := (
+						int(map.is_surface(cell + Vector2i.UP))
+						+ 2 * int(map.is_surface(cell + Vector2i.RIGHT))
+						+ 4 * int(map.is_surface(cell + Vector2i.DOWN))
+						+ 8 * int(map.is_surface(cell + Vector2i.LEFT))
+					)
+					_check(tile.x + 4 * tile.y == expected, "Wall omitted or invented a floor-facing rim")
 				if map.is_floor(cell):
 					rendered_floor_count += 1
 					_check(dist[map.index(cell)] >= 0, "Isolated floor")
 		_check(rendered_floor_count > 100, "Biome too small to explore")
 		var route := ExplorationMap.route(world, map.exit)
-		_check(not route.is_empty() and route.size() == dist[map.index(map.exit)], "No shortest route to stairs")
+		var walk_dist := map.movement_distances(map.start)
+		_check(not route.is_empty() and route.size() == walk_dist[map.index(map.exit)], "No shortest movement route to stairs")
 		_check(ExplorationMap.route(world, Vector2i.ZERO).is_empty(), "Wall accepted as a destination")
 		var neighbor := _some_next(world)
 		_check(neighbor != world.player.cell, "No walkable neighbor")
@@ -132,7 +141,7 @@ func _run() -> void:
 		_check(game._menu.visible and game._turns == null, "Could not return to menu")
 	_check(tested.size() == RoomCatalog.KEYS.size(), "Not all biome atlases tested")
 	game._seed_input.text = "42"
-	game._start()
+	game._start(false)
 	await process_frame
 	var ordinary: WorldState = game._turns.world
 	var semantic_count := ordinary.map.room_types.size() - ordinary.map.room_types.count(RoomDungeon.EMPTY_TYPE)

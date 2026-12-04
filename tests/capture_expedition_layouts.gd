@@ -18,7 +18,7 @@ func _run() -> void:
 	assert(seeds.size() == 2, "Could not find two distinct examples")
 	for seed_value: int in seeds:
 		game._seed_input.text = str(seed_value)
-		game._start()
+		game._start(false)
 		var world: WorldState = game._turns.world
 		for i in range(4):
 			world.descend()

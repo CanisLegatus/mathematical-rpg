@@ -52,7 +52,7 @@ func _run() -> void:
 	_check(hashes.size() == 16, "No repeated prop art")
 	game._return_to_menu()
 	game._seed_input.text = "42"
-	game._start()
+	game._start(false)
 	var world: WorldState = game._turns.world
 	for i in range(10):
 		world.descend()

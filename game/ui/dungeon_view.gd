@@ -32,6 +32,7 @@ var _has_wall_caps := false
 var _accent: Texture2D
 var _edges := FieldEdges.new()
 var _actors := Node2D.new()
+var _gates := Node2D.new()
 var _marker := Polygon2D.new()
 var _goal := Line2D.new()
 var _stairs := Sprite2D.new()
@@ -97,6 +98,7 @@ func _ready() -> void:
 	_camera.world_tapped.connect(_world_tapped)
 	_camera.manipulated.connect(func() -> void: camera_manipulated.emit())
 	_actors.add_child(_stairs)
+	_actors.add_child(_gates)
 	_marker.polygon = PackedVector2Array([Vector2(-13, -13), Vector2(13, -13), Vector2(13, 13), Vector2(-13, 13)])
 	_marker.color = Color(0.28, 0.62, 0.63, 0.24)
 	_actors.add_child(_marker)
@@ -190,7 +192,8 @@ func render_hero_route(position: Vector2) -> void:
 
 
 func _move_sprite(sprite: Sprite2D, target: Vector2, snap: bool) -> void:
-	if not snap and _targets.get(sprite, Vector2.INF) == target:
+	var previous_target: Vector2 = _targets.get(sprite, sprite.position)
+	if not snap and _targets.has(sprite) and previous_target == target:
 		return
 	_targets[sprite] = target
 	var previous: Tween = _motions.get(sprite)
@@ -202,7 +205,9 @@ func _move_sprite(sprite: Sprite2D, target: Vector2, snap: bool) -> void:
 		return
 	var motion := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	_motions[sprite] = motion
-	motion.tween_property(sprite, "position", target, STEP_SECONDS)
+	var step := (target - previous_target).abs()
+	var diagonal := is_equal_approx(step.x, CELL) and is_equal_approx(step.y, CELL)
+	motion.tween_property(sprite, "position", target, STEP_SECONDS * sqrt(2.0) if diagonal else STEP_SECONDS)
 	motion.finished.connect(func() -> void: _motions.erase(sprite))
 
 
@@ -239,15 +244,15 @@ func _set_tileset(biome: int) -> void:
 			for x in range(6):
 				base_source.create_tile(Vector2i(x, y))
 	base.add_source(base_source, 0)
-	var caps := _load_art("res://assets/rooms/%s-wallcaps.png" % key)
+	var caps := _load_art("res://assets/rooms/%s-walljoins.png" % key)
 	_has_wall_caps = base_frames and caps != null
 	if _has_wall_caps:
 		var walls := TileSetAtlasSource.new()
 		walls.texture = caps
 		walls.texture_region_size = base.tile_size
 		walls.use_texture_padding = true
-		walls.create_tile(Vector2i.ZERO)
-		walls.create_tile(Vector2i.RIGHT)
+		for mask in range(16):
+			walls.create_tile(_wall_cap_tile(mask))
 		base.add_source(walls, 1)
 	if biome in [RoomCatalog.Biome.BEAVER, RoomCatalog.Biome.LUMBER, RoomCatalog.Biome.OUTCAST] and _accent != null:
 		var floors := TileSetAtlasSource.new()
@@ -325,11 +330,11 @@ func _rebuild(world: WorldState) -> void:
 				else:
 					_tiles.set_cell(cell, 0, coords)
 			else:
-				var wall_faces := _wall_faces(map, cell)
-				var single_face := wall_faces.size() == 1
-				var col := 0 if single_face else 1
-				var turn := _wall_cap_orientation(wall_faces[0]) if single_face else 0
-				_tiles.set_cell(cell, 1 if _has_wall_caps else 0, Vector2i(col, 0), turn)
+				var mask := _wall_face_mask(map, cell)
+				if _has_wall_caps:
+					_tiles.set_cell(cell, 1, _wall_cap_tile(mask))
+				else:
+					_tiles.set_cell(cell, 0, Vector2i.RIGHT)
 			if floor and map.room_floor_motifs.has(cell) and _motifs.tile_set != null:
 				var profile := RoomMarkings.material_index(map.biome, map.room_floor_motifs[cell])
 				if profile >= 0:
@@ -344,7 +349,17 @@ func _rebuild(world: WorldState) -> void:
 		_place_object(object, glow_bank.get(object.kind, glow))
 	if map.biome == RoomCatalog.Biome.BEAVER:
 		_place_beaver_residents(map)
-	_stairs.position = _tile_position(map.exit)
+	_stairs.visible = world.global_map == null
+	if _stairs.visible:
+		_stairs.position = _tile_position(map.exit)
+	for child in _gates.get_children():
+		_gates.remove_child(child)
+		child.queue_free()
+	for cell: Vector2i in map.portals:
+		var gate := DungeonGate.new()
+		gate.direction = map.portals[cell] - world.coordinates
+		gate.position = _tile_position(cell)
+		_gates.add_child(gate)
 	_goal.hide()
 	for sprite in _enemy_sprites:
 		_actors.remove_child(sprite)
@@ -463,25 +478,18 @@ func _space_floor_tile(map: DungeonMap, cell: Vector2i, variation: int, fallback
 	return Vector2i((material % 2) * 3 + variant, 1 + (material >> 1))
 
 
-func _wall_faces(map: DungeonMap, cell: Vector2i) -> Array[Vector2i]:
-	var faces: Array[Vector2i] = []
-	for side in DungeonMap.DIRECTIONS:
-		if map.is_surface(cell + side):
-			faces.append(side)
-	return faces
+static func _wall_face_mask(map: DungeonMap, cell: Vector2i) -> int:
+	# A wall may border two, three or four floor cells. Diagonal-only
+	# contact is a point, not a side. Object footprints are still floor.
+	var mask := 0
+	for i in range(DungeonMap.DIRECTIONS.size()):
+		if map.is_surface(cell + DungeonMap.DIRECTIONS[i]):
+			mask |= 1 << i
+	return mask
 
 
-func _wall_cap_orientation(face: Vector2i) -> int:
-	# The atlas straight cap is drawn with its room-facing seam facing south.
-	match face:
-		Vector2i.UP:
-			return TileSetAtlasSource.TRANSFORM_FLIP_V
-		Vector2i.LEFT:
-			return TileSetAtlasSource.TRANSFORM_TRANSPOSE | TileSetAtlasSource.TRANSFORM_FLIP_H
-		Vector2i.RIGHT:
-			return TileSetAtlasSource.TRANSFORM_TRANSPOSE
-		_:
-			return 0
+static func _wall_cap_tile(mask: int) -> Vector2i:
+	return Vector2i(mask & 3, mask >> 2)
 
 
 func _place_furnishing(cell: Vector2i, variant: int, glow: GradientTexture2D) -> void:

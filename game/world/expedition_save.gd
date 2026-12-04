@@ -1,0 +1,187 @@
+class_name ExpeditionSave
+extends RefCounted
+## Versioned Variant data. No script objects/resources are read from disk.
+## The active local map and all visited snapshots retain exact terrain on resume.
+
+const MAGIC := 0x4d525047
+const FORMAT := 1
+const MAX_BYTES := 256 * 1024 * 1024
+const PLAYER_FIELDS: PackedStringArray = [
+	"level", "hp", "max_hp", "strength", "defense", "agility", "intellect", "experience", "experience_target",
+]
+const ENEMY_FIELDS: PackedStringArray = [
+	"level", "hp", "max_hp", "damage", "experience", "behavior",
+]
+
+
+static func write(path: String, data: Dictionary) -> Error:
+	var temporary := path + ".tmp"
+	var stream := FileAccess.open(temporary, FileAccess.WRITE)
+	if stream == null:
+		return FileAccess.get_open_error()
+	stream.store_32(MAGIC)
+	stream.store_32(FORMAT)
+	stream.store_var(data, false)
+	stream.flush()
+	var error := stream.get_error()
+	stream.close()
+	if error != OK:
+		return error
+	# Do not delete the former checkpoint first. A failed rename leaves it alone.
+	return DirAccess.rename_absolute(temporary, path)
+
+
+static func read(path: String) -> Dictionary:
+	var stream := FileAccess.open(path, FileAccess.READ)
+	if stream == null or stream.get_length() < 12 or stream.get_length() > MAX_BYTES:
+		return {}
+	if stream.get_32() != MAGIC or stream.get_32() != FORMAT:
+		return {}
+	var data: Variant = stream.get_var(false)
+	return data if data is Dictionary else {}
+
+
+static func clear(path: String) -> Error:
+	var error := OK
+	if FileAccess.file_exists(path + ".tmp"):
+		error = DirAccess.remove_absolute(path + ".tmp")
+	if FileAccess.file_exists(path):
+		var main_error := DirAccess.remove_absolute(path)
+		if main_error != OK:
+			error = main_error
+	return error
+
+
+static func encode_player(player: PlayerState) -> Dictionary:
+	var data := {"cell": player.cell}
+	for field in PLAYER_FIELDS:
+		data[field] = player.get(field)
+	return data
+
+
+static func decode_player(player: PlayerState, data: Variant, map: DungeonMap) -> bool:
+	if not data is Dictionary or not data.get("cell") is Vector2i or not map.is_floor(data["cell"]):
+		return false
+	for field in PLAYER_FIELDS:
+		if not data.get(field) is int:
+			return false
+	if data["level"] < 1 or data["max_hp"] < 1 or data["hp"] < 1 or data["hp"] > data["max_hp"] or data["experience_target"] < 1:
+		return false
+	for field in PLAYER_FIELDS:
+		player.set(field, data[field])
+	player.cell = data["cell"]
+	return true
+
+
+static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Dictionary:
+	var props: Array[Dictionary] = []
+	for object in map.objects:
+		props.append({
+			"kind": object.kind, "index": object.room_index,
+			"footprint": object.footprint, "inspected": object.inspected,
+		})
+	var foes: Array[Dictionary] = []
+	for enemy in enemies:
+		var data := {"cell": enemy.cell, "elite": enemy.elite}
+		for field in ENEMY_FIELDS:
+			data[field] = enemy.get(field)
+		foes.append(data)
+	return {
+		"size": map.size, "tiles": map.tiles, "start": map.start,
+		"biome": map.biome, "rooms": map.rooms, "spawns": map.enemy_spawns,
+		"room_types": map.room_types, "room_bounds": map.room_bounds,
+		"room_at": map.room_at, "room_index_at": map.room_index_at,
+		"motifs": map.room_floor_motifs, "features": map.features,
+		"objects": props, "enemies": foes, "portals": map.portals,
+		"topology": RoomDungeon.topology(map),
+	}
+
+
+static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfile, balance: GameBalance) -> Dictionary:
+	if not data is Dictionary or not data.get("size") is Vector2i or not data.get("tiles") is PackedByteArray:
+		return {}
+	var size: Vector2i = data["size"]
+	if size.x < 1 or size.y < 1 or size.x > 1024 or size.y > 1024 or data["tiles"].size() != size.x * size.y:
+		return {}
+	if not data.get("biome") is int or data["biome"] < 0 or data["biome"] >= RoomCatalog.KEYS.size():
+		return {}
+	for spec in [["rooms", TYPE_VECTOR2I], ["spawns", TYPE_VECTOR2I], ["room_types", TYPE_INT],
+		["room_bounds", TYPE_RECT2I], ["features", TYPE_DICTIONARY], ["objects", TYPE_DICTIONARY], ["enemies", TYPE_DICTIONARY]]:
+		if not _array_of(data.get(spec[0]), spec[1]):
+			return {}
+	for field in ["room_at", "room_index_at", "motifs"]:
+		if not _dictionary_of(data.get(field), TYPE_VECTOR2I, TYPE_INT):
+			return {}
+	if not _dictionary_of(data.get("portals"), TYPE_VECTOR2I, TYPE_VECTOR3I):
+		return {}
+	var map := DungeonMap.new(size)
+	map.tiles = data["tiles"]
+	map.biome = data["biome"]
+	map.exit = Vector2i(-1, -1)
+	map.rooms.assign(data["rooms"])
+	map.enemy_spawns.assign(data["spawns"])
+	map.room_types.assign(data["room_types"])
+	map.room_bounds.assign(data["room_bounds"])
+	map.room_at.assign(data["room_at"])
+	map.room_index_at.assign(data["room_index_at"])
+	map.room_floor_motifs.assign(data["motifs"])
+	map.features.assign(data["features"])
+	map.portals.assign(data["portals"])
+	if not data.get("start") is Vector2i or not map.is_surface(data["start"]):
+		return {}
+	map.start = data["start"]
+	var topology: Variant = data.get("topology")
+	if topology is Dictionary and not topology.is_empty():
+		map.set_meta(RoomDungeon.TOPOLOGY_META, topology)
+	for prop: Dictionary in data["objects"]:
+		if not prop.get("footprint") is Rect2i or not prop.get("kind") is int or not prop.get("index") is int:
+			return {}
+		var rect: Rect2i = prop["footprint"]
+		if rect.size != Vector2i(2, 2) or not map.contains(rect.position) or not map.contains(rect.end - Vector2i.ONE):
+			return {}
+		var kind: int = prop["kind"]
+		var index: int = prop["index"]
+		if kind < 0 or kind >= RoomCatalog.get_rooms(map.biome).size() or index < 0 or index >= map.rooms.size():
+			return {}
+		for y in range(rect.position.y, rect.end.y):
+			for x in range(rect.position.x, rect.end.x):
+				if not map.is_floor(Vector2i(x, y)):
+					return {}
+		var obj := FieldObject.new(map.biome, index, kind, rect)
+		obj.inspected = bool(prop.get("inspected", false))
+		map.add_object(obj)
+	for cell: Vector2i in map.portals:
+		if not map.is_floor(cell):
+			return {}
+	var enemies: Array[EnemyState] = []
+	for foe: Dictionary in data["enemies"]:
+		if not foe.get("cell") is Vector2i or not map.is_floor(foe["cell"]) or not foe.get("elite") is bool:
+			return {}
+		for field in ENEMY_FIELDS:
+			if not foe.get(field) is int:
+				return {}
+		if foe["max_hp"] < 1 or foe["hp"] < 0 or foe["hp"] > foe["max_hp"] or foe["behavior"] < 0 or foe["behavior"] > int(EnemyState.Behavior.DEAD):
+			return {}
+		var enemy := EnemyState.new(elite if foe["elite"] else regular, foe["cell"], 1, foe["elite"], balance)
+		for field in ENEMY_FIELDS:
+			enemy.set(field, foe[field])
+		enemies.append(enemy)
+	return {"map": map, "enemies": enemies}
+
+
+static func _array_of(value: Variant, element_type: int) -> bool:
+	if not value is Array:
+		return false
+	for entry in value:
+		if typeof(entry) != element_type:
+			return false
+	return true
+
+
+static func _dictionary_of(value: Variant, key_type: int, value_type: int) -> bool:
+	if not value is Dictionary:
+		return false
+	for key in value:
+		if typeof(key) != key_type or typeof(value[key]) != value_type:
+			return false
+	return true

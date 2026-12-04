@@ -13,6 +13,10 @@ const DIRECTIONS_BY_KEY: Dictionary = {
 	KEY_S: Vector2i.DOWN, KEY_DOWN: Vector2i.DOWN,
 	KEY_A: Vector2i.LEFT, KEY_LEFT: Vector2i.LEFT,
 	KEY_D: Vector2i.RIGHT, KEY_RIGHT: Vector2i.RIGHT,
+	KEY_KP_8: Vector2i.UP, KEY_KP_6: Vector2i.RIGHT,
+	KEY_KP_2: Vector2i.DOWN, KEY_KP_4: Vector2i.LEFT,
+	KEY_KP_7: Vector2i(-1, -1), KEY_KP_9: Vector2i(1, -1),
+	KEY_KP_3: Vector2i(1, 1), KEY_KP_1: Vector2i(-1, 1),
 }
 
 var _turns: TurnSystem
@@ -28,6 +32,12 @@ var _toast: PanelContainer
 var _toast_label: Label
 var _toast_timer: Timer
 var _battle: BattleView
+var _atlas_view: AtlasView
+var _atlas_button: Button
+var _resume_button: Button
+var _new_confirmation: ConfirmationDialog
+var _save_timer: Timer
+var _save_path := "user://expedition.save"
 var _dungeon_view: DungeonView
 var _seed_input: LineEdit
 var _menu_title: Label
@@ -59,6 +69,7 @@ var _object_view: ObjectInteraction
 
 
 func _ready() -> void:
+	get_tree().quit_on_go_back = false
 	theme = DungeonStyle.make_theme()
 	var backdrop: TextureRect = DungeonStyle.image_rect(DungeonStyle.BACKDROP, true)
 	add_child(backdrop)
@@ -77,6 +88,17 @@ func _ready() -> void:
 	add_child(_object_view)
 	_object_view.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_object_view.closed.connect(_close_object)
+	_object_view.inspected.connect(_queue_save)
+	_atlas_view = AtlasView.new()
+	add_child(_atlas_view)
+	_atlas_view.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_atlas_view.closed.connect(_close_atlas)
+	_save_timer = Timer.new()
+	_save_timer.one_shot = true
+	_save_timer.timeout.connect(_persist_run)
+	add_child(_save_timer)
+	resized.connect(_fit_menu)
+	_fit_menu()
 
 
 func _build_menu() -> void:
@@ -100,7 +122,7 @@ func _build_menu() -> void:
 	_menu.add_child(frame)
 	var entry: VBoxContainer = DungeonStyle.column(12)
 	frame.add_child(entry)
-	_menu_summary = DungeonStyle.label("Решайте задачи в бою и ищите лестницу на следующий этаж.", 16, DungeonStyle.PAPER)
+	_menu_summary = DungeonStyle.label("Исследуйте соседние подземелья и спускайтесь глубже.", 16, DungeonStyle.PAPER)
 	_menu_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	entry.add_child(_menu_summary)
 	_seed_input = LineEdit.new()
@@ -108,11 +130,22 @@ func _build_menu() -> void:
 	_seed_input.max_length = 11
 	_seed_input.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
 	_seed_input.custom_minimum_size.y = 48
-	_seed_input.text_submitted.connect(func(_value: String) -> void: _start())
+	_seed_input.text_submitted.connect(func(_value: String) -> void: _request_start())
 	entry.add_child(_seed_input)
+	_resume_button = DungeonStyle.button("Продолжить экспедицию", 46, 16)
+	_resume_button.pressed.connect(_resume_run)
+	entry.add_child(_resume_button)
+	_resume_button.visible = WorldState.has_saved_expedition(_save_path)
+	_new_confirmation = ConfirmationDialog.new()
+	_new_confirmation.title = "Начать новую экспедицию?"
+	_new_confirmation.dialog_text = "Новый забег заменит сохранение текущей экспедиции."
+	_new_confirmation.ok_button_text = "Начать заново"
+	_new_confirmation.cancel_button_text = "Отмена"
+	_new_confirmation.confirmed.connect(_start)
+	add_child(_new_confirmation)
 	var start: Button = DungeonStyle.button("Начать забег", 56, 20)
 	start.add_theme_stylebox_override("normal", DungeonStyle.box(Color("#4b3224"), DungeonStyle.GOLD))
-	start.pressed.connect(_start)
+	start.pressed.connect(_request_start)
 	entry.add_child(start)
 	entry.add_child(DungeonStyle.label("ВИТРИНЫ · ПО 16 КОМНАТ", 12, DungeonStyle.GOLD))
 	var biomes := GridContainer.new()
@@ -128,6 +161,13 @@ func _build_menu() -> void:
 	var keys: Label = DungeonStyle.label("Тап по клетке · свайп и щипок для камеры", 13, DungeonStyle.MUTED)
 	keys.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_menu.add_child(keys)
+
+
+
+func _fit_menu() -> void:
+	var side := maxf(30.0, (size.x - 510.0) * 0.5)
+	_menu.offset_left = side
+	_menu.offset_right = -side
 
 
 func _build_exploration() -> void:
@@ -187,6 +227,17 @@ func _build_exploration() -> void:
 	_menu_button.offset_top = 12
 	_menu_button.offset_bottom = 58
 	_menu_button.pressed.connect(_return_to_menu)
+
+	_atlas_button = _overlay_button("Карта", 46, 14)
+	_atlas_button.tooltip_text = "Атлас экспедиции (M)"
+	_hud.add_child(_atlas_button)
+	_atlas_button.set_anchors_and_offsets_preset(PRESET_TOP_RIGHT)
+	_atlas_button.offset_left = -137
+	_atlas_button.offset_right = -65
+	_atlas_button.offset_top = 12
+	_atlas_button.offset_bottom = 58
+	_atlas_button.pressed.connect(_open_atlas)
+	_atlas_button.hide()
 
 	_room_bar = HBoxContainer.new()
 	_room_bar.add_theme_constant_override("separation", 6)
@@ -289,7 +340,7 @@ func _build_exploration() -> void:
 
 	# The map uses _input for camera gestures; reserve overlay controls before
 	# that stage consumes a tap and prevents normal Control handling.
-	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _room_bar, _context, _stats_panel])
+	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _context, _stats_panel])
 
 
 func _show_toast(message: String) -> void:
@@ -401,7 +452,29 @@ func _close_object() -> void:
 	_refresh()
 
 
+func _open_atlas() -> void:
+	if _turns == null or _turns.world.global_map == null or _turns.phase != TurnSystem.Phase.PLAYER:
+		return
+	if _object_view.object != null or _atlas_view.visible:
+		return
+	var was_moving := _route_active or _dungeon_view.hero_is_tweening()
+	_reset_route_motion()
+	if was_moving:
+		_dungeon_view.focus_on(_turns.world.player.cell)
+	_dungeon_view.set_input_enabled(false)
+	_atlas_view.present(_turns.world)
+	_game.hide()
+
+
+func _close_atlas() -> void:
+	_atlas_view.dismiss()
+	_refresh()
+
+
 func _return_to_menu() -> void:
+	_persist_run()
+	_save_timer.stop()
+	_atlas_view.dismiss()
 	_set_stats(false)
 	_toast.hide()
 	_reset_route_motion()
@@ -411,7 +484,8 @@ func _return_to_menu() -> void:
 	_game.hide()
 	_turns = null
 	_menu_title.text = "Первое\nподземелье"
-	_menu_summary.text = "Решайте задачи в бою и ищите лестницу на следующий этаж."
+	_menu_summary.text = "Исследуйте соседние подземелья и спускайтесь глубже."
+	_resume_button.visible = WorldState.has_saved_expedition(_save_path)
 	_menu.show()
 
 
@@ -430,7 +504,7 @@ func _reset_route_motion() -> void:
 
 
 func _route_to(cell: Vector2i) -> void:
-	if _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+	if _atlas_view.visible or _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
 	_cancel_route()
 	_path = ExplorationMap.route(_turns.world, cell)
@@ -452,7 +526,7 @@ func _step_route() -> void:
 	var map := world.map
 	var target: Vector2i = _path.pop_front()
 	var direction := target - world.player.cell
-	if not DungeonMap.DIRECTIONS.has(direction) or not map.is_floor(target):
+	if not map.can_step(world.player.cell, target, world.enemy_occupancy(), true):
 		_cancel_route()
 		return
 	_segment_start = _dungeon_view.hero_visual_position()
@@ -468,7 +542,7 @@ func _step_route() -> void:
 		_cancel_route()
 	_segment_end = _dungeon_view._tile_position(target)
 	_segment_brakes = _path.is_empty()
-	_segment_duration = ROUTE_CELL_SECONDS / _route_speed_area(_segment_accelerates, _segment_brakes)
+	_segment_duration = ROUTE_CELL_SECONDS * Vector2(direction).length() / _route_speed_area(_segment_accelerates, _segment_brakes)
 	_segment_elapsed = 0.0
 	_route_active = true
 
@@ -524,45 +598,102 @@ static func _route_progress(time: float, accelerate: bool, brake: bool) -> float
 	return clampf(distance / _route_speed_area(accelerate, brake), 0.0, 1.0)
 
 
-func _start() -> void:
+func _request_start() -> void:
+	if WorldState.has_saved_expedition(_save_path):
+		_new_confirmation.popup_centered()
+	else:
+		_start()
+
+
+func _start(global_expedition := true) -> void:
 	_set_stats(false)
 	_toast.hide()
 	var code: String = _seed_input.text.strip_edges()
 	if not code.is_empty() and (not code.is_valid_int() or code.to_int() < -2147483648 or code.to_int() > 2147483647):
 		_menu_summary.text = "Введите целое число от −2 147 483 648 до 2 147 483 647."
 		return
+	var run_seed: int = randi_range(0, 2147483647) if code.is_empty() else code.to_int()
+	var world := WorldState.new(run_seed, BALANCE, DUNGEON, SKELETON, ELITE, true, global_expedition)
+	_begin_world(world, 0)
+	if global_expedition:
+		_persist_run()
+
+
+func _resume_run() -> void:
+	var data := WorldState.load_expedition(BALANCE, DUNGEON, SKELETON, ELITE, _save_path)
+	if data.is_empty():
+		_menu_summary.text = "Не удалось прочитать сохранение экспедиции."
+		return
+	_begin_world(data["world"], int(data["turn_count"]))
+
+
+func _begin_world(world: WorldState, count: int) -> void:
+	_set_stats(false)
+	_toast.hide()
 	_reset_route_motion()
 	_preview_biome = -1
 	_seed_input.release_focus()
 	_seed_input.text = ""
-	var run_seed: int = randi_range(0, 2147483647) if code.is_empty() else code.to_int()
-	var world := WorldState.new(run_seed, BALANCE, DUNGEON, SKELETON, ELITE, true)
 	_turns = TurnSystem.new(world, ARITHMETIC)
-	_feedback = "Найдите лестницу в глубину."
+	_turns.turn_count = count
+	_feedback = ""
 	_menu.hide()
 	_refresh()
 
 
+func _queue_save() -> void:
+	if _turns != null and _turns.world.global_map != null and _turns.phase == TurnSystem.Phase.PLAYER:
+		_save_timer.start(0.9)
+
+
+func _persist_run() -> void:
+	if _turns == null or _turns.world.global_map == null or _turns.phase != TurnSystem.Phase.PLAYER:
+		return
+	var result := _turns.world.save_expedition(_turns.turn_count, _save_path)
+	if result != OK:
+		push_warning("Expedition save failed: %s" % error_string(result))
+		if _game.visible:
+			_show_toast("Не удалось сохранить экспедицию.")
+
+
+func _notification(what: int) -> void:
+	if what in [NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_WM_CLOSE_REQUEST]:
+		_persist_run()
+	elif what == NOTIFICATION_WM_GO_BACK_REQUEST and is_node_ready():
+		if _atlas_view.visible:
+			_close_atlas()
+		elif _object_view.object != null:
+			_close_object()
+		elif _menu.visible:
+			get_tree().quit()
+		elif _turns != null and _turns.phase == TurnSystem.Phase.PLAYER:
+			_return_to_menu()
+
+
 func _move(direction: Vector2i) -> void:
-	if _object_view.object != null:
+	if _object_view.object != null or _atlas_view.visible:
 		return
 	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
 	if _preview_biome >= 0:
 		var target := _turns.world.player.cell + direction
-		if _turns.world.map.is_floor(target):
+		if _turns.world.map.can_step(_turns.world.player.cell, target):
 			_turns.world.player.cell = target
 			_feedback = "Лестница · выход отключён в режиме осмотра" if target == _turns.world.map.exit else ""
 			_refresh()
 			_show_toast(_feedback)
 		return
 	var previous_floor: int = _turns.world.floor_number
+	var previous_sector: Vector3i = _turns.world.coordinates
 	if _turns.move(direction, Time.get_ticks_msec()):
 		_feedback = ""
-		if _turns.world.floor_number != previous_floor:
+		if _turns.world.global_map != null and _turns.world.coordinates != previous_sector:
+			_feedback = _arrival_text(previous_sector)
+		elif _turns.world.floor_number != previous_floor:
 			_feedback = "Вы спустились глубже и перевели дух."
 		_refresh()
 		_show_toast(_feedback)
+		_queue_save()
 
 
 func _choose(action: CombatSystem.Action) -> void:
@@ -573,14 +704,28 @@ func _choose(action: CombatSystem.Action) -> void:
 
 func _answer(input: String) -> void:
 	var previous_floor: int = _turns.world.floor_number
+	var previous_sector: Vector3i = _turns.world.coordinates
 	var result: CombatSystem.Round = _turns.answer(input, Time.get_ticks_msec())
 	if result == null:
 		return
 	_feedback = _round_description(result)
-	if _turns.world.floor_number != previous_floor:
+	if _turns.world.global_map != null and _turns.world.coordinates != previous_sector:
+		_feedback += " " + _arrival_text(previous_sector)
+	elif _turns.world.floor_number != previous_floor:
 		_feedback += " Новый этаж."
 	_refresh()
 	_show_toast(_feedback)
+	_queue_save()
+
+
+func _arrival_text(from: Vector3i) -> String:
+	var world := _turns.world
+	var title: String = world.atlas_sector(world.coordinates).get("title", "")
+	if world.coordinates.z > from.z:
+		return "Спуск · " + title
+	if world.coordinates.z < from.z:
+		return "Подъём · " + title
+	return "Вы вошли: " + title
 
 
 func _round_description(result: CombatSystem.Round) -> String:
@@ -605,11 +750,15 @@ func _round_description(result: CombatSystem.Round) -> String:
 
 
 func _refresh() -> void:
-	if _object_view.object != null:
+	if _turns == null or _object_view.object != null or _atlas_view.visible:
 		return
 	var world: WorldState = _turns.world
 	var player: PlayerState = world.player
 	if _turns.phase == TurnSystem.Phase.FINISHED:
+		_save_timer.stop()
+		if world.global_map != null:
+			WorldState.clear_saved_expedition(_save_path)
+			_resume_button.hide()
 		_dungeon_view.set_input_enabled(false)
 		_battle.dismiss()
 		_game.hide()
@@ -628,6 +777,12 @@ func _refresh() -> void:
 	if not full_combat:
 		var shown_biome := maxi(world.map.biome, 0)
 		_floor_label.text = ExplorationMap.NAMES[_preview_biome] if _preview_biome >= 0 else "Этаж %d · %s" % [world.floor_number, ExplorationMap.NAMES[shown_biome]]
+		if world.global_map != null:
+			_floor_label.text = "%s · глубина %d" % [ExplorationMap.NAMES[shown_biome], world.coordinates.z]
+			_floor_label.tooltip_text = "X %d · Y %d · Z %d" % [world.coordinates.x, world.coordinates.y, world.coordinates.z]
+		else:
+			_floor_label.tooltip_text = ""
+		_atlas_button.visible = world.global_map != null
 		_room_bar.visible = _preview_biome >= 0
 		if _preview_biome >= 0:
 			var current_type: int = world.map.room_at.get(player.cell, -1)
@@ -637,6 +792,8 @@ func _refresh() -> void:
 			var title := RoomCatalog.title(shown_biome, current_type)
 			_room_label.text = "%02d/16  %s" % [_focus_room + 1, title if not title.is_empty() else "Коридор"]
 		_floor_seed.text = "" if _preview_biome >= 0 else "Код %d" % world.seed_value
+		if world.global_map != null:
+			_floor_seed.text += "  ·  X%d Y%d Z%d" % [world.coordinates.x, world.coordinates.y, world.coordinates.z]
 		_health_label.text = " %d / %d" % [player.hp, player.max_hp]
 		_experience_label.text = "Ур. %d    Опыт %d/%d" % [player.level, player.experience, player.experience_target]
 		var stat_names := ["Сила", "Защита", "Ловкость", "Интеллект"]
@@ -664,6 +821,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	var key := event as InputEventKey
 	if not key.pressed:
 		return
+	if _atlas_view.visible:
+		if key.keycode == KEY_ESCAPE or key.physical_keycode == KEY_M:
+			_close_atlas()
+		get_viewport().set_input_as_handled()
+		return
 	if _object_view.object != null:
 		if key.keycode == KEY_ESCAPE:
 			_close_object()
@@ -671,11 +833,14 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if _menu.visible:
 		if key.keycode in [KEY_ENTER, KEY_KP_ENTER] and not key.echo:
-			_start()
+			_request_start()
 			get_viewport().set_input_as_handled()
 		return
 	if _turns.phase == TurnSystem.Phase.COMBAT:
 		_combat_key(key)
+	elif key.physical_keycode == KEY_M and not key.echo:
+		_open_atlas()
+		get_viewport().set_input_as_handled()
 	elif key.keycode == KEY_ESCAPE and _stats_panel.visible:
 		_set_stats(false)
 		get_viewport().set_input_as_handled()

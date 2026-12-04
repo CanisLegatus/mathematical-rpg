@@ -2,6 +2,12 @@ class_name DungeonMap
 extends RefCounted
 
 const DIRECTIONS: Array[Vector2i] = [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT]
+# Movement only: generation, wall caps and object interaction still use cardinal DIRECTIONS.
+const MOVE_DIRECTIONS: Array[Vector2i] = [
+	Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT,
+	Vector2i(-1, -1), Vector2i(1, -1), Vector2i(1, 1), Vector2i(-1, 1),
+]
+
 
 var size: Vector2i
 var tiles: PackedByteArray
@@ -9,6 +15,7 @@ var rooms: Array[Vector2i] = []
 var enemy_spawns: Array[Vector2i] = []
 var start: Vector2i
 var exit: Vector2i
+var portals: Dictionary[Vector2i, Vector3i] = {}
 
 # Semantic rooms are optional: legacy maps retain biome -1 and empty metadata.
 var biome: int = -1
@@ -42,6 +49,21 @@ func is_surface(cell: Vector2i) -> bool:
 
 func is_floor(cell: Vector2i) -> bool:
 	return is_surface(cell) and not _objects_by_cell.has(cell)
+
+
+func can_step(from: Vector2i, to: Vector2i, occupied: Dictionary = {}, allow_occupied_goal := false) -> bool:
+	var step := to - from
+	if step == Vector2i.ZERO or absi(step.x) > 1 or absi(step.y) > 1 or not is_floor(to):
+		return false
+	if occupied.has(to) and not allow_occupied_goal:
+		return false
+	if step.x == 0 or step.y == 0:
+		return true
+	# A diagonal move traverses a shared corner. Both sides must be free:
+	# do not clip through the corner of terrain, furniture or another actor.
+	var flank_x := from + Vector2i(step.x, 0)
+	var flank_y := from + Vector2i(0, step.y)
+	return is_floor(flank_x) and is_floor(flank_y) and not occupied.has(flank_x) and not occupied.has(flank_y)
 
 
 func add_object(object: FieldObject) -> void:
@@ -92,4 +114,26 @@ func distances(origin: Vector2i) -> PackedInt32Array:
 			if is_floor(neighbor) and steps[index(neighbor)] == -1:
 				steps[index(neighbor)] = distance
 				queue.append(neighbor)
+	return steps
+
+
+# Minimum number of movement turns, rather than cardinal map connectivity.
+func movement_distances(origin: Vector2i) -> PackedInt32Array:
+	var steps := PackedInt32Array()
+	steps.resize(tiles.size())
+	steps.fill(-1)
+	if not is_floor(origin):
+		return steps
+	var queue: Array[Vector2i] = [origin]
+	steps[index(origin)] = 0
+	var head := 0
+	while head < queue.size():
+		var cell := queue[head]
+		head += 1
+		var distance := steps[index(cell)] + 1
+		for direction in MOVE_DIRECTIONS:
+			var next := cell + direction
+			if can_step(cell, next) and steps[index(next)] < 0:
+				steps[index(next)] = distance
+				queue.append(next)
 	return steps

@@ -73,26 +73,31 @@ static func build(biome: int) -> DungeonMap:
 	return map
 
 
-# Cardinal shortest path. An enemy can be picked explicitly, not walked through.
+# A living enemy can be picked explicitly for an encounter, but not walked through.
 static func route(world: WorldState, target: Vector2i) -> Array[Vector2i]:
-	var map := world.map
+	# A gateway is only entered when picked as the destination, never as an
+	# intermediate tile. It remains free terrain beside a diagonal.
+	return path(world.map, world.player.cell, target, world.enemy_occupancy(), true, world.map.portals)
+
+
+# Each permitted step consumes one turn, diagonal or cardinal. Stable
+# direction order breaks ties; either type can be selected in a shortest route.
+static func path(map: DungeonMap, start: Vector2i, target: Vector2i, occupied: Dictionary = {},
+		allow_occupied_goal := false, forbidden_intermediate: Dictionary = {}) -> Array[Vector2i]:
 	var result: Array[Vector2i] = []
-	var start := world.player.cell
 	if target == start or not map.is_floor(target):
 		return result
-	var blocked: Dictionary = {}
-	for enemy in world.enemies:
-		if enemy.hp > 0 and enemy.cell != target:
-			blocked[enemy.cell] = true
 	var parent: Dictionary = {start: INVALID}
 	var queue: Array[Vector2i] = [start]
 	var cursor := 0
 	while cursor < queue.size() and not parent.has(target):
 		var cell := queue[cursor]
 		cursor += 1
-		for dir in DungeonMap.DIRECTIONS:
+		for dir in DungeonMap.MOVE_DIRECTIONS:
 			var next := cell + dir
-			if map.is_floor(next) and not blocked.has(next) and not parent.has(next):
+			if next != target and forbidden_intermediate.has(next):
+				continue
+			if not parent.has(next) and map.can_step(cell, next, occupied, allow_occupied_goal and next == target):
 				parent[next] = cell
 				queue.append(next)
 	if not parent.has(target):

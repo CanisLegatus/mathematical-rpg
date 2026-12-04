@@ -23,6 +23,8 @@ concurrency:
 
 jobs:
   build:
+    if: github.repository == 'CanisLegatus/mathematical-rpg' && github.ref == 'refs/heads/main'
+    environment: mrpg-preview
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -53,7 +55,7 @@ jobs:
           unzip -q engine.zip
           mv Godot_v4.7.2-stable_linux.x86_64 godot
           chmod +x godot
-          unzip -jq templates.tpz templates/linux_release.x86_64 templates/android_debug.apk templates/version.txt -d "$templates"
+          unzip -jq templates.tpz templates/linux_release.x86_64 templates/android_release.apk templates/version.txt -d "$templates"
           echo "$work" >> "$GITHUB_PATH"
           echo "GODOT_TEMPLATES_HOME=$work/export_templates" >> "$GITHUB_ENV"
       - name: Prepare Android SDK and Java 17
@@ -68,6 +70,7 @@ jobs:
       - name: Build and verify Linux and Android
         env:
           VERSION: ${{ steps.plan.outputs.version }}
+          MRPG_PREVIEW_SIGNING_BUNDLE: ${{ secrets.MRPG_PREVIEW_SIGNING_BUNDLE }}
         run: bash tools/release/build-bundles.sh "$VERSION" dist
       - name: Keep the verified test artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -109,7 +112,7 @@ jobs:
             test "$target" = "$GITHUB_SHA"
           fi
           linux="MathematicalRPG-$VERSION-Linux-x86_64.zip"
-          android="MathematicalRPG-$VERSION-ExplorationPreview-debug.apk"
+          android="MathematicalRPG-$VERSION-Preview.apk"
           cd dist
           test -s "$linux"
           test -s "$android"
@@ -117,4 +120,4 @@ jobs:
           gh release create "$tag" "$linux" "$android" SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes \
             --title "MRPG $VERSION" \
-            --notes "Linux x86_64 и Android 7.0+. Android APK — тестовая сборка: устанавливается как отдельное приложение и не заменяет основную."
+            --notes "Linux x86_64 и Android 7.0+. Android APK — постоянный канал MRPG Preview: первая версия ставится рядом с v0.4.0, следующие обновляют Preview и сохраняют экспедицию."

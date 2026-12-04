@@ -17,7 +17,7 @@ func _run() -> void:
 	var best_cell := Vector2i.ZERO
 	for seed in [8, 21, 33, 42, 51, 56, 76, 80, 99]:
 		game._seed_input.text = str(seed)
-		game._start()
+		game._start(false)
 		world = game._turns.world
 		for i in range(4):
 			world.descend()
@@ -41,7 +41,7 @@ func _run() -> void:
 						best_seed = seed
 						best_cell = cell
 	game._seed_input.text = str(best_seed)
-	game._start()
+	game._start(false)
 	world = game._turns.world
 	for i in range(4):
 		world.descend()
