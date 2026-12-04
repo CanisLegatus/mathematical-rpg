@@ -1,6 +1,13 @@
 # Mathematical RPG · First Dungeon
 
-Двухмерная пошаговая RPG, где исход боя зависит от арифметики. В 0.2.0 можно отдельно проверить исследование четырёх биомов: Старой заставы, Соляной крипты, Корневого архива и Медного лабиринта. Тестовые карты без противников; существующий забег с боями по-прежнему запускается кнопкой «Начать забег». Игра работает офлайн.
+Двухмерная пошаговая RPG, где исход боя зависит от арифметики. Игра работает офлайн.
+
+## Что нового в 0.3.0
+
+- Пять биомов: Старая застава, Соляная крипта, Корневой архив, Медный лабиринт и SpaceX: Орбита × Земля. В каждом есть мирная витрина из 16 комнат, которую можно открыть из меню.
+- В обычном забеге форма комнат и частота их появления зависят от этажа и seed. Тот же код воспроизводит этажи этой версии.
+- Новые тайлы 128×128, анимированные факелы и индикаторы, плавные шаги и камера. В цехе, у зарядки и на станции Loop стоят Model 3, Cybertruck и Model Y.
+- Подойдите к объекту на соседнюю клетку и нажмите «Взаимодействовать», чтобы осмотреть его. Осмотр не расходует ход. Боевые правила и набор противников не менялись.
 
 ## Запуск
 
@@ -35,6 +42,8 @@ godot --headless --editor --path . --import
 godot --headless --path . --script tests/run.gd
 godot --headless --path . --script tests/camera_controls.gd
 godot --headless --path . --script tests/exploration_preview.gd
+godot --headless --path . --script tests/room_generation.gd
+godot --headless --path . --script tests/object_interaction.gd
 ```
 
 Для экспорта установите шаблоны Godot 4.7.2. Для Android в настройках редактора укажите путь к JDK 17 и Android SDK. Для локального APK можно использовать отладочный ключ. Релизный APK собирается через `--export-release` с параметрами подписания проекта, заданными в настройках экспорта или переменных окружения Godot. Преднастроенный Android-шаблон Godot поддерживает экспорт APK без проекта Gradle.
@@ -42,8 +51,8 @@ godot --headless --path . --script tests/exploration_preview.gd
 ```sh
 mkdir -p builds
 godot --headless --path . --export-release Linux builds/MathematicalRPG.x86_64
-godot --headless --path . --export-debug Android builds/MathematicalRPG-0.2.0.apk
-zip -j builds/MathematicalRPG-0.2.0-Linux-x86_64.zip \
+godot --headless --path . --export-debug Android builds/MathematicalRPG-0.3.0.apk
+zip -j builds/MathematicalRPG-0.3.0-Linux-x86_64.zip \
   builds/MathematicalRPG.x86_64 LICENSE licenses/*.txt assets/NOTO-LICENSE.txt
 ```
 
@@ -51,7 +60,7 @@ zip -j builds/MathematicalRPG-0.2.0-Linux-x86_64.zip \
 
 Бинарные сборки лежат в локальной папке `builds/` и исключены из Git. Параметры экспорта находятся в `export_presets.cfg`. Официальные инструкции приведены в документации. [Godot · экспорт Android](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_android.html)
 
-[Отчёт о реализации](docs/IMPLEMENTATION.md) · [Проверки, проблемы и ограничения](docs/LIMITATIONS.md)
+[Генерация комнат](docs/ROOM_GRAMMAR.md) · [Отчёт о реализации](docs/IMPLEMENTATION.md) · [Проверки, проблемы и ограничения](docs/LIMITATIONS.md)
 
 ## Выпуск новой версии
 

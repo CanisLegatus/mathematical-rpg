@@ -10,14 +10,16 @@ var balance: GameBalance
 var dungeon_settings: DungeonSettings
 var regular_profile: EnemyProfile
 var elite_profile: EnemyProfile
+var _themed_run := false
 
 
-func _init(run_seed: int, rules: GameBalance, settings: DungeonSettings, regular: EnemyProfile, elite: EnemyProfile) -> void:
+func _init(run_seed: int, rules: GameBalance, settings: DungeonSettings, regular: EnemyProfile, elite: EnemyProfile, themed_run: bool = false) -> void:
 	seed_value = run_seed
 	balance = rules
 	dungeon_settings = settings
 	regular_profile = regular
 	elite_profile = elite
+	_themed_run = themed_run
 	player = PlayerState.new(balance)
 	_build_floor()
 
@@ -36,7 +38,12 @@ func descend() -> void:
 
 
 func _build_floor() -> void:
-	map = WorldGenerator.generate(dungeon_settings, seed_value ^ (floor_number - 1) * 0x5bd1e995)
+	var floor_seed := seed_value ^ (floor_number - 1) * 0x5bd1e995
+	if _themed_run:
+		var biome := ((floor_number - 1) / 2) % RoomCatalog.KEYS.size()
+		map = RoomDungeon.generate(biome, floor_number, floor_seed)
+	else:
+		map = WorldGenerator.generate(dungeon_settings, floor_seed)
 	player.cell = map.start
 	enemies.clear()
 	for i in range(map.enemy_spawns.size()):

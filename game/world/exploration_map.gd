@@ -2,13 +2,15 @@ class_name ExplorationMap
 extends RefCounted
 
 const NAMES: PackedStringArray = [
-	"Старая застава", "Соляная крипта", "Корневой архив", "Медный лабиринт",
+	"Старая застава", "Соляная крипта", "Корневой архив", "Медный лабиринт", "SpaceX: Орбита × Земля",
 ]
-const KEYS: PackedStringArray = ["starter", "salt", "archive", "copper"]
+const KEYS: PackedStringArray = RoomCatalog.KEYS
 const INVALID := Vector2i(-1, -1)
 
 # Hand-laid sample floors. Isolated from the seeded run and its combat state.
 static func build(biome: int) -> DungeonMap:
+	if biome == RoomCatalog.Biome.SPACEX:
+		return RoomDungeon.generate(biome, 1, 20261204, true)
 	var map := DungeonMap.new(Vector2i(23, 24))
 	var rooms: Array[Rect2i] = []
 	var passages: Array[PackedVector2Array] = []

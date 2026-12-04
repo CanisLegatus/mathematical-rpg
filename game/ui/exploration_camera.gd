@@ -5,15 +5,19 @@ signal world_tapped(world_pixel: Vector2)
 
 const TAP_SLOP := 8.0
 const DEAD_ZONE_FRACTION := 0.32
-const FOLLOW_RESPONSE := 8.0
+const FOLLOW_RESPONSE := 7.0
 const MIN_ZOOM := 0.72
 const MAX_ZOOM := 1.8
 const WHEEL_ZOOM := 1.12
 const MAP_MARGIN := 24.0
+const MANUAL_GRACE_MS := 780
 
 var _map_rect := Rect2()
 var _last_player := Vector2.ZERO
 var _follow_target := Vector2.ZERO
+var _follow_velocity := Vector2.ZERO
+var _raster := 1.0
+var _manual_until_ms := 0
 var _following := false
 var _mouse_button := MOUSE_BUTTON_NONE
 var _mouse_origin := Vector2.ZERO
@@ -30,14 +34,23 @@ func _ready() -> void:
 	make_current()
 
 
+func set_raster_scale(value: float) -> void:
+	var next := maxf(1.0, value)
+	zoom *= next / _raster
+	_raster = next
+	force_update_scroll()
+
+
 func reset_to(player_world: Vector2, map_rect: Rect2) -> void:
 	_map_rect = map_rect
 	_last_player = player_world
+	_manual_until_ms = 0
 	_following = false
 	_mouse_button = MOUSE_BUTTON_NONE
 	_touches.clear()
 	_touch_gesture = false
-	zoom = Vector2.ONE
+	_follow_velocity = Vector2.ZERO
+	zoom = Vector2.ONE * _raster
 	_set_center(player_world)
 
 
@@ -52,10 +65,12 @@ func cancel_pointer() -> void:
 func track_player(player_world: Vector2) -> void:
 	if _last_player.is_equal_approx(player_world):
 		return
+	var travel := player_world - _last_player
 	_last_player = player_world
-	if _mouse_panning_and_held() or not _touches.is_empty():
+	if _mouse_panning_and_held() or not _touches.is_empty() or Time.get_ticks_msec() < _manual_until_ms:
 		return
-	var from_center := (player_world - global_position).abs() * zoom
+	var projected := player_world + travel.limit_length(32.0) * 0.26
+	var from_center := (projected - global_position).abs() * zoom
 	var dead_zone := _viewport_size() * DEAD_ZONE_FRACTION
 	if _following or from_center.x > dead_zone.x or from_center.y > dead_zone.y:
 		_follow_target = _bounded_center(player_world)
@@ -84,7 +99,7 @@ func handle_pointer(event: InputEvent, viewport_pixel: Vector2) -> bool:
 		_zoom_around(viewport_pixel, viewport_pixel, zoom.x * event.factor)
 		return true
 	if event is InputEventPanGesture:
-		_pan(event.delta * 30.0)
+		_pan(event.delta * 30.0 * _raster)
 		return true
 	return false
 
@@ -92,9 +107,14 @@ func handle_pointer(event: InputEvent, viewport_pixel: Vector2) -> bool:
 func _process(delta: float) -> void:
 	if not _following:
 		return
-	var next_center := global_position.lerp(_follow_target, 1.0 - exp(-FOLLOW_RESPONSE * delta))
-	if next_center.distance_squared_to(_follow_target) < 0.04:
+	var offset := global_position - _follow_target
+	var drift := (_follow_velocity + offset * FOLLOW_RESPONSE) * delta
+	var decay := exp(-FOLLOW_RESPONSE * delta)
+	var next_center := _follow_target + (offset + drift) * decay
+	_follow_velocity = (_follow_velocity - drift * FOLLOW_RESPONSE) * decay
+	if next_center.distance_squared_to(_follow_target) < 0.04 and _follow_velocity.length_squared() < 1.0:
 		next_center = _follow_target
+		_follow_velocity = Vector2.ZERO
 		_following = false
 	_set_center(next_center)
 
@@ -123,13 +143,17 @@ func _set_center(wanted: Vector2) -> void:
 
 func _pan(screen_delta: Vector2) -> void:
 	_following = false
+	_follow_velocity = Vector2.ZERO
+	_manual_until_ms = Time.get_ticks_msec() + MANUAL_GRACE_MS
 	_set_center(global_position - screen_delta / zoom)
 
 
 func _zoom_around(previous_pixel: Vector2, pixel: Vector2, wanted_zoom: float) -> void:
 	_following = false
+	_follow_velocity = Vector2.ZERO
+	_manual_until_ms = Time.get_ticks_msec() + MANUAL_GRACE_MS
 	var anchor := world_from_viewport(previous_pixel)
-	zoom = Vector2.ONE * clampf(wanted_zoom, MIN_ZOOM, MAX_ZOOM)
+	zoom = Vector2.ONE * clampf(wanted_zoom, MIN_ZOOM * _raster, MAX_ZOOM * _raster)
 	_set_center(anchor - (pixel - _viewport_size() * 0.5) / zoom)
 
 
@@ -162,14 +186,14 @@ func _handle_mouse_button(event: InputEventMouseButton, pixel: Vector2) -> bool:
 	if _mouse_button == button:
 		var tapped := button == MOUSE_BUTTON_LEFT and not _mouse_panning and not event.canceled
 		_mouse_button = MOUSE_BUTTON_NONE
-		if tapped and pixel.distance_to(_mouse_origin) <= TAP_SLOP:
+		if tapped and pixel.distance_to(_mouse_origin) <= TAP_SLOP * _raster:
 			world_tapped.emit(world_from_viewport(pixel))
 	return true
 
 
 func _handle_mouse_drag(pixel: Vector2) -> void:
 	if not _mouse_panning:
-		if pixel.distance_to(_mouse_origin) <= TAP_SLOP:
+		if pixel.distance_to(_mouse_origin) <= TAP_SLOP * _raster:
 			return
 		_mouse_panning = true
 	_pan(pixel - _mouse_previous)
@@ -193,7 +217,7 @@ func _handle_touch_button(event: InputEventScreenTouch, pixel: Vector2) -> void:
 		return
 	var tapped := _touches.size() == 1 and not _touch_gesture and not event.canceled
 	_touches.erase(event.index)
-	if tapped and pixel.distance_to(_touch_origin) <= TAP_SLOP:
+	if tapped and pixel.distance_to(_touch_origin) <= TAP_SLOP * _raster:
 		world_tapped.emit(world_from_viewport(pixel))
 
 
@@ -203,7 +227,7 @@ func _handle_touch_drag(index: int, pixel: Vector2) -> bool:
 	var previous := _touches[index]
 	if _touches.size() == 1:
 		_touches[index] = pixel
-		if not _touch_gesture and pixel.distance_to(_touch_origin) <= TAP_SLOP:
+		if not _touch_gesture and pixel.distance_to(_touch_origin) <= TAP_SLOP * _raster:
 			return true
 		_touch_gesture = true
 		_pan(pixel - (previous if _touch_panning else _touch_origin))

@@ -10,6 +10,17 @@ var enemy_spawns: Array[Vector2i] = []
 var start: Vector2i
 var exit: Vector2i
 
+# Semantic rooms are optional: legacy maps retain biome -1 and empty metadata.
+var biome: int = -1
+var room_types: Array[int] = []
+var room_bounds: Array[Rect2i] = []
+var room_at: Dictionary[Vector2i, int] = {}
+var room_index_at: Dictionary[Vector2i, int] = {}
+var room_floor_motifs: Dictionary[Vector2i, int] = {}
+var features: Array[Dictionary] = [] # Geometry manifest for the room generator.
+var objects: Array[FieldObject] = []
+var _objects_by_cell: Dictionary[Vector2i, FieldObject] = {}
+
 
 func _init(map_size: Vector2i) -> void:
 	size = map_size
@@ -24,12 +35,45 @@ func index(cell: Vector2i) -> int:
 	return cell.y * size.x + cell.x
 
 
-func is_floor(cell: Vector2i) -> bool:
+# Terrain remains floor under a solid object. Only movement checks occupancy.
+func is_surface(cell: Vector2i) -> bool:
 	return contains(cell) and tiles[index(cell)] == 1
+
+
+func is_floor(cell: Vector2i) -> bool:
+	return is_surface(cell) and not _objects_by_cell.has(cell)
+
+
+func add_object(object: FieldObject) -> void:
+	for y in range(object.footprint.position.y, object.footprint.end.y):
+		for x in range(object.footprint.position.x, object.footprint.end.x):
+			var cell := Vector2i(x, y)
+			assert(contains(cell) and not _objects_by_cell.has(cell))
+			carve(cell)
+			_objects_by_cell[cell] = object
+	objects.append(object)
+
+
+func object_at(cell: Vector2i) -> FieldObject:
+	return _objects_by_cell.get(cell)
+
+
+func adjacent_object(cell: Vector2i) -> FieldObject:
+	if not is_floor(cell):
+		return null
+	for dir in DIRECTIONS:
+		var candidate: FieldObject = _objects_by_cell.get(cell + dir)
+		if candidate != null:
+			return candidate
+	return null
 
 
 func carve(cell: Vector2i) -> void:
 	tiles[index(cell)] = 1
+
+
+func block(cell: Vector2i) -> void:
+	tiles[index(cell)] = 0
 
 
 func distances(origin: Vector2i) -> PackedInt32Array:
