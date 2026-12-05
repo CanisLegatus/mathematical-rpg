@@ -1,0 +1,379 @@
+class_name SkeletonPatrols
+extends RefCounted
+## Active-sector simulation only. Wandering takes one local decision per actor;
+## alerted actors share short distance fields to the last observed player tile.
+
+const MAX_LIVING := 32
+const MAX_RECORDS := 80
+const SPAWN_PERIOD := 24
+const SPAWN_CLEARANCE := WorldState.FOG_RADIUS + 2
+const PURSUIT_HORIZON := 15
+const MEMORY_TURNS := 7
+const MAX_GROUP := 15
+const NONE := Vector2i(-1, -1)
+
+var world: WorldState
+var cursor := 0
+var cohort: Array[EnemyState] = []
+var leaders: Dictionary[int, EnemyState] = {}
+var leader_old_cells: Dictionary[int, Vector2i] = {}
+var pack_sight: Dictionary[int, bool] = {}
+var yielded: Dictionary[EnemyState, bool] = {}
+var occupied: Dictionary = {}
+var fields: Dictionary[Vector2i, PackedInt32Array] = {}
+
+
+static func enabled(state: WorldState) -> bool:
+	return state.global_map != null and state.map.biome == RoomCatalog.Biome.STARTER
+
+
+func _init(state: WorldState) -> void:
+	world = state
+	world.map.patrol_turns += 1
+	# Hand-built test and showcase maps can have encounters but never
+	# receive a production population. An old save seeds once on first use.
+	if not RoomDungeon.topology(world.map).is_empty():
+		_replenish()
+	occupied = world.traversal_occupancy()
+	for gate: Vector2i in world.map.portals:
+		if gate != world.player.cell:
+			occupied[gate] = true
+	occupied[world.player.cell] = true
+	for actor: EnemyState in world.enemies:
+		if not actor.hp or actor.patrol_id == 0:
+			continue
+		if _sees_hero(actor):
+			pack_sight[actor.patrol_id] = true
+		if not leaders.has(actor.patrol_id) or actor.patrol_leader:
+			leaders[actor.patrol_id] = actor
+	for id: int in leaders:
+		leaders[id].patrol_leader = true
+		leader_old_cells[id] = leaders[id].cell
+	# Put each leader ahead of its followers without sorting or changing the
+	# authoritative enemy list (used by save and field presentation).
+	for actor: EnemyState in world.enemies:
+		if actor.hp > 0 and (actor.patrol_id == 0 or actor == leaders.get(actor.patrol_id)):
+			cohort.append(actor)
+	for actor: EnemyState in world.enemies:
+		if actor.hp > 0 and actor.patrol_id != 0 and actor != leaders.get(actor.patrol_id):
+			cohort.append(actor)
+
+
+func advance(attacked_by_player: EnemyState) -> EnemyState:
+	# A combat can pause a turn here; the same cursor resumes afterward.
+	while cursor < cohort.size():
+		var actor := cohort[cursor]
+		cursor += 1
+		if actor.hp <= 0 or actor == attacked_by_player or yielded.has(actor):
+			_refresh_occupancy_for_combat(actor)
+			continue
+		var hero := world.player.cell
+		if world.map.can_step(actor.cell, hero, occupied, true):
+			return actor
+		var sees := pack_sight.has(actor.patrol_id) if actor.patrol_id != 0 else _sees_hero(actor)
+		if sees:
+			actor.patrol_target = hero
+			actor.patrol_memory = MEMORY_TURNS
+			if actor.behavior == EnemyState.Behavior.IDLE:
+				actor.behavior = EnemyState.Behavior.ALERT
+				continue
+		elif actor.patrol_memory > 0:
+			actor.patrol_memory -= 1
+		elif actor.behavior == EnemyState.Behavior.CHASE and actor.patrol_target == NONE:
+			# A successful field escape marks the attackers as pursuing even
+			# while the retreat cross-fades the map. Give them one real trail.
+			actor.patrol_target = hero
+			actor.patrol_memory = MEMORY_TURNS
+		if actor.patrol_memory > 0:
+			actor.behavior = EnemyState.Behavior.CHASE
+			_step(actor, _chase(actor))
+		else:
+			actor.patrol_target = NONE
+			actor.behavior = EnemyState.Behavior.IDLE
+			_step(actor, _wander(actor))
+	return null
+
+
+func refresh_after_combat() -> void:
+	# Reinforcements can move from their planned starting cells, and some
+	# can die. Rebuild only occupancy on resume; never hand out a second turn.
+	occupied = world.traversal_occupancy()
+	for gate: Vector2i in world.map.portals:
+		if gate != world.player.cell:
+			occupied[gate] = true
+	occupied[world.player.cell] = true
+	fields.clear()
+
+
+func _refresh_occupancy_for_combat(actor: EnemyState) -> void:
+	if actor.hp == 0 and occupied.has(actor.cell) and world.enemy_at(actor.cell) == null 			and actor.cell != world.player.cell and not world.map.portals.has(actor.cell):
+		occupied.erase(actor.cell)
+
+
+func _sees_hero(actor: EnemyState) -> bool:
+	var relative := (actor.cell - world.player.cell).abs()
+	return maxi(relative.x, relative.y) <= actor.profile.detection and world._visible_from(actor.cell, world.player.cell)
+
+
+func _step(actor: EnemyState, destination: Vector2i) -> void:
+	if destination == actor.cell:
+		return
+	occupied.erase(actor.cell)
+	actor.patrol_heading = destination - actor.cell
+	actor.cell = destination
+	occupied[destination] = true
+
+
+func _wander(actor: EnemyState) -> Vector2i:
+	var leader: EnemyState = leaders.get(actor.patrol_id)
+	var follows := leader != null and leader != actor and leader.hp > 0
+	var pace := actor.patrol_id if actor.patrol_id > 0 else world.enemies.find(actor)
+	if (world.map.patrol_turns + pace) % 2 == 0 and actor.patrol_heading != Vector2i.ZERO:
+		return actor.cell
+	var target := leader.cell if follows else actor.cell
+	if follows:
+		var spacing := (target - actor.cell).abs()
+		if maxi(spacing.x, spacing.y) <= 1:
+			# Stay together rather than crowding the leader's former tile.
+			# In a queue take the previous tile only as the leader advances.
+			return actor.cell
+	var best := actor.cell
+	var score_best := -INF
+	var initial := (target - actor.cell).length_squared()
+	var previous: Vector2i = leader_old_cells.get(actor.patrol_id, target)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = world.seed_value ^ (world.map.patrol_turns * 2113) ^ (world.map.index(actor.cell) * 157)
+	for d: Vector2i in DungeonMap.MOVE_DIRECTIONS:
+		var next := actor.cell + d
+		if not world.map.can_step(actor.cell, next, occupied):
+			continue
+		var score := rng.randf_range(-0.2, 0.9)
+		if follows:
+			var distance := (next - target).length_squared()
+			if distance > initial or next == target:
+				continue
+			score += float(initial - distance) * 1.4
+			if next == previous:
+				score += 1.6
+			if d == -actor.patrol_heading:
+				score -= 0.35
+		else:
+			if d == actor.patrol_heading:
+				score += 1.15
+			elif d == -actor.patrol_heading:
+				score -= 1.5
+			if absi(d.x) + absi(d.y) == 1:
+				score += 0.20
+		if score > score_best:
+			score_best = score
+			best = next
+	if follows and best == actor.cell and initial > 5:
+		return _follow_corner(actor.cell, previous if previous != actor.cell else target)
+	if best == actor.cell and actor.patrol_leader and actor.patrol_id != 0:
+		_yield_dead_end(actor)
+		for d: Vector2i in DungeonMap.DIRECTIONS:
+			if world.map.can_step(actor.cell, actor.cell + d, occupied):
+				return actor.cell + d
+	return best
+
+
+func _yield_dead_end(leader: EnemyState) -> void:
+	# A front rank can reach a blind corridor with the whole tail pressed
+	# behind it. The back ranks take their ordinary steps first to turn
+	# around without walking through bodies or sticking forever.
+	var tail: Array[EnemyState] = []
+	for actor: EnemyState in cohort:
+		if actor != leader and actor.patrol_id == leader.patrol_id and actor.hp > 0 and actor.patrol_memory == 0:
+			tail.append(actor)
+	tail.sort_custom(func(a: EnemyState, b: EnemyState) -> bool:
+		var da := (a.cell - leader.cell).length_squared()
+		var db := (b.cell - leader.cell).length_squared()
+		return da > db or (da == db and world.map.index(a.cell) < world.map.index(b.cell)))
+	for follower: EnemyState in tail:
+		var best := follower.cell
+		var distance := (best - leader.cell).length_squared()
+		for d: Vector2i in DungeonMap.MOVE_DIRECTIONS:
+			var next := follower.cell + d
+			var separation := (next - leader.cell).length_squared()
+			if separation > distance and world.map.can_step(follower.cell, next, occupied):
+				best = next
+				distance = separation
+		if best != follower.cell:
+			yielded[follower] = true
+			_step(follower, best)
+
+
+func _follow_corner(start: Vector2i, target: Vector2i) -> Vector2i:
+	# Only a small local search to round a corner behind the group, not a
+	# floor-long route. An occupied leader tile is an anchor, never a step.
+	var queue: Array[Vector2i] = [start]
+	var visited := {start: 0}
+	var first := {start: start}
+	var result := start
+	var best_distance := (target - start).length_squared()
+	var cursor_index := 0
+	while cursor_index < queue.size():
+		var cell := queue[cursor_index]
+		cursor_index += 1
+		if visited[cell] >= 3:
+			continue
+		for d: Vector2i in DungeonMap.MOVE_DIRECTIONS:
+			var next := cell + d
+			if visited.has(next) or not world.map.can_step(cell, next, occupied):
+				continue
+			visited[next] = int(visited[cell]) + 1
+			first[next] = next if cell == start else first[cell]
+			queue.append(next)
+			var score := (target - next).length_squared()
+			if score < best_distance:
+				result = first[next]
+				best_distance = score
+	return result
+
+
+func _chase(actor: EnemyState) -> Vector2i:
+	var target := actor.patrol_target
+	if target == actor.cell or not world.map.is_floor(target):
+		return actor.cell
+	if not fields.has(target):
+		fields[target] = _pursuit_distances(target)
+	var distances := fields[target]
+	var current := distances[world.map.index(actor.cell)]
+	if current <= 0:
+		return actor.cell
+	for d: Vector2i in DungeonMap.MOVE_DIRECTIONS:
+		var next := actor.cell + d
+		if not world.map.contains(next) or occupied.has(next) or distances[world.map.index(next)] != current - 1:
+			continue
+		if world.map.can_step(actor.cell, next, occupied):
+			return next
+		var door := world.map.door_at(next)
+		if door != null and not door.passable() and DungeonMap.DIRECTIONS.has(d):
+			door.state = DungeonDoor.State.BROKEN
+			door.foe_break_direction = d
+			world.reveal_from_player(world.sight_radius)
+			# Breaking is the actor's whole turn, and restores the route for
+			# later allies rather than teleporting it through the doorway.
+			return actor.cell
+	return _follow_corner(actor.cell, target)
+
+
+func _pursuit_distances(origin: Vector2i) -> PackedInt32Array:
+	var sector := world.map
+	var result := PackedInt32Array()
+	result.resize(sector.tiles.size())
+	result.fill(-1)
+	var queue: Array[Vector2i] = [origin]
+	result[sector.index(origin)] = 0
+	var head := 0
+	while head < queue.size():
+		var here := queue[head]
+		head += 1
+		var distance := result[sector.index(here)]
+		if distance >= PURSUIT_HORIZON:
+			continue
+		for d: Vector2i in DungeonMap.MOVE_DIRECTIONS:
+			var next := here + d
+			if not sector.contains(next) or sector.portals.has(next) or next == sector.mentor_cell 					or result[sector.index(next)] >= 0:
+				continue
+			if DungeonMap.DIRECTIONS.has(d):
+				if not sector.is_floor(next) and sector.door_at(next) == null:
+					continue
+			elif not sector.is_floor(here) or not sector.can_step(here, next):
+				continue
+			result[sector.index(next)] = distance + 1
+			queue.append(next)
+	return result
+
+
+func _replenish() -> void:
+	var sector := world.map
+	var budget := MAX_LIVING - world.enemy_occupancy().size()
+	if not sector.patrols_initialized:
+		sector.patrols_initialized = true
+		var ground := sector.tiles.count(1)
+		var groups := clampi(ceili(float(ground) / 230.0), 2, 5)
+		for batch in range(groups):
+			if budget <= 0:
+				break
+			budget -= _spawn_batch(budget, batch + 1, batch == 0)
+	elif sector.patrol_turns % SPAWN_PERIOD == 0 and budget > 0:
+		_spawn_batch(budget, 0)
+	# Defeated roaming creatures have no corpse UI. Keep old records from
+	# accumulating forever during an exceptionally long expedition.
+	while world.enemies.size() > MAX_RECORDS:
+		var dead := world.enemies.find_custom(func(actor: EnemyState) -> bool: return actor.hp <= 0)
+		if dead < 0:
+			break
+		world.enemies.remove_at(dead)
+
+
+func _spawn_batch(budget: int, stream: int, ensure_group := false) -> int:
+	var sector := world.map
+	var rng := RandomNumberGenerator.new()
+	rng.seed = world.seed_value ^ (sector.patrol_turns * 713) ^ (stream * 18269) ^ hash(world.coordinates)
+	var roll := rng.randf()
+	var wanted := 1
+	if roll < 0.035:
+		wanted = rng.randi_range(10, MAX_GROUP)
+	elif roll < 0.17:
+		wanted = rng.randi_range(4, 9)
+	elif roll < 0.72 or ensure_group:
+		wanted = rng.randi_range(2, 3)
+	wanted = mini(wanted, budget)
+	var taken := world.traversal_occupancy()
+	var spots: Array[Vector2i] = []
+	for n in range(120):
+		var anchor := Vector2i(rng.randi_range(1, maxi(1, sector.size.x - 2)), rng.randi_range(1, maxi(1, sector.size.y - 2)))
+		if not _safe_spawn(anchor, taken):
+			continue
+		spots = _spawn_group_cells(anchor, wanted, taken)
+		if spots.size() == wanted:
+			break
+		spots.clear()
+	if spots.is_empty():
+		return 0
+	# Reusing an anchor at a later time must not merge two patrols.
+	var group_id := (sector.patrol_turns * 8 + stream + 1) if wanted > 1 else 0
+	for i in range(spots.size()):
+		var elite := world.floor_number >= 2 and wanted >= 4 and i == 0 and rng.randf() < 0.38
+		var profile := world.elite_profile if elite else world.regular_profile
+		var actor := EnemyState.new(profile, spots[i], world.floor_number, elite, world.balance)
+		actor.patrol_id = group_id
+		actor.patrol_leader = group_id > 0 and i == 0
+		actor.patrol_heading = DungeonMap.DIRECTIONS[rng.randi_range(0, DungeonMap.DIRECTIONS.size() - 1)]
+		world.enemies.append(actor)
+	return spots.size()
+
+
+func _safe_spawn(cell: Vector2i, taken: Dictionary) -> bool:
+	var sector := world.map
+	if not sector.is_floor(cell) or taken.has(cell) or world.visible_cells().has(cell) 			or sector.doors.has(cell) or cell == sector.exit:
+		return false
+	var minimum := SPAWN_CLEARANCE * SPAWN_CLEARANCE
+	if (cell - world.player.cell).length_squared() < minimum or (cell - sector.start).length_squared() < minimum:
+		return false
+	for gate: Vector2i in sector.portals:
+		if (gate - cell).length_squared() <= 4:
+			return false
+	return true
+
+
+func _spawn_group_cells(anchor: Vector2i, count: int, taken: Dictionary) -> Array[Vector2i]:
+	var result: Array[Vector2i] = [anchor]
+	var seen := {anchor: true}
+	var head := 0
+	var reach := 4 if count > 8 else 3
+	while head < result.size() and result.size() < count:
+		var cell := result[head]
+		head += 1
+		for d: Vector2i in DungeonMap.MOVE_DIRECTIONS:
+			var next := cell + d
+			var offset := (anchor - next).abs()
+			if seen.has(next) or maxi(offset.x, offset.y) > reach or not _safe_spawn(next, taken) 					or not world.map.can_step(cell, next):
+				continue
+			seen[next] = true
+			result.append(next)
+			if result.size() == count:
+				break
+	return result

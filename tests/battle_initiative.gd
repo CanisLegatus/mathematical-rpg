@@ -89,21 +89,22 @@ func _battle_openings() -> void:
 
 
 func _crowd() -> void:
-	var crowd := _fixture(12)
+	var crowd := _fixture(17)
+	var last := ShieldSkeletonDuel.MAX_OPPONENTS - 1
 	crowd.begin_initiative(&"player")
-	_check(crowd.opponents.size() == 10 and crowd.select_target(9), "Ten targets initialize with stable identity")
+	_check(crowd.opponents.size() == 15 and crowd.select_target(last), "Fifteen targets initialize with stable identity")
 	_check(crowd.choose(ProfessorDuel.Action.CAST), "A cast can target the last slot")
 	_check(not crowd.select_target(0), "Pending cast keeps its latched target")
 	crowd.answer(str(crowd._answer_value), 100)
 	var events := crowd.last_exchange
-	_check(not events.is_empty() and events[0]["enemy_slot"] == 9 and events[0]["turn_actor_slot"] == -1,
+	_check(not events.is_empty() and events[0]["enemy_slot"] == last and events[0]["turn_actor_slot"] == -1,
 		"Single-target cast animates the right target and the correct initiative actor")
-	_check(crowd.hp_at(9) == 21 and crowd.hp_at(0) == 36 and crowd.current_turn_slot() == -1,
-		"Enemy health stays separate across a full ten-actor wave")
-	_check(crowd.select_target(9) and crowd.choose(ProfessorDuel.Action.CAST), "Target remains selectable after the wave")
+	_check(crowd.hp_at(last) == 21 and crowd.hp_at(0) == 36 and crowd.current_turn_slot() == -1,
+		"Enemy health stays separate across a full fifteen-actor wave")
+	_check(crowd.select_target(last) and crowd.choose(ProfessorDuel.Action.CAST), "Target remains selectable after the wave")
 	crowd.professor_hp = 1
 	crowd.answer(str(crowd._answer_value), 100)
-	_check(crowd.hp_at(9) == 0 and not crowd.upcoming_turns(30).has(9) and not crowd.select_target(9),
+	_check(crowd.hp_at(last) == 0 and not crowd.upcoming_turns(30).has(last) and not crowd.select_target(last),
 		"Dead slots are neither selectable nor scheduled")
 	_check(crowd.last_exchange.all(func(event: Dictionary) -> bool:
-		return event["actor"] == "player" or event["enemy_slot"] != 9), "Killing the foe suppresses its scheduled action")
+		return event["actor"] == "player" or event["enemy_slot"] != last), "Killing the foe suppresses its scheduled action")

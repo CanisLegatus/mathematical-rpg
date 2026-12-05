@@ -35,7 +35,7 @@ func _ready() -> void:
 
 
 func synchronize(world: WorldState, tile_size: int) -> void:
-	visible = world.global_map != null
+	visible = world.global_map != null or world.resting_sight
 	if not visible:
 		_map = null
 		_live.clear()

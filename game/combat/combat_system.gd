@@ -8,6 +8,7 @@ class Round:
 	var answer: MathEngine.Outcome
 	var damage_dealt: int = 0
 	var damage_received: int = 0
+	var wound_added: int = 0
 	var experience: int = 0
 	var levels: int = 0
 
@@ -20,13 +21,15 @@ var last_action: Action = Action.ATTACK
 var _player: PlayerState
 var _balance: GameBalance
 var _math: MathEngine
+var _wound_rng := RandomNumberGenerator.new()
 
 
-func _init(player: PlayerState, opponent: EnemyState, balance: GameBalance, engine: MathEngine) -> void:
+func _init(player: PlayerState, opponent: EnemyState, balance: GameBalance, engine: MathEngine, wound_seed := 1) -> void:
 	_player = player
 	enemy = opponent
 	_balance = balance
 	_math = engine
+	_wound_rng.seed = wound_seed ^ 0x71ac599
 	quick = enemy.hp <= player.strength
 	enemy.behavior = EnemyState.Behavior.FIGHT
 
@@ -68,6 +71,10 @@ func resolve(input: String, now_ms: int) -> Round:
 		damage = floori(damage * _balance.guard_multiplier) - fast
 	round_result.damage_received = mini(_player.hp, maxi(_balance.minimum_damage, damage))
 	_player.hp -= round_result.damage_received
+	if round_result.damage_received > 0:
+		round_result.wound_added = PlayerState.serious_wound(round_result.damage_received,
+			_player.max_hp, _player.wound_hp, false, _wound_rng.randi_range(0, 99))
+		_player.wound_hp += round_result.wound_added
 	if _player.hp == 0:
 		status = Status.DEFEAT
 	elif quick:

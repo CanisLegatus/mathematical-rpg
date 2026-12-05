@@ -18,6 +18,10 @@ var exit: Vector2i
 var mentor_cell := Vector2i(-1, -1)
 var portals: Dictionary[Vector2i, Vector3i] = {}
 var doors: Dictionary[Vector2i, DungeonDoor] = {}
+var patrol_turns := 0
+var patrols_initialized := false
+var medkits: Dictionary[Vector2i, bool] = {}
+var medkits_generated := false
 
 # Semantic rooms are optional: legacy maps retain biome -1 and empty metadata.
 var biome: int = -1
@@ -119,6 +123,15 @@ func adjacent_object(cell: Vector2i) -> FieldObject:
 		if candidate != null:
 			return candidate
 	return null
+
+
+func nearby_medkit(cell: Vector2i) -> Vector2i:
+	if medkits.has(cell):
+		return cell
+	for direction: Vector2i in DIRECTIONS:
+		if medkits.has(cell + direction):
+			return cell + direction
+	return Vector2i(-1, -1)
 
 
 func carve(cell: Vector2i) -> void:

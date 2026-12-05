@@ -54,7 +54,7 @@ static func clear(path: String) -> Error:
 
 
 static func encode_player(player: PlayerState) -> Dictionary:
-	var data := {"cell": player.cell, "stamina_spent": player.stamina_spent}
+	var data := {"cell": player.cell, "stamina_spent": player.stamina_spent, "wound_hp": player.wound_hp}
 	for field in PLAYER_FIELDS:
 		data[field] = player.get(field)
 	return data
@@ -73,6 +73,9 @@ static func decode_player(player: PlayerState, data: Variant, map: DungeonMap) -
 	player.cell = data["cell"]
 	var stored: Variant = data.get("stamina_spent", 0)
 	player.stamina_spent = clampi(stored if stored is int else 0, 0, player.field_stamina_max())
+	var wounds: Variant = data.get("wound_hp", 0)
+	player.wound_hp = clampi(wounds if wounds is int else 0, 0, player.max_hp - 1)
+	player.hp = mini(player.hp, player.recoverable_hp())
 	return true
 
 
@@ -90,6 +93,9 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 	var foes: Array[Dictionary] = []
 	for enemy in enemies:
 		var data := {"cell": enemy.cell, "elite": enemy.elite}
+		if enemy.patrol_id > 0 or enemy.patrol_heading != Vector2i.ZERO or enemy.patrol_memory > 0:
+			data["patrol"] = [enemy.patrol_id, enemy.patrol_leader, enemy.patrol_heading,
+				enemy.patrol_target, enemy.patrol_memory]
 		for field in ENEMY_FIELDS:
 			data[field] = enemy.get(field)
 		foes.append(data)
@@ -101,6 +107,8 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 		"motifs": map.room_floor_motifs, "features": map.features,
 		"objects": props, "enemies": foes, "portals": map.portals, "doors": barriers,
 		"topology": RoomDungeon.topology(map),
+		"patrol_turns": map.patrol_turns, "patrols_initialized": map.patrols_initialized,
+		"medkits": map.medkits.keys(), "medkits_generated": map.medkits_generated,
 	}
 
 
@@ -123,6 +131,9 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 		return {}
 	var map := DungeonMap.new(size)
 	map.tiles = data["tiles"]
+	var patrol_age: Variant = data.get("patrol_turns", 0)
+	map.patrol_turns = clampi(patrol_age, 0, 1000000000) if patrol_age is int else 0
+	map.patrols_initialized = data.get("patrols_initialized", false) == true
 	map.biome = data["biome"]
 	map.exit = Vector2i(-1, -1)
 	map.rooms.assign(data["rooms"])
@@ -181,6 +192,14 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 	var mentor: Variant = data.get("mentor_cell", Vector2i(-1, -1))
 	if mentor is Vector2i and map.is_floor(mentor) and not map.portals.has(mentor) and map.door_at(mentor) == null:
 		map.mentor_cell = mentor
+	var kits: Variant = data.get("medkits", [])
+	if not _array_of(kits, TYPE_VECTOR2I) or kits.size() > map.tiles.size():
+		return {}
+	for cell: Vector2i in kits:
+		if not map.is_floor(cell) or map.portals.has(cell) or map.doors.has(cell) or cell == map.mentor_cell:
+			return {}
+		map.medkits[cell] = true
+	map.medkits_generated = bool(data.get("medkits_generated", false))
 	var enemies: Array[EnemyState] = []
 	for foe: Dictionary in data["enemies"]:
 		if not foe.get("cell") is Vector2i or not map.is_surface(foe["cell"]) or map.object_at(foe["cell"]) != null or not foe.get("elite") is bool:
@@ -196,6 +215,14 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 		var enemy := EnemyState.new(elite if foe["elite"] else regular, foe["cell"], 1, foe["elite"], balance)
 		for field in ENEMY_FIELDS:
 			enemy.set(field, foe[field])
+		var patrol: Variant = foe.get("patrol")
+		if patrol is Array and patrol.size() == 5 and patrol[0] is int and patrol[1] is bool \
+				and patrol[2] is Vector2i and patrol[3] is Vector2i and patrol[4] is int:
+			enemy.patrol_id = maxi(0, patrol[0])
+			enemy.patrol_leader = patrol[1] and enemy.patrol_id > 0
+			enemy.patrol_heading = patrol[2] if DungeonMap.MOVE_DIRECTIONS.has(patrol[2]) else Vector2i.ZERO
+			enemy.patrol_target = patrol[3] if map.is_floor(patrol[3]) else Vector2i(-1, -1)
+			enemy.patrol_memory = clampi(patrol[4], 0, SkeletonPatrols.MEMORY_TURNS) if map.is_floor(enemy.patrol_target) else 0
 		enemies.append(enemy)
 	return {"map": map, "enemies": enemies}
 

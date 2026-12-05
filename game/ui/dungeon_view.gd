@@ -16,6 +16,7 @@ const ELITE: Texture2D = preload("res://assets/elite.png")
 const ART_CELL := 128
 const ART_SCALE := float(CELL) / ART_CELL
 const RASTER := 2.0
+const MEDKIT_ART: Texture2D = preload("res://assets/rooms/field-medkit.png")
 const PORTRAIT_ZOOM := 1.28
 const LANDSCAPE_ZOOM := 1.60
 const RAM_RECOIL_SECONDS := 0.27
@@ -62,8 +63,11 @@ var _shield_frames: Array[Texture2D] = []
 var _walking_phase := 0.0
 var _last_hero_visual := Vector2.ZERO
 var _enemy_sprites: Array[Sprite2D] = []
+var _sprite_by_foe: Dictionary[EnemyState, Sprite2D] = {}
 var _decorations := Node2D.new()
 var _objects := Node2D.new()
+var _medkit_layer := Node2D.new()
+var _medkit_sprites: Dictionary[Vector2i, Sprite2D] = {}
 var _ambient_objects := Node2D.new()
 var _residents := Node2D.new()
 var _mist := OutcastMist.new()
@@ -112,6 +116,7 @@ func _ready() -> void:
 	_viewport.add_child(_edges)
 	_viewport.add_child(_decorations)
 	_viewport.add_child(_objects)
+	_viewport.add_child(_medkit_layer)
 	_viewport.add_child(_ambient_objects)
 	_viewport.add_child(_residents)
 	_viewport.add_child(_mist)
@@ -192,9 +197,14 @@ func draw_state(world: WorldState, biome: int = 0, striker_origin := Exploration
 	else:
 		_reveal_at_impact = world
 	for cell: Vector2i in _door_sprites:
-		if world.map.doors.has(cell) and _fog.sees(cell):
-			var strike := Vector2(cell - striker_origin) if cell == world.player.cell and striker_origin != ExplorationMap.INVALID else Vector2.ZERO
-			_door_sprites[cell].sync(world.map.doors[cell], true, strike)
+		var door := world.map.door_at(cell)
+		if door == null:
+			continue
+		if _fog.sees(cell):
+			var hero_strike := cell == world.player.cell and striker_origin != ExplorationMap.INVALID
+			var strike := Vector2(cell - striker_origin) if hero_strike else Vector2(door.foe_break_direction)
+			_door_sprites[cell].sync(door, true, strike, hero_strike)
+		door.foe_break_direction = Vector2i.ZERO
 	var target := _tile_position(world.player.cell)
 	if rebuilt:
 		_hero_route_rendering = false
@@ -207,6 +217,8 @@ func draw_state(world: WorldState, biome: int = 0, striker_origin := Exploration
 
 func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 	_fog.synchronize(world, CELL)
+	_sync_enemy_sprites(world)
+	_refresh_medkits(world.map, rebuilt)
 	for i in range(world.enemies.size()):
 		var enemy: EnemyState = world.enemies[i]
 		var sprite: Sprite2D = _enemy_sprites[i]
@@ -223,6 +235,25 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 			for x in range(area.position.x, area.end.x):
 				seen = seen or _fog.sees(Vector2i(x, y))
 		effect.visible = seen
+
+
+func _refresh_medkits(map: DungeonMap, rebuilt: bool) -> void:
+	for cell: Vector2i in _medkit_sprites.keys():
+		if rebuilt or not map.medkits.has(cell):
+			var old := _medkit_sprites[cell]
+			_medkit_sprites.erase(cell)
+			_medkit_layer.remove_child(old)
+			old.queue_free()
+	for cell: Vector2i in map.medkits:
+		if not _medkit_sprites.has(cell):
+			var kit := Sprite2D.new()
+			kit.texture = MEDKIT_ART
+			kit.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+			kit.scale = Vector2.ONE * (float(CELL) * 0.91 / float(MEDKIT_ART.get_width()))
+			kit.position = _tile_position(cell)
+			_medkit_layer.add_child(kit)
+			_medkit_sprites[cell] = kit
+		_medkit_sprites[cell].visible = _fog.sees(cell)
 
 
 func animate_field_encounter(encounter: FieldEncounter, world: WorldState) -> Signal:
@@ -545,25 +576,50 @@ func _rebuild(world: WorldState) -> void:
 		gate.position = _tile_position(cell)
 		_gates.add_child(gate)
 	_goal.hide()
-	for sprite in _enemy_sprites:
-		_actors.remove_child(sprite)
-		sprite.queue_free()
+	_sync_enemy_sprites(world, true)
+
+
+func _sync_enemy_sprites(world: WorldState, reset := false) -> void:
+	var present := {}
+	if not reset:
+		for enemy: EnemyState in world.enemies:
+			present[enemy] = true
+	for enemy: EnemyState in _sprite_by_foe.keys():
+		if present.has(enemy):
+			continue
+		var former: Sprite2D = _sprite_by_foe[enemy]
+		var motion: Tween = _motions.get(former)
+		if motion != null:
+			motion.kill()
+		_motions.erase(former)
+		_targets.erase(former)
+		_actors.remove_child(former)
+		former.queue_free()
+		_sprite_by_foe.erase(enemy)
 	_enemy_sprites.clear()
-	for enemy in world.enemies:
-		var sprite := Sprite2D.new()
-		if not _shield_frames.is_empty() and map.biome == RoomCatalog.Biome.STARTER \
-				and enemy.profile in [world.regular_profile, world.elite_profile]:
-			sprite.texture = _shield_frames[0]
-			sprite.scale = Vector2.ONE * float(CELL) / sprite.texture.get_width()
-			sprite.set_meta(&"woodcut_shield", true)
-		elif _field_art != null:
-			sprite.texture = _region(_field_art, 2 if enemy.elite else 1, 0, ART_CELL)
-			sprite.scale = Vector2.ONE * ART_SCALE
-		else:
-			sprite.texture = ELITE if enemy.elite else FOE
-		_actors.add_child(sprite)
+	for enemy: EnemyState in world.enemies:
+		var sprite: Sprite2D = _sprite_by_foe.get(enemy)
+		if sprite == null:
+			sprite = _build_enemy_sprite(enemy, world)
+			_sprite_by_foe[enemy] = sprite
 		_enemy_sprites.append(sprite)
 
+
+func _build_enemy_sprite(enemy: EnemyState, world: WorldState) -> Sprite2D:
+	var sprite := Sprite2D.new()
+	if not _shield_frames.is_empty() and world.map.biome == RoomCatalog.Biome.STARTER \
+			and enemy.profile in [world.regular_profile, world.elite_profile]:
+		sprite.texture = _shield_frames[0]
+		sprite.scale = Vector2.ONE * float(CELL) / sprite.texture.get_width()
+		sprite.set_meta(&"woodcut_shield", true)
+	elif _field_art != null:
+		sprite.texture = _region(_field_art, 2 if enemy.elite else 1, 0, ART_CELL)
+		sprite.scale = Vector2.ONE * ART_SCALE
+	else:
+		sprite.texture = ELITE if enemy.elite else FOE
+	sprite.hide()
+	_actors.add_child(sprite)
+	return sprite
 
 func can_animate_door_strike(map: DungeonMap, cell: Vector2i) -> bool:
 	var marker: DungeonDoorView = _door_sprites.get(cell)

@@ -8,6 +8,8 @@ const ELITE: EnemyProfile = preload("res://data/elite.tres")
 # Acceleration/deceleration consume only the ends of the full path.
 const ROUTE_CELL_SECONDS := 0.118
 const ROUTE_RAMP_FRACTION := 0.34
+const REST_STEP_SECONDS := 0.19
+const MEDKIT_SFX: AudioStream = preload("res://assets/sfx/medkit-use.wav")
 const DIRECTIONS_BY_KEY: Dictionary = {
 	KEY_W: Vector2i.UP, KEY_UP: Vector2i.UP,
 	KEY_S: Vector2i.DOWN, KEY_DOWN: Vector2i.DOWN,
@@ -28,6 +30,10 @@ var _stats_panel: PanelContainer
 var _stats_grid: GridContainer
 var _menu_button: Button
 var _wait_button: Button
+var _rest_button: Button
+var _rest_clock := 0.0
+var _medkit_sound: AudioStreamPlayer
+var _field_wound: WoundFlash
 var _context: VBoxContainer
 var _toast: PanelContainer
 var _toast_label: Label
@@ -48,7 +54,7 @@ var _floor_seed: Label
 var _health_label: Label
 var _experience_label: Label
 var _status: Label
-var _health: ProgressBar
+var _health: HealthMeter
 var _experience: ProgressBar
 var _feedback: String = ""
 var _preview_biome := -1
@@ -115,6 +121,13 @@ func _ready() -> void:
 	_professor_arena.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_professor_arena.closed.connect(_professor_return)
 	_professor_arena.hide()
+	_medkit_sound = AudioStreamPlayer.new()
+	_medkit_sound.stream = MEDKIT_SFX
+	_medkit_sound.volume_db = -4.0
+	add_child(_medkit_sound)
+	_field_wound = WoundFlash.new()
+	add_child(_field_wound)
+	_field_wound.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_save_timer = Timer.new()
 	_save_timer.one_shot = true
 	_save_timer.timeout.connect(_persist_run)
@@ -249,7 +262,7 @@ func _build_exploration() -> void:
 	_health_label.size_flags_horizontal = SIZE_EXPAND_FILL
 	hp_line.add_child(_health_label)
 	hp_line.add_child(DungeonStyle.label("⌄", 14, DungeonStyle.GOLD))
-	_health = DungeonStyle.bar(Color("#e67b6e"), 5)
+	_health = HealthMeter.make(Color("#e67b6e"), 7)
 	vitals.add_child(_health)
 	vitals.mouse_filter = MOUSE_FILTER_IGNORE
 	hp_line.mouse_filter = MOUSE_FILTER_IGNORE
@@ -313,6 +326,17 @@ func _build_exploration() -> void:
 	_wait_button.offset_bottom = -14
 	_wait_button.pressed.connect(_wait_turn)
 	_wait_button.hide()
+	_rest_button = _overlay_button("Отдых", 44, 15)
+	_rest_button.focus_mode = Control.FOCUS_NONE
+	_rest_button.tooltip_text = "Отдохнуть до восстановления доступного здоровья (R)"
+	_hud.add_child(_rest_button)
+	_rest_button.set_anchors_and_offsets_preset(PRESET_BOTTOM_LEFT)
+	_rest_button.offset_left = 12
+	_rest_button.offset_right = 108
+	_rest_button.offset_top = -110
+	_rest_button.offset_bottom = -66
+	_rest_button.pressed.connect(_toggle_rest)
+	_rest_button.hide()
 
 	_context = DungeonStyle.column(5)
 	_hud.add_child(_context)
@@ -408,7 +432,7 @@ func _build_exploration() -> void:
 
 	# The map uses _input for camera gestures; reserve overlay controls before
 	# that stage consumes a tap and prevents normal Control handling.
-	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _context, _stats_panel])
+	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _rest_button, _context, _stats_panel])
 
 
 func _show_toast(message: String) -> void:
@@ -422,10 +446,13 @@ func _show_toast(message: String) -> void:
 
 
 func _set_stats(open: bool) -> void:
+	if open:
+		_stop_rest()
 	if open and _door_strike_pending:
 		return
 	_stats_panel.visible = open
 	_wait_button.visible = not open and _preview_biome < 0 and not _door_strike_pending
+	_rest_button.visible = _wait_button.visible
 	_context.visible = not open and (_object_button.visible or _door_actions.visible)
 
 
@@ -573,11 +600,70 @@ func _cross_current_gate() -> void:
 		_queue_save()
 
 
+func _toggle_rest() -> void:
+	if _turns == null or _escape_animating or _door_strike_pending or _preview_biome >= 0 \
+			or _menu.visible or not _rest_button.is_visible_in_tree():
+		return
+	if _turns.resting:
+		_stop_rest()
+		return
+	_cancel_route()
+	if _turns.begin_rest() == TurnSystem.Rest.CONTINUES:
+		_rest_clock = REST_STEP_SECONDS
+		_refresh()
+		_show_toast("Отдых · обзор ограничен")
+	elif _turns.world.rest_threat_visible():
+		_show_toast("Не до отдыха: рядом враг.")
+	else:
+		_rest_feedback()
+
+
+func _stop_rest() -> void:
+	if _turns != null and _turns.resting:
+		_turns.stop_rest()
+		_rest_clock = 0.0
+		_refresh()
+		_show_toast("")
+
+
+func _rest_feedback() -> void:
+	_show_toast("Восстановлено всё доступное здоровье. Нужна аптечка." if _turns.world.player.wound_hp > 0 else "Здоровье полностью восстановлено.")
+
+
+func _advance_rest(delta: float) -> void:
+	_rest_clock -= delta
+	if _rest_clock > 0.0:
+		return
+	_rest_clock = REST_STEP_SECONDS
+	var result := _turns.rest_turn(Time.get_ticks_msec())
+	_refresh()
+	if result == TurnSystem.Rest.DANGER:
+		_show_toast("Отдых прерван: рядом враг.")
+	elif result == TurnSystem.Rest.SAFE_LIMIT:
+		_rest_feedback()
+	_queue_save()
+
+
+func _use_field_medkit(cell: Vector2i) -> void:
+	if _turns == null or _preview_biome >= 0 or _door_strike_pending or _escape_animating:
+		return
+	_cancel_route()
+	_stop_rest()
+	if _turns.use_medkit(cell, Time.get_ticks_msec()):
+		_medkit_sound.play()
+		_refresh()
+		_show_toast("Аптечка: здоровье восстановлено, ранения зажили.")
+		_queue_save()
+	elif _turns.world.player.hp >= _turns.world.player.max_hp:
+		_show_toast("Здоровье полное. Аптечка осталась на месте.")
+
+
 func _wait_turn() -> void:
 	if _escape_animating:
 		return
 	if _door_strike_pending or _turns == null or _preview_biome >= 0 or _menu.visible or not _wait_button.is_visible_in_tree():
 		return
+	_stop_rest()
 	_cancel_route()
 	if _turns.wait_turn(Time.get_ticks_msec()):
 		_feedback = ""
@@ -586,7 +672,12 @@ func _wait_turn() -> void:
 
 
 func _open_nearby_object() -> void:
-	if _door_strike_pending:
+	if _door_strike_pending or _turns == null:
+		return
+	_stop_rest()
+	var kit := _turns.world.map.nearby_medkit(_turns.world.player.cell)
+	if kit != WorldState.NO_EXIT and _preview_biome < 0:
+		_use_field_medkit(kit)
 		return
 	var target := _nearby_object()
 	if target == null:
@@ -608,6 +699,7 @@ func _open_professor() -> void:
 	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or not _turns.world.near_mentor() \
 			or _door_strike_pending or _atlas_view.visible or _object_view.object != null:
 		return
+	_stop_rest()
 	_reset_route_motion()
 	_dungeon_view.focus_on(_turns.world.player.cell)
 	_dungeon_view.set_input_enabled(false)
@@ -649,6 +741,7 @@ func _open_atlas() -> void:
 		return
 	if _object_view.object != null or _atlas_view.visible:
 		return
+	_stop_rest()
 	var was_moving := _route_active or _dungeon_view.hero_is_tweening()
 	_reset_route_motion()
 	if was_moving:
@@ -664,6 +757,7 @@ func _close_atlas() -> void:
 
 
 func _return_to_menu() -> void:
+	_stop_rest()
 	_persist_run()
 	_save_timer.stop()
 	_atlas_view.dismiss()
@@ -706,7 +800,11 @@ func _route_to(cell: Vector2i) -> void:
 	var world := _turns.world
 	if world.global_map != null and not world.explored_cells().has(cell):
 		return
+	_stop_rest()
 	_cancel_route()
+	if world.map.medkits.has(cell) and (world.player.cell == cell or DungeonMap.DIRECTIONS.has(cell - world.player.cell)):
+		_use_field_medkit(cell)
+		return
 	if cell == world.player.cell and _turns.can_cross_broken_gateway():
 		_cross_current_gate()
 		return
@@ -775,6 +873,9 @@ func _step_route() -> void:
 
 
 func _process(delta: float) -> void:
+	if _turns != null and _turns.resting:
+		_advance_rest(delta)
+		return
 	if not _escape_animating and (_turns == null or _turns.phase != TurnSystem.Phase.STANDOFF):
 		_advance_route(delta)
 
@@ -886,6 +987,8 @@ func _persist_run() -> void:
 
 func _notification(what: int) -> void:
 	if what in [NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_WM_CLOSE_REQUEST]:
+		if is_node_ready():
+			_stop_rest()
 		_persist_run()
 	elif what == NOTIFICATION_WM_GO_BACK_REQUEST and is_node_ready():
 		if _professor_arena.visible or _professor_dialogue.visible:
@@ -915,6 +1018,7 @@ func _move(direction: Vector2i) -> void:
 			_refresh()
 			_show_toast(_feedback)
 		return
+	_stop_rest()
 	var previous_floor: int = _turns.world.floor_number
 	var previous_sector: Vector3i = _turns.world.coordinates
 	if _turns.move(direction, Time.get_ticks_msec()):
@@ -943,6 +1047,8 @@ func _answer(input: String) -> void:
 	if result == null:
 		return
 	_feedback = _round_description(result)
+	if result.wound_added > 0:
+		_field_wound.play()
 	if _turns.world.global_map != null and _turns.world.coordinates != previous_sector:
 		_feedback += " " + _arrival_text(previous_sector)
 	elif _turns.world.floor_number != previous_floor:
@@ -976,6 +1082,8 @@ func _round_description(result: CombatSystem.Round) -> String:
 			parts.append("Время вышло")
 	if result.damage_received > 0:
 		parts.append("−%d здоровья" % result.damage_received)
+	if result.wound_added > 0:
+		parts.append("Тяжёлое ранение")
 	if result.experience > 0:
 		parts.append("+%d опыта" % result.experience)
 	if result.levels > 0:
@@ -1096,6 +1204,8 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		_atlas_button.visible = world.global_map != null
 		_room_bar.visible = _preview_biome >= 0
 		_wait_button.visible = _preview_biome < 0 and not _stats_panel.visible and not _door_strike_pending
+		_rest_button.visible = _wait_button.visible
+		_rest_button.text = "Прервать" if _turns.resting else "Отдых"
 		if _preview_biome >= 0:
 			var current_type: int = world.map.room_at.get(player.cell, -1)
 			if current_type >= 0:
@@ -1106,7 +1216,8 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		_floor_seed.text = "" if _preview_biome >= 0 else "Код %d" % world.seed_value
 		if world.global_map != null:
 			_floor_seed.text += "  ·  X%d Y%d Z%d" % [world.coordinates.x, world.coordinates.y, world.coordinates.z]
-		_health_label.text = " %d / %d" % [player.hp, player.max_hp]
+		_health_label.text = " " + HealthMeter.amount_text(player.hp, player.max_hp, player.recoverable_hp())
+		_health_label.tooltip_text = "Тяжёлые ранения: −%d к максимуму. Устраняет аптечка." % player.wound_hp if player.wound_hp > 0 else "Здоровье"
 		_experience_label.text = "Ур. %d    Опыт %d/%d" % [player.level, player.experience, player.experience_target]
 		var stat_names := ["Сила", "Защита", "Ловкость", "Интеллект"]
 		var stat_values := [player.strength, player.defense, player.agility, player.intellect]
@@ -1114,20 +1225,20 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 			(_stats_grid.get_child(i) as Label).text = "%s   %d" % [stat_names[i], stat_values[i]]
 		(_stats_grid.get_child(4) as Label).text = "Выносливость   %d/%d" % [player.field_stamina(), player.field_stamina_max()]
 		(_stats_grid.get_child(5) as Label).text = "Скорость   %d" % (100 + (maxi(1, player.agility) - 1) * 7)
-		_health.max_value = player.max_hp
-		_health.value = player.hp
+		_health.set_health(player.hp, player.max_hp, player.recoverable_hp())
 		_experience.max_value = player.experience_target
 		_experience.value = player.experience
 		_dungeon_view.draw_state(world, shown_biome, striker_origin)
 		var adjacent := _nearby_object() if not _door_strike_pending else null
 		var door := _nearby_door() if not _door_strike_pending else null
 		var crossing := not _door_strike_pending and _turns.can_cross_broken_gateway()
-		_object_button.visible = adjacent != null and not crossing
-		if adjacent != null:
-			_object_button.tooltip_text = adjacent.display_name()
+		var kit := not _door_strike_pending and _preview_biome < 0 and world.map.nearby_medkit(player.cell) != WorldState.NO_EXIT
+		_object_button.visible = (kit or adjacent != null) and not crossing and not _turns.resting
+		_object_button.text = "Аптечка" if kit else "Осмотреть"
+		_object_button.tooltip_text = "Использовать аптечку" if kit else adjacent.display_name() if adjacent != null else ""
 		var mentor := _turns.phase == TurnSystem.Phase.PLAYER and world.near_mentor() and not _door_strike_pending
 		_professor_button.visible = mentor and not crossing
-		_door_actions.visible = door != null or adjacent != null or crossing or mentor
+		_door_actions.visible = (door != null or adjacent != null or crossing or mentor or kit) and not _turns.resting
 		_context.visible = _door_actions.visible and not _stats_panel.visible
 		if crossing:
 			_status.text = "Открытый проход в соседний сектор"
@@ -1146,7 +1257,7 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		else:
 			_door_main_button.hide()
 			_door_break_button.hide()
-			_status.text = "Профессор Жульбэн" if mentor else adjacent.display_name() if adjacent != null else ""
+			_status.text = "Профессор Жульбэн" if mentor else "Полевая аптечка" if kit else adjacent.display_name() if adjacent != null else ""
 	if _turns.phase == TurnSystem.Phase.COMBAT and not _door_strike_pending:
 		_battle.present(_turns.combat, player, _feedback)
 	else:
@@ -1184,6 +1295,15 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		_combat_key(key)
 	elif key.physical_keycode == KEY_SPACE and not key.echo:
 		_wait_turn()
+		get_viewport().set_input_as_handled()
+	elif key.physical_keycode == KEY_R and not key.echo:
+		_toggle_rest()
+		get_viewport().set_input_as_handled()
+	elif key.keycode == KEY_ESCAPE and _turns.resting:
+		_stop_rest()
+		get_viewport().set_input_as_handled()
+	elif key.physical_keycode == KEY_E and not key.echo and _turns.world.map.nearby_medkit(_turns.world.player.cell) != WorldState.NO_EXIT:
+		_open_nearby_object()
 		get_viewport().set_input_as_handled()
 	elif key.physical_keycode == KEY_E and not key.echo and _turns.world.near_mentor():
 		_open_professor()

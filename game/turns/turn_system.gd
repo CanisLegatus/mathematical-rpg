@@ -2,6 +2,8 @@ class_name TurnSystem
 extends RefCounted
 
 enum Phase { PLAYER, ENEMIES, COMBAT, FINISHED, STANDOFF }
+enum Rest { CONTINUES, STOPPED, SAFE_LIMIT, DANGER }
+const REST_PERCENT_PER_TURN := 0.04
 
 var world: WorldState
 var phase: Phase = Phase.PLAYER
@@ -14,8 +16,10 @@ var field_encounter: FieldEncounter
 var escape_arrival: Array[Vector2i] = []
 var _math: MathEngine
 var _enemy_cursor: int = 0
+var _patrol_round: SkeletonPatrols
 var _attacked_by_player: EnemyState
 var _using_stairs: bool = false
+var resting := false
 
 
 func _init(state: WorldState, arithmetic: MathSettings, cinematic_encounters := false, field_encounters := false) -> void:
@@ -35,6 +39,7 @@ func move(direction: Vector2i, now_ms: int) -> bool:
 	var target: Vector2i = world.player.cell + direction
 	if (target == world.map.mentor_cell and world.map.contains(target)) or not world.map.can_step(world.player.cell, target, world.traversal_occupancy(), true):
 		return false
+	stop_rest()
 	turn_count += 1
 	_enemy_cursor = 0
 	_using_stairs = false
@@ -77,6 +82,7 @@ func act_on_door(cell: Vector2i, action: int, now_ms: int) -> bool:
 			world.player.cell = cell
 		_:
 			return false
+	stop_rest()
 	world.reveal_from_player()
 	_spend_action_turn(now_ms)
 	return true
@@ -91,7 +97,10 @@ func can_cross_broken_gateway() -> bool:
 
 
 func cross_broken_gateway() -> bool:
-	if not can_cross_broken_gateway() or not world.transition_via(world.player.cell, true):
+	if not can_cross_broken_gateway():
+		return false
+	stop_rest()
+	if not world.transition_via(world.player.cell, true):
 		return false
 	turn_count += 1
 	_enemy_cursor = 0
@@ -103,6 +112,55 @@ func cross_broken_gateway() -> bool:
 func wait_turn(now_ms: int) -> bool:
 	if phase != Phase.PLAYER:
 		return false
+	_spend_action_turn(now_ms)
+	return true
+
+
+func begin_rest() -> int:
+	if phase != Phase.PLAYER or resting:
+		return Rest.STOPPED
+	if world.player.hp >= world.player.recoverable_hp():
+		return Rest.SAFE_LIMIT
+	if world.rest_threat_visible():
+		return Rest.DANGER
+	resting = true
+	world.set_rest_sight(true)
+	return Rest.CONTINUES
+
+
+func stop_rest() -> void:
+	resting = false
+	world.set_rest_sight(false)
+
+
+func rest_turn(now_ms: int) -> int:
+	if not resting:
+		return Rest.STOPPED
+	if phase != Phase.PLAYER or world.rest_threat_visible():
+		stop_rest()
+		return Rest.DANGER
+	# Use the same exact turn as Wait, including all resident movements,
+	# patrol spawns, stamina recovery and normal ambush logic.
+	if not wait_turn(now_ms) or phase != Phase.PLAYER or world.rest_threat_visible():
+		stop_rest()
+		return Rest.DANGER
+	world.player.heal(maxi(1, ceili(float(world.player.max_hp) * REST_PERCENT_PER_TURN)))
+	if world.player.hp >= world.player.recoverable_hp():
+		stop_rest()
+		return Rest.SAFE_LIMIT
+	return Rest.CONTINUES
+
+
+func use_medkit(cell: Vector2i, now_ms: int) -> bool:
+	if phase != Phase.PLAYER or not world.map.medkits.has(cell):
+		return false
+	if cell != world.player.cell and not DungeonMap.DIRECTIONS.has(cell - world.player.cell):
+		return false
+	if world.player.hp == world.player.max_hp and world.player.wound_hp == 0:
+		return false
+	stop_rest()
+	world.map.medkits.erase(cell)
+	world.player.use_medkit()
 	_spend_action_turn(now_ms)
 	return true
 
@@ -130,6 +188,7 @@ func answer(input: String, now_ms: int) -> CombatSystem.Round:
 
 
 func _begin_combat(enemy: EnemyState, now_ms: int) -> void:
+	stop_rest()
 	phase = Phase.COMBAT
 	# Other biomes retain their existing opponents; the first cinematic enemy
 	# belongs to the classic dungeon, not every faction sharing base stats.
@@ -148,7 +207,7 @@ func _begin_combat(enemy: EnemyState, now_ms: int) -> void:
 		skeleton_duel = ShieldSkeletonDuel.new(world.player, enemy, seed_value, 1, 2, 1, allies)
 		return
 	skeleton_duel = null
-	combat = CombatSystem.new(world.player, enemy, world.balance, _math)
+	combat = CombatSystem.new(world.player, enemy, world.balance, _math, world.seed_value ^ (turn_count * 0x31a72) ^ world.map.index(enemy.cell))
 	if combat.quick:
 		combat.choose(CombatSystem.Action.ATTACK, now_ms)
 
@@ -172,6 +231,7 @@ func resolve_field_flee(answer_text: String, now_ms: int) -> int:
 		_commence_field_duel(&"failed_flee")
 		return 0
 	encounter.advance_foes()
+	_patrol_round = null
 	for enemy: EnemyState in encounter.roster:
 		enemy.behavior = EnemyState.Behavior.CHASE
 	escape_arrival.assign(retreat)
@@ -238,7 +298,8 @@ func finish_skeleton_duel(now_ms: int) -> int:
 	var duel := skeleton_duel
 	if duel.phase not in [ProfessorDuel.Phase.VICTORY, ProfessorDuel.Phase.DEFEAT]:
 		return -1
-	world.player.hp = duel.player_hp
+	world.player.wound_hp = duel.wound_hp
+	world.player.hp = mini(duel.player_hp, world.player.recoverable_hp())
 	if _field_encounters:
 		world.player.stamina_spent = maxi(0, duel.player_stamina_max - duel.player_stamina)
 	var gained := 0
@@ -249,6 +310,8 @@ func finish_skeleton_duel(now_ms: int) -> int:
 			enemy.behavior = EnemyState.Behavior.DEAD
 			gained += enemy.experience
 	skeleton_duel = null
+	if _patrol_round != null:
+		_patrol_round.refresh_after_combat()
 	if duel.phase == ProfessorDuel.Phase.DEFEAT:
 		phase = Phase.FINISHED
 		return 0
@@ -259,6 +322,17 @@ func finish_skeleton_duel(now_ms: int) -> int:
 
 func _advance_enemies(now_ms: int) -> void:
 	phase = Phase.ENEMIES
+	if _field_encounters and SkeletonPatrols.enabled(world):
+		if _patrol_round == null:
+			_patrol_round = SkeletonPatrols.new(world)
+		var ambusher := _patrol_round.advance(_attacked_by_player)
+		if ambusher != null:
+			_begin_combat(ambusher, now_ms)
+			return
+		_patrol_round = null
+		_attacked_by_player = null
+		phase = Phase.PLAYER
+		return
 	var distances := PackedInt32Array()
 	var occupied := world.traversal_occupancy()
 	var player_cell := world.player.cell

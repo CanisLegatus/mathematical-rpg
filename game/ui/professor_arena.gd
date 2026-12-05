@@ -26,7 +26,7 @@ const URGENT := Color("#ff775c")
 const ABSORB_HOLD := 0.22
 const COUNTER_EARLY := Color("#83c2ff")
 const COUNTER_LATE := Color("#70dcc1")
-const MAX_CROWD := 10
+const MAX_CROWD := ShieldSkeletonDuel.MAX_OPPONENTS
 const SPECTATOR_SHADER: Shader = preload("res://game/ui/combat_spectator.gdshader")
 const DAMAGE_LENS: Shader = preload("res://game/ui/professor_damage_lens.gdshader")
 
@@ -37,6 +37,7 @@ var _scene: Control
 var _projectile: ProfessorProjectile
 var _zoom_veil: ColorRect
 var _vision: ColorRect
+var _wound_flash: WoundFlash
 var _accents: ProfessorCombatImpact
 var _angle_age := 10.0
 var _kick_power := 0.0
@@ -313,7 +314,7 @@ func _build_stage() -> void:
 	for slot in range(3):
 		_add_rig(slot)
 	_skeleton = _rigs[0]
-	for index in range(4):
+	for _stack_index in range(ceili(float(MAX_CROWD) / 3.0)):
 		var marker := DungeonStyle.label("", 14, GOLD, true)
 		marker.mouse_filter = MOUSE_FILTER_IGNORE
 		marker.add_theme_color_override("font_outline_color", Color("#151219"))
@@ -360,6 +361,10 @@ void fragment() {
 	vision_material.shader = DAMAGE_LENS
 	_vision.material = vision_material
 	_vision.hide()
+	_wound_flash = WoundFlash.new()
+	add_child(_wound_flash)
+	_wound_flash.z_index = 11
+	_wound_flash.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_stage.add_child(_feedback)
 	_feedback.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_stage.resized.connect(_layout_stage)
@@ -604,21 +609,21 @@ func _fighter(parent: HBoxContainer, title: String, accent: Color) -> Dictionary
 	heading.add_child(stance)
 	return {
 		"name": display_name,
-		"hp": _meter(stack, "Здоровье", accent),
+		"hp": _meter(stack, "Здоровье", accent, true),
 		"stamina": _meter(stack, "Выносл.", STAMINA_COLOR),
 		"calc": _meter(stack, "÷ Матем.", MAGIC_COLOR),
 		"stance": stance,
 	}
 
 
-func _meter(parent: VBoxContainer, title: String, tint: Color) -> Dictionary:
+func _meter(parent: VBoxContainer, title: String, tint: Color, health := false) -> Dictionary:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 4)
 	parent.add_child(row)
 	var caption := DungeonStyle.label(title, 10, tint)
 	caption.custom_minimum_size.x = 46.0
 	row.add_child(caption)
-	var bar := DungeonStyle.bar(tint, 8)
+	var bar: ProgressBar = HealthMeter.make(tint, 8) if health else DungeonStyle.bar(tint, 8)
 	bar.size_flags_horizontal = SIZE_EXPAND_FILL
 	bar.size_flags_vertical = SIZE_SHRINK_CENTER
 	row.add_child(bar)
@@ -847,7 +852,8 @@ func present(duel: ProfessorDuel, backdrop := SkeletonBackdrop.CRYPT) -> void:
 	_update()
 	_set_crowd_focus()
 	if _skeleton_mode and (duel as ShieldSkeletonDuel).initiative_enabled and not duel.last_exchange.is_empty():
-		_set_meter(_left["hp"], (duel as ShieldSkeletonDuel).opening_player_hp, duel.player_hp_max)
+		var field_duel := duel as ShieldSkeletonDuel
+		_set_meter(_left["hp"], field_duel.opening_player_hp, duel.player_hp_max, duel.player_hp_max - field_duel.opening_wound_hp)
 		_set_meter(_left["stamina"], (duel as ShieldSkeletonDuel).opening_player_stamina, duel.player_stamina_max)
 		_present_exchange()
 	elif _duel.phase == ProfessorDuel.Phase.CHOOSE:
@@ -920,7 +926,10 @@ func _event_hud(entry: Dictionary) -> void:
 
 
 func _sync_meters() -> void:
-	_set_meter(_left["hp"], _duel.player_hp, _duel.player_hp_max)
+	var cap := _duel.player_hp_max
+	if _skeleton_mode:
+		cap -= (_duel as ShieldSkeletonDuel).wound_hp
+	_set_meter(_left["hp"], _duel.player_hp, _duel.player_hp_max, cap)
 	_set_meter(_left["stamina"], _duel.player_stamina, _duel.player_stamina_max)
 	_set_meter(_left["calc"], _duel.player_calc, _duel.player_calc_max)
 	_set_meter(_right["hp"], _duel.professor_hp, _duel.professor_hp_max)
@@ -928,18 +937,25 @@ func _sync_meters() -> void:
 	_set_meter(_right["calc"], _duel.professor_calc, _duel.professor_calc_max)
 
 
-func _set_meter(meter: Dictionary, amount: int, maximum: int) -> void:
+func _set_meter(meter: Dictionary, amount: int, maximum: int, cap := -1) -> void:
 	var bar: ProgressBar = meter["bar"]
-	bar.max_value = maximum
-	bar.value = amount
+	var limit := maximum if cap < 0 else cap
+	if bar is HealthMeter:
+		(bar as HealthMeter).set_health(amount, maximum, limit)
+	else:
+		bar.max_value = maximum
+		bar.value = amount
 	var detail: Label = meter["amount"]
-	detail.text = "%d/%d" % [amount, maximum]
+	detail.text = HealthMeter.amount_text(amount, maximum, limit)
+	detail.tooltip_text = "Тяжёлые ранения: −%d к максимуму" % (maximum - limit) if limit < maximum else ""
 
 
 func _change_visible_hp(actor: String, amount: int) -> void:
 	var meter: Dictionary = (_left if actor == "player" else _right)["hp"]
 	var bar: ProgressBar = meter["bar"]
-	_set_meter(meter, clampi(int(bar.value) + amount, 0, int(bar.max_value)), int(bar.max_value))
+	var maximum := int(bar.max_value)
+	var cap := (bar as HealthMeter)._effective if bar is HealthMeter else maximum
+	_set_meter(meter, clampi(int(bar.value) + amount, 0, cap), maximum, cap)
 	if _is_group() and actor != "player":
 		_slot_hp[_display_slot] = int(bar.value)
 		_refresh_targets()
@@ -1300,6 +1316,7 @@ func _play_wall_slam(entry: Dictionary) -> void:
 		if not blocked:
 			_accent(wall, Vector2.RIGHT, &"blood", 1.05)
 		_float_feedback("Блок · −%d" % damage if blocked else "−%d" % damage, PLAYER_X, GOLD)
+		_show_wound(entry)
 		_kick(Vector2.RIGHT, 1.0, 1.0)
 	)
 	_ram_motion.tween_interval(0.12)
@@ -1344,6 +1361,8 @@ func _physical_contact(entry: Dictionary) -> void:
 	_float_feedback(caption, PROFESSOR_X if from_player else PLAYER_X, GOLD)
 	if damage > 0:
 		_change_visible_hp(defender, -damage)
+		if not from_player:
+			_show_wound(entry)
 	if from_player and _skeleton_mode:
 		if not blocked and not missed:
 			_skeleton.play(&"hurt" if bool(entry.get("target_alive", _duel.professor_hp > 0)) else &"down")
@@ -1366,6 +1385,16 @@ func _physical_contact(entry: Dictionary) -> void:
 		_body_recoil(defender, direction, &"physical", 1.28 if charged else (0.65 if blocked else 1.0))
 	elif blocked:
 		_body_recoil(defender, direction, &"absorb", 0.50)
+
+
+func _show_wound(entry: Dictionary) -> void:
+	var added := int(entry.get("wound_added", 0))
+	if added <= 0:
+		return
+	var maximum := _duel.player_hp_max
+	_set_meter(_left["hp"], int(entry["player_hp"]), maximum, maxi(1, maximum - int(entry["wound_total"])))
+	_float_feedback("Тяжёлое ранение", PLAYER_X, Color("#ff7770"))
+	_wound_flash.play()
 
 
 func _body_recoil(actor: String, direction: Vector2, style: StringName, strength: float = 1.0) -> void:
@@ -1686,6 +1715,7 @@ func _reset_visuals() -> void:
 	_camera_zoom = 1.0
 	_camera_offset = Vector2.ZERO
 	_vision.hide()
+	_wound_flash.clear()
 	_accents.clear()
 	_projectile.clear()
 	_incoming.clear()

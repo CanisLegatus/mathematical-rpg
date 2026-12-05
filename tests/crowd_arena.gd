@@ -26,9 +26,9 @@ func _run() -> void:
 	var traveler := PlayerState.new(BALANCE)
 	traveler.defense = 99
 	var opponents: Array[EnemyState] = []
-	for n in range(10):
+	for n in range(ShieldSkeletonDuel.MAX_OPPONENTS):
 		var profile := SKELETON.duplicate() as EnemyProfile
-		profile.combat_speed = 170 if n == 9 else 100
+		profile.combat_speed = 170 if n == ShieldSkeletonDuel.MAX_OPPONENTS - 1 else 100
 		var enemy := EnemyState.new(profile, Vector2i(n + 10, 4), 1, false, BALANCE)
 		enemy.hp = 30
 		enemy.max_hp = 30
@@ -39,15 +39,26 @@ func _run() -> void:
 	arena.present(duel, ProfessorArena.SkeletonBackdrop.HALL)
 	await process_frame
 	await process_frame
-	_check(arena._rigs.size() == 10 and arena._rigs.all(func(rig: Control) -> bool: return rig.visible),
-		"All ten drawn opponents have independent actors.")
+	_check(arena._rigs.size() == 15 and arena._rigs.all(func(rig: Control) -> bool: return rig.visible),
+		"All fifteen drawn opponents have independent actors.")
 	_check(not arena._target_row.visible and arena._turn_rail._slots.size() == 7
 		and arena._turn_rail._slots[0] == -1, "The compact mobile rail starts with the player's faction icon.")
-	for slot in range(10):
+	for slot in range(ShieldSkeletonDuel.MAX_OPPONENTS):
 		var rig := arena._rigs[slot]
 		var ground := rig.position + rig.pose_origin()
 		_check(Rect2(Vector2.ZERO, arena._stage.size).has_point(ground),
 			"Everyone fits in the arena without hiding at an offscreen anchor.")
+	var last_stack := arena._stack_of(14)
+	_check(last_stack == 4 and arena._stack_markers[last_stack].visible,
+		"The fifth stack, including the fifteenth skeleton, has a visible label.")
+	var label_node: Label = arena._stack_markers[last_stack]
+	_check(arena._stage_target_at(label_node.position + label_node.size * 0.5), "Tap the extra stack.")
+	await create_timer(0.25).timeout
+	var last: ShieldSkeletonAnimator = arena._rigs[14]
+	_check(arena._fan_stack == last_stack and arena._stage_target_at(last.position + last.size * Vector2(0.54, 0.55))
+		and duel.selected_slot == 14, "The fifteenth enemy can be picked with the normal touch interaction.")
+	await create_timer(0.25).timeout
+	arena._pick_target(0)
 	var stack := arena._stack_of(1)
 	var members := arena._stack_members(stack)
 	_check(members.size() == 3, "The first cluster visibly holds three foes.")
@@ -84,7 +95,7 @@ func _run() -> void:
 		await create_timer(0.02).timeout
 	var active := arena._active_rig_slot
 	_check(active >= 0 and arena._rigs[active].material == null and arena._hero.material == null
-		and arena._rigs[(active + 1) % 10].material != null,
+		and arena._rigs[(active + 1) % ShieldSkeletonDuel.MAX_OPPONENTS].material != null,
 		"During an enemy action only the attacker and the hero are sharp.")
 	_check(active >= 0 and arena._turn_rail._slots[0] == active, "The rail highlights the currently animated attacker.")
 	limit = 1100

@@ -24,7 +24,7 @@ var _timer: ProgressBar
 var _enemy_name: Label
 var _player_hp: Label
 var _enemy_hp: Label
-var _player_bar: ProgressBar
+var _player_bar: HealthMeter
 var _enemy_bar: ProgressBar
 var _keypad: GridContainer
 var _confirm: Button
@@ -61,7 +61,7 @@ func _ready() -> void:
 	fighters.add_child(player_column)
 	_player_hp = DungeonStyle.label("", 14)
 	player_column.add_child(_player_hp)
-	_player_bar = DungeonStyle.bar(DungeonStyle.STEEL, 6)
+	_player_bar = HealthMeter.make(DungeonStyle.STEEL, 8)
 	player_column.add_child(_player_bar)
 	var enemy_column := DungeonStyle.column(4)
 	enemy_column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -142,10 +142,9 @@ func present(combat: CombatSystem, player: PlayerState, feedback: String) -> voi
 	_actions.visible = not combat.quick
 	_portrait.texture = ELITE_PORTRAIT if combat.enemy.elite else PORTRAIT
 	_enemy_name.text = "%s · ур. %d" % [combat.enemy.profile.title, combat.enemy.level]
-	_player_hp.text = "Вы  %d / %d" % [player.hp, player.max_hp]
+	_player_hp.text = "Вы  " + HealthMeter.amount_text(player.hp, player.max_hp, player.recoverable_hp())
 	_enemy_hp.text = "Враг  %d / %d" % [combat.enemy.hp, combat.enemy.max_hp]
-	_player_bar.max_value = player.max_hp
-	_player_bar.value = player.hp
+	_player_bar.set_health(player.hp, player.max_hp, player.recoverable_hp())
 	_enemy_bar.max_value = combat.enemy.max_hp
 	_enemy_bar.value = combat.enemy.hp
 	_hint.text = feedback

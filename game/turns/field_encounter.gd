@@ -3,8 +3,9 @@ extends RefCounted
 ## A paused field standoff. Routes are planned once; the view and roster
 ## share that plan. No monster is added by the presentation layer.
 
-const CAPACITY := 10
+const CAPACITY := 15
 const APPROACH_LIMIT := 7
+const PATROL_APPROACH_LIMIT := 11
 const FLEE_COST := 3
 const FLEE_SECONDS := 5.5
 
@@ -71,28 +72,38 @@ func _find_reinforcements() -> void:
 		if enemy == leader or enemy.hp <= 0 or enemy.profile not in [_world.regular_profile, _world.elite_profile]:
 			continue
 		var distance := (enemy.cell - hero_cell).abs()
-		if maxi(distance.x, distance.y) <= APPROACH_LIMIT:
+		if maxi(distance.x, distance.y) <= _approach_limit(enemy):
 			candidates.append(enemy)
 	candidates.sort_custom(func(a: EnemyState, b: EnemyState) -> bool:
+		var a_group := _same_patrol(a)
+		var b_group := _same_patrol(b)
+		if a_group != b_group:
+			return a_group
 		var da := (a.cell - hero_cell).length_squared()
 		var db := (b.cell - hero_cell).length_squared()
 		return da < db or (da == db and sector.index(a.cell) < sector.index(b.cell)))
 	for enemy: EnemyState in candidates:
 		if roster.size() >= CAPACITY:
 			break
-		var path := _approach(enemy.cell, occupied)
-		if path.is_empty():
-			# Already beside the clash. Walls/doors and diagonal corners
-			# still separate actors even at a one-tile geometric distance.
-			if not sector.can_step(enemy.cell, hero_cell, occupied, true):
-				continue
-		else:
+		var approach := _approach(enemy.cell, occupied, _approach_limit(enemy))
+		if not approach["joined"]:
+			continue
+		var path: Array[Vector2i] = approach["path"]
+		if not path.is_empty():
 			occupied[path[-1]] = true
 		roster.append(enemy)
 		routes.append(path)
 
 
-func _approach(start: Vector2i, occupied: Dictionary) -> Array[Vector2i]:
+func _same_patrol(actor: EnemyState) -> bool:
+	return leader.patrol_id != 0 and actor.patrol_id == leader.patrol_id
+
+
+func _approach_limit(actor: EnemyState) -> int:
+	return PATROL_APPROACH_LIMIT if _same_patrol(actor) else APPROACH_LIMIT
+
+
+func _approach(start: Vector2i, occupied: Dictionary, reach: int) -> Dictionary:
 	var sector := _world.map
 	var path: Array[Vector2i] = []
 	var visited := {start: start}
@@ -109,7 +120,7 @@ func _approach(start: Vector2i, occupied: Dictionary) -> Array[Vector2i]:
 		var at := pending[cursor]
 		cursor += 1
 		var steps: int = depth[at]
-		if steps >= APPROACH_LIMIT:
+		if steps >= reach:
 			continue
 		for direction: Vector2i in DungeonMap.MOVE_DIRECTIONS:
 			var to := at + direction
@@ -122,7 +133,7 @@ func _approach(start: Vector2i, occupied: Dictionary) -> Array[Vector2i]:
 			var range_squared := (to - hero_cell).length_squared()
 			if sector.can_step(to, hero_cell, local, true):
 				connected = true
-			if range_squared < best_distance and range_squared <= 8:
+			if range_squared < best_distance and range_squared <= 13:
 				best_distance = range_squared
 				best = to
 	if not connected:
@@ -132,12 +143,16 @@ func _approach(start: Vector2i, occupied: Dictionary) -> Array[Vector2i]:
 			if (tile - hero_cell).length_squared() <= 8 and _world._visible_from(hero_cell, tile):
 				connected = true
 				break
-	if not connected or best == start:
-		return path
+	if not connected:
+		return {"joined": false, "path": path}
+	# A front rank can already occupy every adjacent space. A fighter in a
+	# connected back rank still joins, without inventing a ribbon or tile.
+	if best == start:
+		return {"joined": initial <= 13, "path": path}
 	while best != start:
 		path.push_front(best)
 		best = visited[best]
-	return path
+	return {"joined": true, "path": path}
 
 
 func retreat_path() -> Array[Vector2i]:

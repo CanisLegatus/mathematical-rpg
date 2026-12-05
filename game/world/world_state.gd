@@ -5,6 +5,7 @@ enum { UNKNOWN, DISCOVERED, VISITED }
 
 const DEFAULT_SAVE_PATH := "user://expedition.save"
 const FOG_RADIUS := 6
+const REST_SIGHT_RADIUS := 2
 const NO_EXIT := Vector2i(-1, -1)
 
 var map: DungeonMap
@@ -27,6 +28,8 @@ var _known_cells: Dictionary[Vector3i, Dictionary] = {}
 var _visible: Dictionary[Vector2i, bool] = {}
 var _known_doors: Dictionary[Vector3i, Dictionary] = {}
 var sight_revision := 0
+var sight_radius := FOG_RADIUS
+var resting_sight := false
 var _arrival_hold := NO_EXIT
 
 
@@ -79,7 +82,7 @@ func descend() -> void:
 	if global_map != null:
 		return
 	floor_number += 1
-	player.hp = mini(player.max_hp, player.hp + balance.recovery_per_floor)
+	player.heal(balance.recovery_per_floor)
 	_build_floor()
 
 
@@ -94,6 +97,7 @@ func _build_floor() -> void:
 		map = WorldGenerator.generate(dungeon_settings, floor_seed)
 	player.cell = map.start
 	enemies = _new_enemies(map, floor_number)
+	_seed_medkit(map, enemies, floor_seed)
 
 
 func _new_enemies(layout: DungeonMap, depth: int) -> Array[EnemyState]:
@@ -141,12 +145,27 @@ func remembered_doors() -> Dictionary:
 	return _known_doors.get(coordinates, {})
 
 
+func set_rest_sight(active: bool) -> void:
+	if resting_sight != active:
+		resting_sight = active
+		reveal_from_player()
+
+
+func rest_threat_visible() -> bool:
+	for enemy: EnemyState in enemies:
+		if enemy.hp > 0 and (enemy.cell - player.cell).length_squared() <= REST_SIGHT_RADIUS * REST_SIGHT_RADIUS \
+				and _visible_from(player.cell, enemy.cell):
+			return true
+	return false
+
+
 func reveal_from_player(radius: int = FOG_RADIUS) -> void:
-	if global_map == null or map == null:
+	if map == null or (global_map == null and not resting_sight):
 		return
 	if player.cell != _arrival_hold:
 		_arrival_hold = NO_EXIT
-	radius = clampi(radius, 0, 12)
+	radius = mini(REST_SIGHT_RADIUS, radius) if resting_sight else clampi(radius, 0, 12)
+	sight_radius = radius
 	sight_revision += 1
 	_visible.clear()
 	if not _known_cells.has(coordinates):
@@ -172,7 +191,7 @@ func reveal_from_player(radius: int = FOG_RADIUS) -> void:
 			var door := map.door_at(cell)
 			if door != null:
 				doors_seen[cell] = int(door.state)
-			if map.portals.has(cell):
+			if global_map != null and map.portals.has(cell):
 				_learn_link(coordinates, map.portals[cell])
 
 	# Wall art outlines visible floor, including the diagonal joint at a
@@ -314,6 +333,8 @@ func _activate(at: Vector3i, local: Dictionary, arrival: Vector2i) -> void:
 func _choose_mentor_stand(layout: DungeonMap, locals: Array[EnemyState], arrival: Vector2i) -> Vector2i:
 	# Stand in an open room near the start, never in a route's choke point.
 	var reserved := {layout.start: true, arrival: true}
+	for kit_cell: Vector2i in layout.medkits:
+		reserved[kit_cell] = true
 	for resident in locals:
 		reserved[resident.cell] = true
 	for gate: Vector2i in layout.portals:
@@ -365,8 +386,37 @@ func _get_sector(at: Vector3i) -> Dictionary:
 		_install_portals(layout, at)
 		_install_internal_doors(layout, local_seed)
 		local = {"map": layout, "enemies": _new_enemies(layout, at.z + 1)}
+	_seed_medkit(local["map"], local["enemies"], global_map.local_seed(at))
 	_residents[at] = local
 	return local
+
+
+func _seed_medkit(layout: DungeonMap, guards: Array[EnemyState], local_seed: int) -> void:
+	if layout.medkits_generated:
+		return
+	layout.medkits_generated = true
+	var blocked: Dictionary = {}
+	for enemy: EnemyState in guards:
+		if enemy.hp > 0:
+			blocked[enemy.cell] = true
+	var steps := layout.distances(layout.start)
+	var best := NO_EXIT
+	var best_score := -INF
+	for i in range(steps.size()):
+		if steps[i] < 2:
+			continue
+		@warning_ignore("integer_division")
+		var cell := Vector2i(i % layout.size.x, i / layout.size.x)
+		if cell == layout.mentor_cell or cell == layout.exit or layout.portals.has(cell) or layout.doors.has(cell) or blocked.has(cell):
+			continue
+		var score := 24.0 - absf(float(steps[i] - 8)) * 1.65 + float(posmod(hash(Vector3i(cell.x, cell.y, local_seed)), 70)) * 0.1
+		if layout.room_index_at.has(cell):
+			score += 2.0
+		if score > best_score:
+			best = cell
+			best_score = score
+	if best != NO_EXIT:
+		layout.medkits[best] = true
 
 
 func _install_portals(layout: DungeonMap, at: Vector3i) -> void:

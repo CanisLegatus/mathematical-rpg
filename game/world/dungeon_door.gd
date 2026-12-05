@@ -10,6 +10,8 @@ var cell: Vector2i
 var axis: Vector2i
 var state: State
 var swing_direction: Vector2i
+# Presentation only: remote breaks reveal their saved state silently.
+var foe_break_direction := Vector2i.ZERO
 
 
 func _init(at: Vector2i, through: Vector2i, initial_state: State = State.OPEN) -> void:

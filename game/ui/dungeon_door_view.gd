@@ -54,7 +54,7 @@ func setup(door: DungeonDoor, biome: int, tile_size: float) -> void:
 	sync(door, false)
 
 
-func sync(door: DungeonDoor, animate: bool = true, hit_direction := Vector2.ZERO) -> void:
+func sync(door: DungeonDoor, animate: bool = true, hit_direction := Vector2.ZERO, hero_struck := true) -> void:
 	var next := door.state
 	var open_side := Vector2(door.swing_direction).rotated(-rotation)
 	var opened_angle := OPEN_ANGLE if open_side.y > 0 else -OPEN_ANGLE
@@ -79,9 +79,11 @@ func sync(door: DungeonDoor, animate: bool = true, hit_direction := Vector2.ZERO
 		_burst = DoorBurst.new()
 		_burst.z_index = 1
 		_burst.setup(ART, _family, flight, rotation, hash(_cell))
-		_burst.impacted.connect(func() -> void: kicked.emit(flight.rotated(rotation)))
+		if hero_struck:
+			_burst.impacted.connect(func() -> void: kicked.emit(flight.rotated(rotation)))
 		add_child(_burst)
-		winding_up.emit(flight.rotated(rotation))
+		if hero_struck:
+			winding_up.emit(flight.rotated(rotation))
 		return
 	if next == DungeonDoor.State.OPEN or before == DungeonDoor.State.OPEN:
 		_play_foley(OPEN_SFX if next == DungeonDoor.State.OPEN else CLOSE_SFX)

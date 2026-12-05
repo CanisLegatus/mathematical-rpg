@@ -12,6 +12,11 @@ var damage: int
 var experience: int
 var elite: bool
 var behavior: Behavior = Behavior.IDLE
+var patrol_id := 0
+var patrol_leader := false
+var patrol_heading := Vector2i.ZERO
+var patrol_target := Vector2i(-1, -1)
+var patrol_memory := 0
 
 
 func _init(archetype: EnemyProfile, position: Vector2i, floor_number: int, is_elite: bool, balance: GameBalance) -> void:

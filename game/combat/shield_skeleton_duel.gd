@@ -4,7 +4,7 @@ extends ProfessorDuel
 ## The inherited "professor" event slot names the opponent, not this archetype.
 
 const BLOCKADE_EVERY := 3
-const MAX_OPPONENTS := 10
+const MAX_OPPONENTS := FieldEncounter.CAPACITY
 const PLAYER_SLOT := -1
 
 var enemy_state: EnemyState
@@ -16,6 +16,9 @@ var _active_slot := 0
 var _slots: Array[Dictionary] = []
 var initiative_enabled := false
 var opening_player_hp := 0
+var opening_wound_hp := 0
+var wound_hp := 0
+var _wound_rng := RandomNumberGenerator.new()
 var opening_player_stamina := 0
 var _initiative: BattleInitiative
 var _turn_actor_slot := PLAYER_SLOT
@@ -26,7 +29,9 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 		question_rank: int = 2, stamina_stat: int = 1, allies: Array[EnemyState] = []) -> void:
 	super(player, seed, school_rank, question_rank, stamina_stat)
 	enemy_state = enemy
-	player_hp = clampi(player.hp, 0, player_hp_max)
+	wound_hp = player.wound_hp
+	player_hp = clampi(player.hp, 0, player.recoverable_hp())
+	_wound_rng.seed = seed ^ 0x71ac599
 	# The training bonus does not carry into expedition encounters.
 	# This strictly physical foe cannot spend the player's last point on a counterspell.
 	# Full cast pairs prevent a one-point remainder from locking out the emergency cast.
@@ -60,6 +65,7 @@ func begin_initiative(mode: StringName, spent_stamina := 0) -> void:
 	player_stamina = clampi(player_stamina_max - spent_stamina, 0, player_stamina_max)
 	opening_player_stamina = player_stamina
 	opening_player_hp = player_hp
+	opening_wound_hp = wound_hp
 	var speeds: Array[int] = []
 	for foe in opponents:
 		speeds.append(foe.profile.combat_speed)
@@ -232,7 +238,13 @@ func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
 		outcome = "dodge"
 		raw = 0
 	var damage := _damage(true, raw)
-	_event("professor", kind, {"outcome": outcome, "damage": damage, "charged": charged})
+	var wound := PlayerState.serious_wound(damage, player_hp_max, wound_hp, charged,
+		_wound_rng.randi_range(0, 99) if damage > 0 and not charged else -1)
+	wound_hp += wound
+	_event("professor", kind, {"outcome": outcome, "damage": damage, "charged": charged,
+		"wound_added": wound, "wound_total": wound_hp})
+	if wound > 0:
+		notes.append("Тяжёлое ранение: −%d к пределу здоровья." % wound)
 	if outcome == "dodge":
 		notes.append("Вы увернулись.")
 	elif outcome == "block":

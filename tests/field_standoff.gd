@@ -151,20 +151,21 @@ func _run() -> void:
 	if not _demo:
 		_game._professor_arena.hide()
 		var crowded: Array[Vector2i] = [Vector2i(9,8),Vector2i(11,5),Vector2i(12,6),Vector2i(12,8),Vector2i(12,10),
-			Vector2i(11,11),Vector2i(8,12),Vector2i(6,11),Vector2i(5,9),Vector2i(7,4),Vector2i(12,12)]
+			Vector2i(11,11),Vector2i(8,12),Vector2i(6,11),Vector2i(5,9),Vector2i(7,4),Vector2i(12,12),
+			Vector2i(4,7),Vector2i(7,11),Vector2i(10,4),Vector2i(6,6),Vector2i(12,5)]
 		_fixture(crowded)
 		_game._wait_turn()
-		_check(_turns.field_encounter != null and _turns.field_encounter.roster.size() == 10,
-			"The real field can recruit ten, but never silently add an eleventh")
+		_check(_turns.field_encounter != null and _turns.field_encounter.roster.size() == 15,
+			"The real field can recruit fifteen, but never silently add a sixteenth")
 		var destinations := {}
 		for i in range(_turns.field_encounter.roster.size()):
 			var r: Array[Vector2i] = _turns.field_encounter.routes[i]
 			var endpoint := _turns.field_encounter.roster[i].cell if r.is_empty() else r[-1]
 			destinations[endpoint] = true
-		_check(destinations.size() == 10, "Reinforcements never land on the same field tile")
+		_check(destinations.size() == 15, "Reinforcements never land on the same field tile")
 		await _until(func() -> bool: return not panel._accept.disabled)
 		panel._accept.pressed.emit()
-		_check(_turns.skeleton_duel != null and _turns.skeleton_duel.opponents.size() == 10,
+		_check(_turns.skeleton_duel != null and _turns.skeleton_duel.opponents.size() == 15,
 			"Every admitted field participant has a separate arena slot")
 		await _until(func() -> bool: return not _game._professor_arena._playing)
 	if _demo:

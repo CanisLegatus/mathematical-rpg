@@ -11,7 +11,7 @@ static func award(player: PlayerState, amount: int, balance: GameBalance) -> int
 		gained += 1
 		player.experience_target += maxi(0, balance.experience_target_growth)
 		player.max_hp += balance.health_growth
-		player.hp = mini(player.hp + balance.health_growth, player.max_hp)
+		player.heal(balance.health_growth)
 		player.strength += balance.strength_growth
 		player.defense += balance.defense_growth
 		player.agility += balance.agility_growth
