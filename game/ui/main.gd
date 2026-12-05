@@ -982,7 +982,9 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 			_reset_route_motion()
 			_dungeon_view.set_input_enabled(false)
 			_game.hide()
-			_professor_arena.present(_turns.skeleton_duel)
+			var encounter := _turns.skeleton_duel
+			_professor_arena.present(encounter,
+				ProfessorArena.skeleton_backdrop(world.map, encounter.enemy_state.cell))
 		return
 	var full_combat: bool = not _door_strike_pending and _turns.phase == TurnSystem.Phase.COMBAT and not _turns.combat.quick
 	_game.visible = not full_combat

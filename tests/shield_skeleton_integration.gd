@@ -32,6 +32,19 @@ func _run() -> void:
 		quit(1)
 		return
 
+	_check(ProfessorArena.skeleton_backdrop(_game._turns.world.map, _enemy.cell) == ProfessorArena.SkeletonBackdrop.CRYPT
+		and _arena._artwork.texture.resource_path.ends_with("crypt.webp"),
+		"A normal patrol room uses its matching battle art through the gameplay entry point")
+	var passage := DungeonMap.new(Vector2i(16, 16))
+	for x in range(1, 14):
+		passage.carve(Vector2i(x, 5))
+	_check(ProfessorArena.skeleton_backdrop(passage, Vector2i(7, 5)) == ProfessorArena.SkeletonBackdrop.CORRIDOR,
+		"A narrow passage gets the corridor backdrop")
+	for y in range(1, 14):
+		for x in range(1, 14):
+			passage.carve(Vector2i(x, y))
+	_check(ProfessorArena.skeleton_backdrop(passage, Vector2i(7, 7)) == ProfessorArena.SkeletonBackdrop.HALL,
+		"A wide open room gets the large hall backdrop")
 	if _demo:
 		await create_timer(0.55).timeout
 		_demo_weapon_seed(0)

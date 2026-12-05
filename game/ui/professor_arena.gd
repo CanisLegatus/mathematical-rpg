@@ -11,6 +11,12 @@ const BLUE := Color("#99d3f0")
 const EDGE := Color("#80613e")
 const OPENING := "«Начинайте. Мне любопытно, где вы ошибётесь»."
 const BG := "res://assets/professor/arena_background.jpg"
+enum SkeletonBackdrop { CORRIDOR, HALL, CRYPT }
+const SKELETON_BACKDROPS := [
+	"res://assets/skeleton_combat/backdrops/corridor.webp",
+	"res://assets/skeleton_combat/backdrops/hall.webp",
+	"res://assets/skeleton_combat/backdrops/crypt.webp",
+]
 const HERO := "res://assets/professor/arena_hero.png"
 const PLAYER_X := 0.185
 const PROFESSOR_X := 0.815
@@ -486,11 +492,37 @@ static func _load_art(path: String, fallback: String) -> Texture2D:
 	return load(path) as Texture2D if ResourceLoader.exists(path) else load(fallback) as Texture2D
 
 
-func present(duel: ProfessorDuel) -> void:
+static func skeleton_backdrop(map: DungeonMap, cell: Vector2i) -> SkeletonBackdrop:
+	# Presentation only. Use actual room geometry, with a local fallback for
+	# unlabeled procedural tunnels and empty halls. Never alters combat state.
+	var room_index: int = map.room_index_at.get(cell, -1)
+	if room_index >= 0 and room_index < map.room_bounds.size():
+		var extent: Vector2i = map.room_bounds[room_index].size
+		if mini(extent.x, extent.y) <= 3:
+			return SkeletonBackdrop.CORRIDOR
+		if mini(extent.x, extent.y) >= 8 and extent.x * extent.y >= 80:
+			return SkeletonBackdrop.HALL
+		return SkeletonBackdrop.CRYPT
+	var span := Vector2i.ONE
+	for direction: Vector2i in DungeonMap.DIRECTIONS:
+		for step in range(1, 8):
+			if not map.is_surface(cell + direction * step):
+				break
+			span += direction.abs()
+	if mini(span.x, span.y) <= 3:
+		return SkeletonBackdrop.CORRIDOR
+	if mini(span.x, span.y) >= 8 and span.x * span.y >= 80:
+		return SkeletonBackdrop.HALL
+	return SkeletonBackdrop.CRYPT
+
+
+func present(duel: ProfessorDuel, backdrop := SkeletonBackdrop.CRYPT) -> void:
 	_session += 1
 	_playing = false
 	_duel = duel
 	_skeleton_mode = duel is ShieldSkeletonDuel
+	var artwork_path: String = SKELETON_BACKDROPS[backdrop] if _skeleton_mode else BG
+	_artwork.texture = _load_art(artwork_path, BG)
 	_skeleton.visible = _skeleton_mode
 	_professor.visible = not _skeleton_mode
 	_venue.text = "ПОДЗЕМЕЛЬЕ" if _skeleton_mode else "СТАРАЯ ЗАСТАВА"
