@@ -8,10 +8,16 @@ const APPROACH_LIMIT := 7
 const PATROL_APPROACH_LIMIT := 11
 const FLEE_COST := 3
 const FLEE_SECONDS := 5.5
+const FRIENDLY_VIEW := 7
+const FRIENDLY_APPROACH_LIMIT := 7
+const MENTOR_MAX_HP := 38
 
 var leader: EnemyState
 var roster: Array[EnemyState] = []
 var routes: Array = []
+var friendlies: Array[BattleAlly] = []
+var friendly_routes: Array = []
+var friendly_origins: Array[Vector2i] = []
 var hero_cell: Vector2i
 var player_initiated: bool
 var trial: MathEngine.Trial
@@ -29,6 +35,7 @@ func _init(world: WorldState, attacker: EnemyState, initiated_by_player: bool) -
 	var still: Array[Vector2i] = []
 	routes.append(still)
 	_find_reinforcements()
+	_find_friendlies()
 
 
 func stamina_left() -> int:
@@ -93,6 +100,72 @@ func _find_reinforcements() -> void:
 			occupied[path[-1]] = true
 		roster.append(enemy)
 		routes.append(path)
+
+
+func _find_friendlies() -> void:
+	var sector := _world.map
+	if player_initiated or not sector.is_floor(sector.mentor_cell) or sector.mentor_battle_hp == 0:
+		return
+	var initial := MENTOR_MAX_HP if sector.mentor_battle_hp < 0 else sector.mentor_battle_hp
+	_admit_friendly(BattleAlly.new("Профессор Жульбэн", sector.mentor_cell, initial, MENTOR_MAX_HP, 100))
+
+
+func _admit_friendly(candidate: BattleAlly) -> void:
+	# The sender of a solo attack cannot enlist anyone. An allied observer
+	# must see both people from their own tile, not borrow the HUD's fog mask.
+	var start := candidate.cell
+	if player_initiated or not _world.map.is_floor(start) or candidate.hp <= 0:
+		return
+	var radius_squared := FRIENDLY_VIEW * FRIENDLY_VIEW
+	if (start - hero_cell).length_squared() > radius_squared or (start - leader.cell).length_squared() > radius_squared:
+		return
+	if not _world._visible_from(start, hero_cell) or not _world._visible_from(start, leader.cell):
+		return
+	var occupied := _world.traversal_occupancy()
+	for gate: Vector2i in _world.map.portals:
+		occupied[gate] = true
+	occupied[_world.map.exit] = true
+	occupied[hero_cell] = true
+	for route: Array[Vector2i] in routes:
+		if not route.is_empty():
+			occupied[route[-1]] = true
+	for route: Array[Vector2i] in friendly_routes:
+		if not route.is_empty():
+			occupied[route[-1]] = true
+	occupied.erase(start)
+	var path: Array[Vector2i] = []
+	if not _friendly_approach(start, occupied, path):
+		return
+	friendlies.append(candidate)
+	friendly_origins.append(start)
+	friendly_routes.append(path)
+
+
+func _friendly_approach(start: Vector2i, occupied: Dictionary, path: Array[Vector2i]) -> bool:
+	var sector := _world.map
+	var pending: Array[Vector2i] = [start]
+	var previous := {start: start}
+	var depth := {start: 0}
+	var head := 0
+	while head < pending.size():
+		var tile := pending[head]
+		head += 1
+		if sector.can_step(tile, hero_cell, occupied, true):
+			while tile != start:
+				path.push_front(tile)
+				tile = previous[tile]
+			return true
+		var distance: int = depth[tile]
+		if distance >= FRIENDLY_APPROACH_LIMIT:
+			continue
+		for delta: Vector2i in DungeonMap.MOVE_DIRECTIONS:
+			var next := tile + delta
+			if previous.has(next) or not sector.can_step(tile, next, occupied):
+				continue
+			previous[next] = tile
+			depth[next] = distance + 1
+			pending.append(next)
+	return false
 
 
 func _same_patrol(actor: EnemyState) -> bool:

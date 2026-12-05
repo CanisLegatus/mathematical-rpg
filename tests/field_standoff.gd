@@ -56,6 +56,102 @@ func _wait(seconds: float) -> void:
 	await create_timer(seconds).timeout
 
 
+func _test_friendly_admission() -> void:
+	var foes: Array[Vector2i] = [Vector2i(9, 8)]
+	_game._professor_arena.hide()
+	_fixture([Vector2i(9, 8), Vector2i(11, 6), Vector2i(11, 10)])
+	var stand := Vector2i(5, 8)
+	_world.map.mentor_cell = stand
+	_game._wait_turn()
+	var encounter := _turns.field_encounter
+	_check(encounter != null and encounter.friendlies.size() == 1
+		and encounter.friendly_origins == [stand] and encounter.friendly_routes[0] == [Vector2i(6, 8), Vector2i(7, 8)],
+		"Mentor independently sees the ambush and gets a real, legal route to the hero")
+	_check(_world.map.mentor_cell == stand and _world.map.mentor_battle_hp == -1,
+		"Planning does not mutate the real mentor")
+	if encounter == null or encounter.friendlies.is_empty():
+		return
+	var panel: FieldEncounterPanel = _game._field_panel
+	_check(await _until(func() -> bool: return not panel._accept.disabled), "The friendly arrival allows accepting combat")
+	panel._accept.pressed.emit()
+	var duel := _turns.skeleton_duel
+	_check(duel != null and duel.friendly_actors.size() == 1 and duel.friendly_actors[0] == encounter.friendlies[0]
+		and duel.opponents.size() == 3, "The real accept button transfers the mentor and three hostile slots")
+	var arena: ProfessorArena = _game._professor_arena
+	_check(arena.visible and arena._friendly_rigs.size() == 1 and arena._friendly_rigs[0].visible,
+		"The battle presents a visible allied rig on the hero's side")
+	_check(await _until(func() -> bool: return not arena._playing), "The friendly team's opening turn animates")
+	var rail := arena._turn_rail
+	var slot: int = rail._slots.find(ShieldSkeletonDuel.friendly_slot(0))
+	_check(slot >= 0 and rail._portraits[slot].texture == rail._mentor_icon
+		and rail._cards[slot].visible, "The live turn queue displays the mentor's actual portrait")
+	if duel != null and not duel.friendly_actors.is_empty():
+		duel.friendly_actors[0].hp = 12
+		var expected_xp := 0
+		for enemy_slot in range(duel.opponents.size()):
+			expected_xp += duel.opponents[enemy_slot].experience
+			duel._load_slot(enemy_slot)
+			duel.professor_hp = 0
+		var events: Array[String] = []
+		duel._check_finished(events)
+		_check(_turns.finish_skeleton_duel(110) == expected_xp
+			and _world.map.mentor_cell == stand and _world.map.mentor_battle_hp == 12,
+			"Actual victory commits the mentor's health at his post and awards enemy XP only")
+	arena.hide()
+	var saved := ExpeditionSave.encode_local(_world.map, _world.enemies)
+	var restored := ExpeditionSave.decode_local(saved, _game.SKELETON, _game.ELITE, _game.BALANCE)
+	_check(not restored.is_empty() and restored["map"].mentor_battle_hp == 12, "Mentor combat health survives a sector snapshot")
+	saved.erase("mentor_battle_hp")
+	restored = ExpeditionSave.decode_local(saved, _game.SKELETON, _game.ELITE, _game.BALANCE)
+	_check(not restored.is_empty() and restored["map"].mentor_battle_hp == -1, "A legacy sector grants normal initial mentor health")
+
+	_fixture(foes)
+	_world.map.mentor_cell = stand
+	_turns.move(Vector2i.RIGHT, 120)
+	_check(_turns.field_encounter != null and _turns.field_encounter.friendlies.is_empty(),
+		"An available mentor will not join a player-initiated attack")
+
+	_fixture(foes)
+	_world.map.mentor_cell = Vector2i(15, 8)
+	_turns.wait_turn(130)
+	_check(_turns.field_encounter != null and _turns.field_encounter.friendlies.is_empty(),
+		"The mentor cannot see through a locked door")
+
+	_fixture(foes)
+	var sector := _world.map
+	sector.mentor_cell = Vector2i(9, 9)
+	sector.tiles.fill(0)
+	for cell: Vector2i in [_world.player.cell, foes[0], sector.mentor_cell]:
+		sector.carve(cell)
+	_check(_world._visible_from(sector.mentor_cell, _world.player.cell)
+		and _world._visible_from(sector.mentor_cell, foes[0]),
+		"The pinch fixture itself permits a diagonal line of sight")
+	_turns.wait_turn(140)
+	_check(_turns.field_encounter != null and _turns.field_encounter.friendlies.is_empty(),
+		"Vision does not let the mentor clip through an occupied flank or wall")
+
+	_fixture(foes)
+	_world.map.mentor_cell = stand
+	_world.map.mentor_battle_hp = 9
+	_turns.wait_turn(150)
+	encounter = _turns.field_encounter
+	_check(encounter != null and encounter.friendlies.size() == 1
+		and encounter.friendlies[0].hp == 9, "Real previous damage carries into the next fight")
+	if encounter != null and _turns.begin_field_flee(151):
+		_check(_turns.resolve_field_flee(str(encounter.trial.problem.answer), 152) == 1
+			and _world.map.mentor_cell == stand and _world.map.mentor_battle_hp == 9,
+			"A successful flee neither damages nor moves the mentor on the authoritative map")
+	else:
+		_check(false, "Friendly ambush allows a normal escape")
+
+	_fixture(foes)
+	_world.map.mentor_cell = stand
+	_world.map.mentor_battle_hp = 0
+	_turns.wait_turn(160)
+	_check(_turns.field_encounter != null and _turns.field_encounter.friendlies.is_empty(),
+		"A withdrawn mentor stays at his post but no longer joins new battles")
+
+
 func _run() -> void:
 	_demo = OS.get_cmdline_user_args().has("demo")
 	root.size = Vector2i(444, 888)
@@ -168,6 +264,8 @@ func _run() -> void:
 		_check(_turns.skeleton_duel != null and _turns.skeleton_duel.opponents.size() == 15,
 			"Every admitted field participant has a separate arena slot")
 		await _until(func() -> bool: return not _game._professor_arena._playing)
+	if not _demo:
+		await _test_friendly_admission()
 	if _demo:
 		await _wait(0.72)
 		root.get_node("AmbientMusic").stop()

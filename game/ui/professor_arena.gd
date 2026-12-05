@@ -91,6 +91,13 @@ var _professor: ProfessorAnimator
 var _skeleton: ShieldSkeletonAnimator
 var _rigs: Array[ShieldSkeletonAnimator] = []
 var _rig_homes: Array[Vector2] = []
+var _friendly_rigs: Array[ProfessorAnimator] = []
+var _friendly_homes: Array[Vector2] = []
+var _friendly_badges: Array[Label] = []
+var _friendly_hp: Array[int] = []
+var _friendly_focus := -1
+var _friendly_fanned := false
+var _friendly_swing: Dictionary = {}
 var _display_slot := 0
 var _target_row: HBoxContainer
 var _turn_rail: CombatPortraitRail
@@ -391,6 +398,71 @@ func _add_rig(slot: int) -> void:
 	_target_badges.append(badge)
 
 
+func _add_friendly_rig() -> void:
+	var rig := ProfessorAnimator.new()
+	rig.hide()
+	rig.scale.x = -1.0
+	_scene.add_child(rig)
+	rig.impact.connect(_on_friendly_book)
+	_friendly_rigs.append(rig)
+	_friendly_homes.append(Vector2.ZERO)
+	var badge := DungeonStyle.label("", 13, BLUE, true)
+	badge.mouse_filter = MOUSE_FILTER_IGNORE
+	badge.add_theme_constant_override("outline_size", 6)
+	badge.add_theme_color_override("font_outline_color", Color("#151219"))
+	badge.z_index = 8
+	_scene.add_child(badge)
+	badge.hide()
+	_friendly_badges.append(badge)
+
+
+func _friendly_point(index: int) -> Vector2:
+	var rig := _friendly_rigs[index]
+	return rig.get_transform() * (rig.pose_origin() + Vector2(-72.0, -241.0) * rig.pose_unit())
+
+
+func _friendly_center(index: int) -> Vector2:
+	var rig := _friendly_rigs[index]
+	return rig.position + rig.size * Vector2(0.5, 0.53)
+
+
+func _refresh_friendly_badges() -> void:
+	for i in range(_friendly_rigs.size()):
+		var badge := _friendly_badges[i]
+		var rig := _friendly_rigs[i]
+		badge.visible = i < _friendly_hp.size() and rig.visible and _friendly_hp[i] > 0
+		if badge.visible:
+			var ally := (_duel as ShieldSkeletonDuel).friendly_actors[i]
+			var caption := "%s · %d" % [ally.title.trim_prefix("Профессор "), _friendly_hp[i]]
+			if badge.text != caption:
+				badge.text = caption
+				badge.reset_size()
+			badge.position = Vector2(rig.position.x + (rig.size.x - badge.size.x) * 0.5, rig.position.y + rig.size.y * 0.065)
+
+
+func _configure_friendlies(duel: ProfessorDuel) -> void:
+	_friendly_hp.clear()
+	_friendly_fanned = false
+	_friendly_focus = -1
+	_friendly_swing.clear()
+	if duel is ShieldSkeletonDuel:
+		var team_duel := duel as ShieldSkeletonDuel
+		if not team_duel.last_exchange.is_empty() and team_duel.opening_friendly_hp.size() == team_duel.friendly_actors.size():
+			_friendly_hp.assign(team_duel.opening_friendly_hp)
+		else:
+			_friendly_hp.assign(team_duel.friendly_hp_snapshot())
+	while _friendly_rigs.size() < _friendly_hp.size():
+		_add_friendly_rig()
+	for i in range(_friendly_rigs.size()):
+		var rig := _friendly_rigs[i]
+		rig.visible = i < _friendly_hp.size() and _friendly_hp[i] > 0
+		rig.modulate = Color.WHITE
+		rig.material = null
+		rig.rotation = 0.0
+		rig.play(&"idle")
+	_refresh_friendly_badges()
+
+
 func _is_massive() -> bool:
 	return _slot_hp.size() > 3
 
@@ -412,7 +484,7 @@ func _stack_members(stack: int, living_only := true) -> Array[int]:
 
 
 func _stack_anchor(stack: int) -> float:
-	return lerpf(0.45, 0.82, float(stack) / float(maxi(1, _stack_count() - 1)))
+	return lerpf(0.49 if not _friendly_hp.is_empty() else 0.45, 0.82, float(stack) / float(maxi(1, _stack_count() - 1)))
 
 
 func _crowd_home(slot: int, fanned: bool) -> Vector2:
@@ -441,8 +513,14 @@ func _crowd_home(slot: int, fanned: bool) -> Vector2:
 	return Vector2(anchor_x - rig.size.x * 0.57, anchor_y - rig.size.y * 0.965)
 
 
-func _set_crowd_focus(active: int = -1) -> void:
+func _set_crowd_focus(active: int = -1, friendly := -1) -> void:
 	_active_rig_slot = active
+	_friendly_focus = friendly
+	for i in range(_friendly_hp.size()):
+		var rig := _friendly_rigs[i]
+		rig.material = _spectator_material if (active >= 0 or friendly >= 0 or _fan_stack >= 0) and i != friendly else null
+		rig.z_index = 5 if i == friendly else i % 3
+	_hero.material = _spectator_material if friendly >= 0 else null
 	for slot in range(_slot_hp.size()):
 		var focused := (active >= 0 and slot == active) or (_fan_stack >= 0 and _is_massive() and _stack_of(slot) == _fan_stack)
 		var emphasized := active >= 0 or _fan_stack >= 0
@@ -536,7 +614,7 @@ func _layout_stage() -> void:
 	var hero_ratio: float = _hero.texture.get_size().aspect() if _hero.texture != null else 1.0
 	_hero.size.y = minf(figure_height * (1.04 if group else 0.98), w * (0.32 if group else 0.37) / hero_ratio)
 	_hero.size.x = _hero.size.y * hero_ratio
-	var player_x := w * (0.17 if group else (0.25 if _skeleton_mode else PLAYER_X))
+	var player_x := w * (0.14 if not _friendly_hp.is_empty() else (0.17 if group else (0.25 if _skeleton_mode else PLAYER_X)))
 	var professor_x := w * PROFESSOR_X
 	_hero_home = Vector2(player_x - _hero.size.x * 0.5, floor_y - _hero.size.y * 0.985)
 	_hero.position = _hero_home
@@ -547,13 +625,26 @@ func _layout_stage() -> void:
 	_professor.pivot_offset = Vector2(_professor.size.x * 0.5, _professor.size.y * 0.9)
 	_shadow_home = Vector2(player_x, floor_y)
 	_player_shadow.position = _shadow_home
+	for i in range(_friendly_hp.size()):
+		var rig := _friendly_rigs[i]
+		var stacked := _friendly_hp.size() > 1
+		var height := minf(figure_height * (0.83 if group else 0.76), w * 0.32)
+		var offset := float(i % 3) * (0.055 if _friendly_fanned else 0.023)
+		var row := floorf(float(i) / 3.0)
+		var x := w * ((0.265 if group else 0.37) + offset - row * 0.085)
+		var feet := floor_y - h * (0.14 + (0.085 * (i % 3) if stacked else 0.0) + row * 0.16)
+		rig.size = Vector2(height * 0.76, height)
+		rig.pivot_offset = Vector2(rig.size.x * 0.5, rig.size.y * 0.9)
+		_friendly_homes[i] = Vector2(x - rig.size.x * 0.5, feet - height * 0.965)
+		rig.position = _friendly_homes[i]
 	var target := _hero_contact()
+	var opponent_columns := [0.48, 0.66, 0.835] if not _friendly_hp.is_empty() else [0.41, 0.63, 0.835]
 	_professor.book_advance = maxf(0.0, professor_x - target.x - 247.0 * _professor.pose_unit())
 	for slot in range(_rigs.size()):
 		var rig := _rigs[slot]
 		rig.size = Vector2(minf(w * 0.235, figure_height * 0.85), figure_height) if group else _professor.size
 		var active_mass_slot := _is_massive() and slot < _slot_hp.size()
-		var anchor: float = w * [0.41, 0.63, 0.835][mini(slot, 2)] if group else professor_x
+		var anchor: float = w * opponent_columns[mini(slot, 2)] if group else professor_x
 		var row_shift: float = h * [0.015, -0.10, -0.016][mini(slot, 2)] if group else 0.0
 		_rig_homes[slot] = Vector2(anchor - rig.size.x * 0.57, floor_y - rig.size.y * 0.965 + row_shift) if group else _professor.position
 		if active_mass_slot:
@@ -701,7 +792,7 @@ func _is_group() -> bool:
 
 
 func _pick_stage_target(event: InputEvent) -> void:
-	if _playing or not _is_group() or _duel.phase != ProfessorDuel.Phase.CHOOSE:
+	if _playing or (not _is_group() and _friendly_hp.size() < 2) or _duel.phase != ProfessorDuel.Phase.CHOOSE:
 		return
 	var pointer := Vector2.ZERO
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
@@ -721,6 +812,12 @@ func _pick_stage_target(event: InputEvent) -> void:
 
 
 func _stage_target_at(local_point: Vector2) -> bool:
+	if not _playing and _friendly_hp.size() > 1:
+		for i in range(_friendly_hp.size()):
+			if _friendly_hp[i] > 0 and Rect2(_friendly_rigs[i].position, _friendly_rigs[i].size).has_point(local_point):
+				_friendly_fanned = not _friendly_fanned
+				_layout_stage()
+				return true
 	if _playing or not _is_group() or _duel.phase != ProfessorDuel.Phase.CHOOSE:
 		return false
 	if _is_massive() and _fan_stack < 0:
@@ -814,6 +911,7 @@ func present(duel: ProfessorDuel, backdrop := SkeletonBackdrop.CRYPT) -> void:
 	_playing = false
 	_duel = duel
 	_skeleton_mode = duel is ShieldSkeletonDuel
+	_configure_friendlies(duel)
 	_fan_stack = -1
 	_active_rig_slot = -1
 	var artwork_path: String = SKELETON_BACKDROPS[backdrop] if _skeleton_mode else BG
@@ -874,6 +972,7 @@ func _update() -> void:
 	_status.add_theme_color_override("font_color", BLUE if question or reacting else GOLD)
 	if not _playing:
 		_sync_turn_horizon()
+		_refresh_friendly_badges()
 		_round.text = "РАУНД %02d" % _duel.round_number
 		_set_stance(_duel.player_guarding, _duel.professor_guarding, _duel.professor_charged)
 		_sync_meters()
@@ -1117,7 +1216,9 @@ func _process(delta: float) -> void:
 			_professor.modulate.a = 1.0 - grow
 	if _skeleton_mode and _playing and _enemy_book_event.get("kind") == "ram":
 		var runner := _professor_contact() - Vector2(_skeleton.book_displacement(), 0.0)
-		_focus(runner.lerp(_hero_contact(), 0.31), 0.28 + 0.39 * smoothstep(0.0, maxf(1.0, _skeleton.book_advance), _skeleton.book_displacement()))
+		var defender := BattleInitiative.friendly_index(int(_enemy_book_event.get("target_slot", -1)))
+		var impact := _friendly_point(defender) if defender >= 0 and defender < _friendly_hp.size() else _hero_contact()
+		_focus(runner.lerp(impact, 0.31), 0.28 + 0.39 * smoothstep(0.0, maxf(1.0, _skeleton.book_advance), _skeleton.book_displacement()))
 	if _is_group():
 		for slot in range(_slot_hp.size()):
 			var rig := _rigs[slot]
@@ -1126,6 +1227,7 @@ func _process(delta: float) -> void:
 			if _is_massive() and _fan_stack < 0:
 				offset.y -= 9.0
 			badge.position = rig.position + offset
+	_refresh_friendly_badges()
 	for stack in range(_stack_markers.size()):
 		var marker := _stack_markers[stack]
 		marker.hide()
@@ -1157,15 +1259,22 @@ func _present_exchange() -> void:
 			return
 		var actor := str(entry.get("actor", "player"))
 		var kind := str(entry.get("kind", ""))
+		var source_slot := int(entry.get("source_slot", -1))
+		var target_slot := int(entry.get("target_slot", -1))
+		var friendly := -3 - source_slot if source_slot <= -3 else (-3 - target_slot if target_slot <= -3 else -1)
 		if entry.has("upcoming_turns"):
 			_set_turn_horizon(entry["upcoming_turns"])
 		if _is_group():
 			_show_slot(int(entry.get("enemy_slot", 0)))
 			_slot_charge[_display_slot] = bool(entry["professor_charged"])
 			_slot_guard[_display_slot] = bool(entry["professor_guarding"])
-			_set_crowd_focus(_display_slot if actor == "professor" or kind in ["strike", "spell"] else -1)
+			_set_crowd_focus(_display_slot if actor in ["professor", "ally"] or kind in ["strike", "spell"] else -1, friendly)
 			_refresh_targets()
+		elif friendly >= 0 or _friendly_focus >= 0:
+			_set_crowd_focus(-1, friendly)
 		_hud_phase = ("ХОД ЩИТОНОСЦА %d" % (_display_slot + 1) if _is_group() else ("ХОД СКЕЛЕТА" if _skeleton_mode else "ХОД ЖУЛЬБЭНА")) if actor == "professor" else "ВАШ ХОД"
+		if actor == "ally" and friendly >= 0 and friendly < _friendly_hp.size():
+			_hud_phase = "ХОД СОЮЗНИКА"
 		_status.text = _hud_phase
 		_shown_events.append(entry.duplicate(true))
 		if _shown_events.size() > 96:
@@ -1173,7 +1282,10 @@ func _present_exchange() -> void:
 		_event_hud(entry)
 		match kind:
 			"strike", "book":
-				await _play_physical(entry)
+				if actor == "ally":
+					await _play_friendly_book(entry)
+				else:
+					await _play_physical(entry)
 			"sword", "shield_bash", "ram":
 				await _play_skeleton_strike(entry)
 			"blockade":
@@ -1199,6 +1311,10 @@ func _present_exchange() -> void:
 			return
 	_playing = false
 	_set_crowd_focus()
+	if _skeleton_mode:
+		for i in range(_friendly_hp.size()):
+			_friendly_hp[i] = (_duel as ShieldSkeletonDuel).friendly_actors[i].hp
+			_friendly_rigs[i].visible = _friendly_hp[i] > 0
 	if _is_group():
 		_show_slot((_duel as ShieldSkeletonDuel).selected_slot)
 	_professor.modulate.a = 1.0
@@ -1225,6 +1341,46 @@ func _present_exchange() -> void:
 			_answer.grab_focus()
 	elif _duel.phase == ProfessorDuel.Phase.CHOOSE:
 		_begin_deadline(ProfessorDuel.CHOICE_MS)
+
+
+func _play_friendly_book(entry: Dictionary) -> void:
+	var index := -3 - int(entry["source_slot"])
+	if index < 0 or index >= _friendly_hp.size() or not _friendly_rigs[index].visible:
+		return
+	var rig := _friendly_rigs[index]
+	var home := _friendly_homes[index]
+	var target := _professor_contact()
+	var gap := target - _friendly_point(index)
+	var advance := Vector2(maxf(0.0, gap.x - rig.size.x * 0.38), gap.y * 0.7)
+	await _ease_focus(target.lerp(_friendly_center(index), 0.45), 0.22, 0.15)
+	var lunge := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+	lunge.tween_property(rig, "position", home + advance, 0.16)
+	await lunge.finished
+	_friendly_swing = entry
+	rig.play(&"book")
+	await rig.finished
+	_friendly_swing = {}
+	var recover := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	recover.tween_property(rig, "position", home, 0.18)
+	await recover.finished
+
+
+func _on_friendly_book(kind: StringName) -> void:
+	if kind != &"book" or _friendly_swing.is_empty():
+		return
+	var entry := _friendly_swing
+	_friendly_swing = {}
+	var point := _professor_contact()
+	var damage := int(entry.get("damage", 0))
+	var blocked: bool = entry.get("outcome") == "block"
+	var fx := &"block" if blocked else &"book"
+	_accent(point, Vector2.RIGHT, fx, 1.05)
+	_kick(Vector2.RIGHT, 0.55 if damage > 0 else 0.35)
+	_float_feedback("Блок" if blocked else ("−%d" % damage if damage > 0 else "Уворот"), _stage_uv(point).x, BLUE)
+	if damage > 0:
+		_change_visible_hp("professor", -damage)
+		_skeleton.play(&"hurt" if bool(entry.get("target_alive", true)) else &"down")
+		_body_recoil("professor", Vector2.RIGHT, &"physical", 1.0)
 
 
 func _play_physical(entry: Dictionary) -> void:
@@ -1277,10 +1433,14 @@ func _play_skeleton_strike(entry: Dictionary) -> void:
 	var rig := _skeleton
 	var original := _rig_homes[_display_slot]
 	var saved_advance := rig.book_advance
-	if _is_group():
+	var ally_target := -3 - int(entry.get("target_slot", -1))
+	var hits_ally := ally_target >= 0 and ally_target < _friendly_hp.size()
+	var impact_point := _friendly_point(ally_target) if hits_ally else _hero_contact()
+	if _is_group() or hits_ally:
 		var final_gap := 30.0 if state == &"ram" else 22.0
-		var goal := original + Vector2(minf(0.0, _hero_contact().x + final_gap - _professor_contact().x),
-			_shadow_home.y - (rig.position.y + rig.pose_origin().y))
+		var feet := _friendly_homes[ally_target].y + _friendly_rigs[ally_target].pose_origin().y if hits_ally else _shadow_home.y
+		var goal := original + Vector2(minf(0.0, impact_point.x + final_gap - _professor_contact().x),
+			feet - (rig.position.y + rig.pose_origin().y))
 		# The rig's own lunge covers the final gap; the approach stays visible.
 		var step := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
 		step.tween_property(rig, "position", goal, 0.17 if state != &"ram" else 0.10)
@@ -1288,7 +1448,7 @@ func _play_skeleton_strike(entry: Dictionary) -> void:
 		rig.book_advance = 0.0
 	rig.play(state)
 	await rig.finished
-	if _is_group():
+	if _is_group() or hits_ally:
 		var recover := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		recover.tween_property(rig, "position", original, 0.18)
 		await recover.finished
@@ -1305,10 +1465,42 @@ func _on_skeleton_impact(state: StringName) -> void:
 	var contact := _enemy_book_event
 	_enemy_book_event = {}
 	_skeleton.hold_contact(0.05)
+	var ally_target := -3 - int(contact.get("target_slot", -1))
+	if ally_target >= 0 and ally_target < _friendly_hp.size():
+		_friendly_hit(ally_target, contact)
+		return
 	if state == &"ram" and int(contact.get("damage", 0)) > 0:
 		_play_wall_slam(contact)
 	else:
 		_physical_contact(contact)
+
+
+func _friendly_hit(index: int, entry: Dictionary) -> void:
+	var rig := _friendly_rigs[index]
+	var point := _friendly_point(index)
+	var damage := int(entry.get("damage", 0))
+	var charged := bool(entry.get("charged", false))
+	var hp_after: Array = entry.get("friendly_hp", [])
+	_friendly_hp[index] = int(hp_after[index]) if index < hp_after.size() else maxi(0, _friendly_hp[index] - damage)
+	var down := _friendly_hp[index] <= 0
+	_refresh_friendly_badges()
+	_float_feedback(("Отступает" if down else ("−%d" % damage if damage > 0 else "Уворот")), _stage_uv(point).x, BLUE)
+	if damage <= 0:
+		rig.play(&"dodge")
+		return
+	var home := _friendly_homes[index]
+	var push := Vector2.LEFT * (maxf(20.0, rig.size.x * 0.46) if charged else 12.0)
+	_accent(point, Vector2.LEFT, &"steel_bash" if charged else &"blade", 1.18 if charged else 0.8)
+	_focus(point, 0.50 if charged else 0.23)
+	_kick(Vector2.LEFT, 0.85 if charged else 0.50)
+	rig.play(&"down" if down else &"hurt")
+	var reaction := create_tween().set_trans(Tween.TRANS_QUAD)
+	reaction.tween_property(rig, "position", home + push, 0.13).set_ease(Tween.EASE_OUT)
+	if down:
+		reaction.tween_property(rig, "modulate:a", 0.0, 0.24)
+		reaction.tween_callback(rig.hide)
+	else:
+		reaction.tween_property(rig, "position", home, 0.27).set_ease(Tween.EASE_OUT)
 
 
 func _play_wall_slam(entry: Dictionary) -> void:

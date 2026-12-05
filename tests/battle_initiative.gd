@@ -8,6 +8,7 @@ func _initialize() -> void:
 	_calendar()
 	_battle_openings()
 	_crowd()
+	_friendly_combat()
 	if _failed == 0:
 		print("BATTLE_INITIATIVE_OK: %d checks" % _checks)
 	quit(int(_failed > 0))
@@ -45,7 +46,7 @@ func _calendar() -> void:
 	_check(failed.peek(all, 4) == [0, 1, -1, 0], "Failed flee gives each enemy exactly one compulsory opener followed by the player")
 
 
-func _fixture(enemy_count: int, fast := false) -> ShieldSkeletonDuel:
+func _fixture(enemy_count: int, fast := false, friendlies: Array[BattleAlly] = []) -> ShieldSkeletonDuel:
 	var balance := GameBalance.new()
 	balance.initial_health = 500
 	var player := PlayerState.new(balance)
@@ -58,7 +59,7 @@ func _fixture(enemy_count: int, fast := false) -> ShieldSkeletonDuel:
 		var other := EnemyProfile.new()
 		other.health = 36
 		allies.append(EnemyState.new(other, Vector2i(1, row), 1, false, balance))
-	return ShieldSkeletonDuel.new(player, enemy, 42, 1, 2, 1, allies)
+	return ShieldSkeletonDuel.new(player, enemy, 42, 1, 2, 1, allies, friendlies)
 
 
 func _battle_openings() -> void:
@@ -108,3 +109,73 @@ func _crowd() -> void:
 		"Dead slots are neither selectable nor scheduled")
 	_check(crowd.last_exchange.all(func(event: Dictionary) -> bool:
 		return event["actor"] == "player" or event["enemy_slot"] != last), "Killing the foe suppresses its scheduled action")
+
+
+func _friendly_combat() -> void:
+	var mentor := BattleAlly.new("Жульбэн", Vector2i.LEFT, 38, 38, 150)
+	var ally_slot := BattleInitiative.friendly_slot(0)
+	var duel := _fixture(3, false, [mentor])
+	duel.begin_initiative(&"player")
+	_check(duel.has_friendlies() and duel.friendly_actors == [mentor] and duel.opening_friendly_hp == [38],
+		"One local ally is a distinct actor with an initial HP snapshot")
+	_check(duel.upcoming_turns().has(ally_slot) and not duel.select_target(ally_slot),
+		"Allies appear in initiative but cannot be targeted by the player")
+	duel.select_target(2)
+	duel.choose(ProfessorDuel.Action.CAST)
+	duel.answer(str(duel._answer_value), 100)
+	var records := duel.last_exchange
+	_check(records[0]["source_slot"] == BattleInitiative.PLAYER and records[0]["target_slot"] == 2,
+		"The player's action keeps its explicit target even with a friendly actor")
+	_check(records.any(func(item: Dictionary) -> bool:
+		return (item["actor"] == "ally" and item["source_slot"] == ally_slot and item["target_slot"] >= 0
+			and item["turn_actor_slot"] == ally_slot and item["damage"] > 0)),
+		"Mentor takes a real autonomous turn, chooses a hostile target and damages it")
+	_check(records.any(func(item: Dictionary) -> bool:
+		return (item["actor"] == "professor" and item["target_slot"] == ally_slot
+			and item["wound_added"] == 0 and item["friendly_hp"][0] < mentor.max_hp)),
+		"A hostile chooses and damages the mentor, not just the hero")
+	_check(records.any(func(item: Dictionary) -> bool:
+		return item["actor"] == "professor" and item["target_slot"] == BattleInitiative.PLAYER),
+		"At least one other enemy can attack the hero in the same round")
+
+	var second := BattleAlly.new("Другой союзник", Vector2i.UP, 38, 38, 200)
+	var paired := _fixture(3, false, [mentor, second])
+	paired.begin_initiative(&"player")
+	paired.choose(ProfessorDuel.Action.REST)
+	var second_slot := BattleInitiative.friendly_slot(1)
+	_check(paired.last_exchange.any(func(item: Dictionary) -> bool:
+		return item["source_slot"] == second_slot and item["target_slot"] >= 0),
+		"The second allied slot has its own real turn")
+	_check(paired.last_exchange.all(func(item: Dictionary) -> bool:
+		return not (item["source_slot"] <= ally_slot and item["target_slot"] < 0)),
+		"Allied actors never choose a hero or another ally to hit")
+
+	var finisher := BattleAlly.new("Жульбэн", Vector2i.LEFT, 38, 38, 200)
+	finisher.damage = 36
+	var clean_victory := _fixture(1, false, [finisher])
+	clean_victory.begin_initiative(&"player")
+	for turn in range(6):
+		if clean_victory.phase == ProfessorDuel.Phase.VICTORY:
+			break
+		clean_victory.choose(ProfessorDuel.Action.REST)
+	_check(clean_victory.phase == ProfessorDuel.Phase.VICTORY and clean_victory.hp_at(0) == 0
+		and clean_victory.last_exchange[-1]["source_slot"] == ally_slot
+		and clean_victory.upcoming_turns().is_empty(), "An allied finisher ends the battle normally")
+
+	var fragile := BattleAlly.new("Жульбэн", Vector2i.LEFT, 1, 38, 200)
+	var forced := _fixture(3, false, [fragile])
+	forced.begin_initiative(&"failed_flee")
+	_check(forced.last_exchange.size() == 3 and forced.last_exchange.all(func(item: Dictionary) -> bool:
+		return item["source_slot"] >= 0), "Failed flee forces only foes before the player, never a fast ally")
+	var defeat: Dictionary = forced.last_exchange[1]
+	_check(defeat["target_slot"] == ally_slot and defeat["damage"] == 1 and defeat["ally_withdrawn"]
+		and defeat["friendly_hp"] == [0] and not defeat["target_alive"]
+		and defeat["player_hp"] == forced.last_exchange[0]["player_hp"],
+		"Withdrawn ally has zero HP; its hit neither harms nor wounds the hero")
+	_check(forced.last_exchange[2]["target_slot"] == BattleInitiative.PLAYER and not forced.upcoming_turns(30).has(ally_slot),
+		"Later attackers retarget a living actor and the withdrawn ally loses all turns")
+	for turn in range(3):
+		forced.choose(ProfessorDuel.Action.REST)
+		_check(forced.last_exchange.all(func(item: Dictionary) -> bool:
+			return item["source_slot"] != ally_slot and item["target_slot"] != ally_slot),
+			"Removed allies are never attacked or activated again")

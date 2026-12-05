@@ -4,6 +4,7 @@ extends HBoxContainer
 
 const PUTNIK := preload("res://assets/woodcut/hero/field_idle.png")
 const SHIELD := preload("res://assets/woodcut/skeleton/field.webp")
+const MENTOR := preload("res://assets/woodcut/professor/mentor_portrait.webp")
 const AMBER := Color("#e8bf83")
 
 var _cards: Array[PanelContainer] = []
@@ -12,6 +13,7 @@ var _numbers: Array[Label] = []
 var _slots: Array = []
 var _hero_icon: AtlasTexture
 var _shield_icon: AtlasTexture
+var _mentor_icon: AtlasTexture
 
 
 func _ready() -> void:
@@ -20,6 +22,8 @@ func _ready() -> void:
 	alignment = BoxContainer.ALIGNMENT_CENTER
 	_hero_icon = _crop(PUTNIK, Rect2(31, 14, 58, 65))
 	_shield_icon = _crop(SHIELD, Rect2(25, 7, 71, 72))
+	var art_size := MENTOR.get_size()
+	_mentor_icon = _crop(MENTOR, Rect2(art_size * Vector2(0.255, 0.035), art_size * Vector2(0.49, 0.49)))
 	for i in range(7):
 		var card := PanelContainer.new()
 		card.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -62,9 +66,9 @@ func show_horizon(slots: Array) -> void:
 			continue
 		var slot: int = slots[i]
 		var current := i == 0
-		_portraits[i].texture = _hero_icon if slot == -1 else _shield_icon
+		_portraits[i].texture = _hero_icon if slot == -1 else (_mentor_icon if slot <= -3 else _shield_icon)
 		_portraits[i].modulate = Color.WHITE if current else Color("#ddd1c0")
-		_numbers[i].text = "" if slot == -1 else "%d" % (slot + 1)
+		_numbers[i].text = "%d" % (slot + 1) if slot >= 0 else ""
 		var edge := AMBER if current else (Color("#68533e") if slot >= 0 else Color("#56717c"))
 		var style := DungeonStyle.box(Color("#30262b") if current else Color("#191c24"), edge, 2)
 		style.set_border_width_all(2 if current else 1)

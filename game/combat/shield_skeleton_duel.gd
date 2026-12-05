@@ -13,7 +13,10 @@ var enemy_state: EnemyState
 var _ordinary_since_charge := 0
 var _reassembling := false
 var _exposed_round := -1
+var _weapon_turns := 0
 var opponents: Array[EnemyState] = []
+var friendly_actors: Array[BattleAlly] = []
+var opening_friendly_hp: Array[int] = []
 var selected_slot := 0
 var _active_slot := 0
 var _slots: Array[Dictionary] = []
@@ -29,7 +32,8 @@ var _turn_index := 0
 
 
 func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int = 1,
-		question_rank: int = 2, stamina_stat: int = 1, allies: Array[EnemyState] = []) -> void:
+		question_rank: int = 2, stamina_stat: int = 1, allies: Array[EnemyState] = [],
+		friendlies: Array[BattleAlly] = []) -> void:
 	super(player, seed, school_rank, question_rank, stamina_stat)
 	enemy_state = enemy
 	wound_hp = player.wound_hp
@@ -50,7 +54,11 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 		if opponents.size() < MAX_OPPONENTS and ally != null and ally.hp > 0 and not opponents.has(ally):
 			opponents.append(ally)
 	for foe: EnemyState in opponents:
-		_slots.append({"hp": foe.hp, "guard": false, "charge": false, "ordinary": 0, "rebuild": false, "exposed_round": -1})
+		_slots.append({"hp": foe.hp, "guard": false, "charge": false, "ordinary": 0, "rebuild": false, "exposed_round": -1, "weapon_turns": 0})
+	for friendly: BattleAlly in friendlies:
+		if friendly != null and friendly.hp > 0 and not friendly_actors.has(friendly):
+			friendly_actors.append(friendly)
+	opening_friendly_hp = friendly_hp_snapshot()
 	if is_group():
 		match opponents.size():
 			2: last_message = "Два щитоносца преграждают проход."
@@ -72,7 +80,10 @@ func begin_initiative(mode: StringName, spent_stamina := 0) -> void:
 	var speeds: Array[int] = []
 	for foe in opponents:
 		speeds.append(foe.profile.speed)
-	_initiative = BattleInitiative.new(100 + (_agility - 1) * 7, speeds, mode)
+	var friendly_speeds: Array[int] = []
+	for friendly in friendly_actors:
+		friendly_speeds.append(friendly.speed)
+	_initiative = BattleInitiative.new(100 + (_agility - 1) * 7, speeds, mode, friendly_speeds)
 	var notes: Array[String] = []
 	_run_until_player(notes)
 	_record(notes)
@@ -95,6 +106,8 @@ func _living_slots() -> Array[bool]:
 	var alive: Array[bool] = [player_hp > 0]
 	for slot in range(opponents.size()):
 		alive.append(hp_at(slot) > 0)
+	for friendly in friendly_actors:
+		alive.append(friendly.hp > 0)
 	return alive
 
 
@@ -107,9 +120,13 @@ func _run_until_player(notes: Array[String]) -> void:
 			_load_living_target()
 			phase = Phase.CHOOSE
 			return
-		assert(next_slot >= 0)
-		_load_slot(next_slot)
-		_perform_enemy_turn(notes)
+		if next_slot >= 0:
+			_load_slot(next_slot)
+			_perform_enemy_turn(notes)
+		else:
+			var friendly_index := BattleInitiative.friendly_index(next_slot)
+			assert(friendly_index >= 0 and friendly_index < friendly_actors.size())
+			_perform_friendly_turn(friendly_index, notes)
 	_load_living_target()
 
 
@@ -124,6 +141,21 @@ func _load_living_target() -> void:
 
 func is_group() -> bool:
 	return opponents.size() > 1
+
+
+func has_friendlies() -> bool:
+	return not friendly_actors.is_empty()
+
+
+static func friendly_slot(index: int) -> int:
+	return BattleInitiative.friendly_slot(index)
+
+
+func friendly_hp_snapshot() -> Array[int]:
+	var health: Array[int] = []
+	for friendly in friendly_actors:
+		health.append(friendly.hp)
+	return health
 
 
 func hp_at(slot: int) -> int:
@@ -151,7 +183,8 @@ func _load_slot(slot: int) -> void:
 	if slot == _active_slot:
 		return
 	_slots[_active_slot] = {"hp": professor_hp, "guard": professor_guarding, "charge": professor_charged,
-		"ordinary": _ordinary_since_charge, "rebuild": _reassembling, "exposed_round": _exposed_round}
+		"ordinary": _ordinary_since_charge, "rebuild": _reassembling, "exposed_round": _exposed_round,
+		"weapon_turns": _weapon_turns}
 	_active_slot = slot
 	var state := _slots[slot]
 	enemy_state = opponents[slot]
@@ -162,16 +195,23 @@ func _load_slot(slot: int) -> void:
 	_ordinary_since_charge = int(state["ordinary"])
 	_reassembling = bool(state["rebuild"])
 	_exposed_round = int(state["exposed_round"])
+	_weapon_turns = int(state["weapon_turns"])
 
 
 func _event(actor: String, kind: String, extra: Dictionary = {}) -> void:
-	if is_group():
-		extra = extra.duplicate()
-		extra["enemy_slot"] = _active_slot
-		extra["target_alive"] = professor_hp > 0
+	extra = extra.duplicate()
+	extra["enemy_slot"] = _active_slot
+	var source := int(extra.get("source_slot", PLAYER_SLOT if actor == "player" else _active_slot))
+	var target := source
+	if kind in ["sword", "shield_bash", "ram", "strike", "book", "spell"]:
+		target = _active_slot if actor in ["player", "ally"] else PLAYER_SLOT
+	target = int(extra.get("target_slot", target))
+	extra["source_slot"] = source
+	extra["target_slot"] = target
+	extra["target_alive"] = player_hp > 0 if target == PLAYER_SLOT else (
+		hp_at(target) > 0 if target >= 0 else friendly_actors[BattleInitiative.friendly_index(target)].hp > 0)
+	extra["friendly_hp"] = friendly_hp_snapshot()
 	if initiative_enabled:
-		extra = extra.duplicate()
-		extra["enemy_slot"] = _active_slot
 		extra["turn_actor_slot"] = _turn_actor_slot
 		extra["turn_index"] = _turn_index
 		var horizon: Array[int] = [_turn_actor_slot]
@@ -190,6 +230,11 @@ func _enemy_turn(notes: Array[String]) -> void:
 		return
 	if _check_finished(notes):
 		return
+	for index in range(friendly_actors.size()):
+		if friendly_actors[index].hp > 0:
+			_perform_friendly_turn(index, notes)
+			if _check_finished(notes):
+				return
 	if not is_group():
 		_perform_enemy_turn(notes)
 	else:
@@ -202,6 +247,61 @@ func _enemy_turn(notes: Array[String]) -> void:
 			_perform_enemy_turn(notes)
 		_load_living_target()
 	_finish_round(notes)
+
+
+func _perform_friendly_turn(index: int, notes: Array[String]) -> void:
+	var friendly := friendly_actors[index]
+	var best := -1
+	for slot in range(opponents.size()):
+		if hp_at(slot) <= 0:
+			continue
+		var guards := professor_guarding if slot == _active_slot else bool(_slots[slot]["guard"])
+		var best_guards := best >= 0 and (professor_guarding if best == _active_slot else bool(_slots[best]["guard"]))
+		# Prefer an open target, then focus wounded opponents. No input from the player.
+		if best < 0 or (best_guards and not guards) or (guards == best_guards and hp_at(slot) < hp_at(best)):
+			best = slot
+	if best < 0:
+		return
+	_load_slot(best)
+	var outcome := "block" if professor_guarding else ("dodge" if _physical_evaded(false) else "hit")
+	var damage := _damage(false, maxi(1, friendly.damage)) if outcome == "hit" else 0
+	_event("ally", "book", {"source_slot": friendly_slot(index), "target_slot": best,
+		"damage": damage, "outcome": outcome, "charged": false})
+	if damage > 0:
+		notes.append("%s бьёт щитоносца: −%d здоровья." % [friendly.title, damage])
+	elif outcome == "block":
+		notes.append("Щит остановил удар союзника.")
+	else:
+		notes.append("Щитоносец увернулся от союзника.")
+
+
+func _enemy_target_slot() -> int:
+	var targets: Array[int] = [PLAYER_SLOT]
+	for index in range(friendly_actors.size()):
+		if friendly_actors[index].hp > 0:
+			targets.append(friendly_slot(index))
+	var slot := targets[(_active_slot + _weapon_turns) % targets.size()]
+	_weapon_turns += 1
+	return slot
+
+
+func _attack_friendly(kind: String, target: int, notes: Array[String]) -> void:
+	var friendly := friendly_actors[BattleInitiative.friendly_index(target)]
+	var charged := kind == "ram"
+	var base_damage := maxi(1, enemy_state.damage)
+	var raw := maxi(1, base_damage + 3 - friendly.armor)
+	if charged:
+		raw = maxi(1, maxi(17, base_damage * 3) + 9 + maxi(0, enemy_state.level - 1) - friendly.armor)
+		_exposed_round = round_number + 1
+	var damage := mini(friendly.hp, raw)
+	friendly.hp -= damage
+	_event("professor", kind, {"target_slot": target, "outcome": "hit", "damage": damage, "charged": charged,
+		"braced": false, "wound_added": 0, "wound_total": wound_hp, "ally_withdrawn": friendly.hp == 0})
+	notes.append("Щитоносец бьёт союзника: −%d здоровья." % damage)
+	if friendly.hp == 0:
+		notes.append("%s выходит из боя." % friendly.title)
+	if charged:
+		notes.append("Щитоносец открыт для контрудара.")
 
 
 func _perform_enemy_turn(notes: Array[String]) -> void:
@@ -236,6 +336,10 @@ func _normal_attack_kind() -> String:
 
 
 func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
+	var target := _enemy_target_slot()
+	if target != PLAYER_SLOT:
+		_attack_friendly(kind, target, notes)
+		return
 	var charged := kind == "ram"
 	var base_damage := maxi(1, enemy_state.damage)
 	var raw := maxi(1, base_damage + 3 - _armor)

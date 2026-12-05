@@ -71,6 +71,7 @@ var _medkit_layer := Node2D.new()
 var _medkit_sprites: Dictionary[Vector2i, Sprite2D] = {}
 var _ambient_objects := Node2D.new()
 var _residents := Node2D.new()
+var _mentor_approaching := false
 var _mist := OutcastMist.new()
 var _camera := ExplorationCamera.new()
 var _inventory_camera := false
@@ -242,7 +243,8 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 				_move_sprite(sprite, target, true)
 			sprite.visible = spotted
 	for resident in _residents.get_children():
-		resident.visible = _fog.sees(resident.get_meta(&"cell"))
+		if not _mentor_approaching or resident.name != &"ProfessorZhulben":
+			resident.visible = _fog.sees(resident.get_meta(&"cell"))
 	for effect in _ambient_objects.get_children():
 		var seen := false
 		var area: Rect2i = effect.get_meta(&"footprint")
@@ -310,11 +312,38 @@ func animate_field_encounter(encounter: FieldEncounter, world: WorldState) -> Si
 				if sprite.has_meta(&"woodcut_shield"):
 					sprite.texture = _shield_frames[0]
 		).set_delay(stagger + time)
+	_animate_friendly_approach(encounter)
 	_combat_routes.show_routes(ribbons)
 	return _field_approach.finished
 
 
+func _animate_friendly_approach(encounter: FieldEncounter) -> void:
+	var mentor := _residents.get_node_or_null("ProfessorZhulben") as Sprite2D
+	if mentor == null or encounter.friendly_routes.is_empty():
+		return
+	var route: Array[Vector2i] = encounter.friendly_routes[0]
+	if route.is_empty():
+		return
+	_mentor_approaching = true
+	var cells: Array[Vector2i] = [encounter.friendly_origins[0]]
+	cells.append_array(route)
+	_field_approach.tween_method(func(p: float) -> void:
+		if not is_instance_valid(mentor):
+			return
+		var segment := mini(floori(p), cells.size() - 2)
+		var t := p - segment
+		mentor.position = _tile_position(cells[segment]).lerp(_tile_position(cells[segment + 1]), t)
+		mentor.visible = _fog.sees(cells[segment] if t < 0.5 else cells[segment + 1])
+	, 0.0, float(route.size()), route.size() * 0.13).set_delay(0.22)
+
+
 func close_field_encounter(hero_location: Vector2i, animate_camera: bool) -> void:
+	_mentor_approaching = false
+	var mentor := _residents.get_node_or_null("ProfessorZhulben") as Sprite2D
+	if mentor != null:
+		var post: Vector2i = mentor.get_meta(&"cell")
+		mentor.position = _tile_position(post)
+		mentor.visible = _fog.sees(post)
 	_combat_routes.clear()
 	_camera.end_standoff(_tile_position(hero_location), animate_camera)
 

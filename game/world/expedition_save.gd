@@ -104,6 +104,7 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 	return {
 		"size": map.size, "tiles": map.tiles, "start": map.start,
 		"biome": map.biome, "rooms": map.rooms, "spawns": map.enemy_spawns, "mentor_cell": map.mentor_cell,
+		"mentor_battle_hp": map.mentor_battle_hp,
 		"room_types": map.room_types, "room_bounds": map.room_bounds,
 		"room_at": map.room_at, "room_index_at": map.room_index_at,
 		"motifs": map.room_floor_motifs, "features": map.features,
@@ -194,6 +195,9 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 	var mentor: Variant = data.get("mentor_cell", Vector2i(-1, -1))
 	if mentor is Vector2i and map.is_floor(mentor) and not map.portals.has(mentor) and map.door_at(mentor) == null:
 		map.mentor_cell = mentor
+		var mentor_hp: Variant = data.get("mentor_battle_hp", -1)
+		if mentor_hp is int:
+			map.mentor_battle_hp = clampi(mentor_hp, -1, FieldEncounter.MENTOR_MAX_HP)
 	var kits: Variant = data.get("medkits", [])
 	if not _array_of(kits, TYPE_VECTOR2I) or kits.size() > map.tiles.size():
 		return {}

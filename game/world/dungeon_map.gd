@@ -16,6 +16,8 @@ var enemy_spawns: Array[Vector2i] = []
 var start: Vector2i
 var exit: Vector2i
 var mentor_cell := Vector2i(-1, -1)
+# -1 grants default combat health; 0 means withdrawn from further assistance.
+var mentor_battle_hp := -1
 var portals: Dictionary[Vector2i, Vector3i] = {}
 var doors: Dictionary[Vector2i, DungeonDoor] = {}
 var patrol_turns := 0

@@ -296,7 +296,7 @@ func _commence_field_duel(mode: StringName) -> void:
 	for participant: EnemyState in encounter.roster:
 		_prepare_shield_skeleton(participant)
 	var seed_value := world.seed_value ^ (turn_count * 0x31a72) ^ (enemy.cell.x * 139 + enemy.cell.y * 2197)
-	skeleton_duel = ShieldSkeletonDuel.new(world.player, enemy, seed_value, 1, 2, 1, allies)
+	skeleton_duel = ShieldSkeletonDuel.new(world.player, enemy, seed_value, 1, 2, 1, allies, encounter.friendlies)
 	skeleton_duel.begin_initiative(mode, world.player.stamina_spent)
 	phase = Phase.COMBAT
 	field_encounter = null
@@ -345,6 +345,11 @@ func finish_skeleton_duel(now_ms: int) -> int:
 		if enemy.hp == 0:
 			enemy.behavior = EnemyState.Behavior.DEAD
 			gained += enemy.experience
+	# A withdrawn ally stays alive for dialogue but cannot keep joining at
+	# zero HP. The battle model is a copy until the real outcome is committed.
+	for friendly: BattleAlly in duel.friendly_actors:
+		if friendly.cell == world.map.mentor_cell:
+			world.map.mentor_battle_hp = clampi(friendly.hp, 0, FieldEncounter.MENTOR_MAX_HP)
 	skeleton_duel = null
 	if _patrol_round != null:
 		_patrol_round.refresh_after_combat()

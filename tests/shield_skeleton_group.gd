@@ -112,6 +112,8 @@ func _run() -> void:
 			and world.player.hp == final_hp + world.player.max_hp - max_hp_before
 			and (world.player.experience > 0 or world.player.level > level_before),
 			"Return persists all real deaths, leaves the out-of-sight enemy alone and awards XP")
+	if not demo:
+		await _test_ally_arena(arena, world, duel.opponents)
 	WorldState.clear_saved_expedition(game._save_path)
 	if demo:
 		root.get_node("AmbientMusic").stop()
@@ -137,6 +139,50 @@ func _block_and_death_rules(world: WorldState, roster: Array[EnemyState]) -> boo
 	duel.answer(str(duel._answer_value), 300)
 	return survived and duel.hp_at(1) == 0 and duel.selected_slot != 1 and duel.last_exchange.size() == 3 and duel.last_exchange.slice(1).all(
 		func(e: Dictionary) -> bool: return e["enemy_slot"] != 1)
+
+
+func _test_ally_arena(arena: ProfessorArena, world: WorldState, roster: Array[EnemyState]) -> void:
+	var mentor := BattleAlly.new()
+	var foes: Array[EnemyState] = []
+	for original: EnemyState in roster:
+		foes.append(EnemyState.new(original.profile, original.cell, 1, false, world.balance))
+	var friendlies: Array[BattleAlly] = [mentor]
+	var duel := ShieldSkeletonDuel.new(world.player, foes[0], 38, 1, 2, 1,
+		[foes[1], foes[2]], friendlies)
+	duel.wound_hp = 0
+	duel.player_hp = duel.player_hp_max
+	duel.begin_initiative(&"enemy")
+	arena.present(duel)
+	await process_frame
+	var friendly_slot := BattleInitiative.friendly_slot(0)
+	var rail := arena._turn_rail
+	_check(arena._friendly_rigs[0].visible and arena._friendly_rigs[0].position.x < arena._rig_homes[0].x
+		and arena._friendly_rigs[0].scale.x < 0.0 and arena._friendly_badges[0].visible,
+		"Mentor enters as a separate mirrored fighter on the hero side")
+	_check(rail._slots.has(friendly_slot) and rail._portraits[rail._slots.find(friendly_slot)].texture == rail._mentor_icon,
+		"The live turn queue shows a mentor portrait rather than an enemy number")
+	if "--capture-allies" in OS.get_cmdline_user_args():
+		await RenderingServer.frame_post_draw
+		root.get_texture().get_image().save_png("/tmp/KRPG-Allies-Arena.png")
+	arena._action(ProfessorDuel.Action.BLOCK)
+	_check(await _wait(arena), "Ally book and enemy targets return control after the visual timeline")
+	var book_played := false
+	var enemy_aimed_at_mentor := false
+	var enemy_aimed_at_player := false
+	for event: Dictionary in arena._shown_events:
+		book_played = book_played or (event["kind"] == "book" and event["source_slot"] == friendly_slot
+			and event["target_slot"] >= 0)
+		if event["actor"] == "professor":
+			enemy_aimed_at_mentor = enemy_aimed_at_mentor or event["target_slot"] == friendly_slot
+			enemy_aimed_at_player = enemy_aimed_at_player or event["target_slot"] == -1
+	_check(book_played and enemy_aimed_at_mentor and enemy_aimed_at_player,
+		"Real arena has automatic ally action and enemy actions against both sides' correct actors")
+	_check(arena._friendly_hp == duel.friendly_hp_snapshot() and mentor.hp < mentor.max_hp
+		and str(mentor.hp) in arena._friendly_badges[0].text
+		and int((arena._left["hp"]["bar"] as ProgressBar).value) == duel.player_hp,
+		"Separate rendered HP: friendly %s/model %s, badge %s; player %d/model %d" % [
+			arena._friendly_hp, duel.friendly_hp_snapshot(), arena._friendly_badges[0].text,
+			int((arena._left["hp"]["bar"] as ProgressBar).value), duel.player_hp])
 
 
 func _wait(arena: ProfessorArena) -> bool:
