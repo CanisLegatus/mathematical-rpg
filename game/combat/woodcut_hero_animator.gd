@@ -15,7 +15,7 @@ const MOTION := {
 	&"block": [[0.0, 0], [0.32, 4]],
 	&"dodge": [[0.0, 5], [0.53, 4], [0.78, 15]],
 	&"cast": [[0.0, 9], [0.34, 10]],
-	&"release": [[0.0, 11], [0.65, 10]],
+	&"release": [[0.0, 11], [0.34, 14], [0.77, 15]],
 	&"reflect": [[0.0, 12], [0.67, 10]],
 	&"absorb": [[0.0, 13], [0.73, 14]],
 	&"hit": [[0.0, 6], [0.58, 14]],
@@ -66,7 +66,7 @@ func palm_origin() -> Vector2:
 	match frame_index:
 		9: uv = Vector2(0.59, 0.34)
 		10: uv = Vector2(0.80, 0.22)
-		11: uv = Vector2(0.83, 0.24)
+		11: uv = Vector2(0.88, 0.205)
 		12: uv = Vector2(0.80, 0.18)
 		13: uv = Vector2(0.58, 0.31)
 	return position + size * uv

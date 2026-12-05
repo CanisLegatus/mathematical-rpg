@@ -16,7 +16,9 @@ const BOOK_DWELL := [0.105, 0.070, 0.125, 0.048, 0.083, 0.140, 0.095, 0.080]
 const CAST_DWELL := [0.165, 0.140, 0.180, 0.100, 0.110, 0.180, 0.110, 0.095]
 const WEAK_DWELL := [0.145, 0.120, 0.155, 0.115, 0.075, 0.180, 0.110, 0.085]
 const BOOK_SEQUENCE := [0, 1, 2, 2, 3, 4, 1, 0]
-const CAST_SEQUENCE := [0, 1, 2, 2, 3, 3, 2, 0]
+const CAST_SEQUENCE := [0, 1, 2, 2, 3, 7, 2, 0]
+# Coordinates of the opening palm in the engraved full-extension frame.
+const RELEASE_SOCKET := Vector2(-152.0, -315.0)
 const PALE_BLUE := Color("#daefff")
 const BLUE := Color("#5bbafc")
 const GOLD := Color("#f6c883")
@@ -157,6 +159,10 @@ func pose_unit() -> float:
 
 func pose_origin() -> Vector2:
 	return Vector2(size.x * 0.54, size.y * 0.965)
+
+
+func release_origin() -> Vector2:
+	return position + pose_origin() + RELEASE_SOCKET * pose_unit()
 
 
 func book_displacement() -> float:

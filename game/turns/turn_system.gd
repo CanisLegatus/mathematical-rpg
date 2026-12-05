@@ -1,7 +1,7 @@
 class_name TurnSystem
 extends RefCounted
 
-enum Phase { PLAYER, ENEMIES, COMBAT, FINISHED }
+enum Phase { PLAYER, ENEMIES, COMBAT, FINISHED, STANDOFF }
 
 var world: WorldState
 var phase: Phase = Phase.PLAYER
@@ -9,15 +9,19 @@ var turn_count: int = 0
 var combat: CombatSystem
 var skeleton_duel: ShieldSkeletonDuel
 var _cinematic_encounters := false
+var _field_encounters := false
+var field_encounter: FieldEncounter
+var escape_arrival: Array[Vector2i] = []
 var _math: MathEngine
 var _enemy_cursor: int = 0
 var _attacked_by_player: EnemyState
 var _using_stairs: bool = false
 
 
-func _init(state: WorldState, arithmetic: MathSettings, cinematic_encounters := false) -> void:
+func _init(state: WorldState, arithmetic: MathSettings, cinematic_encounters := false, field_encounters := false) -> void:
 	world = state
 	_cinematic_encounters = cinematic_encounters
+	_field_encounters = field_encounters
 	_math = MathEngine.new(world.seed_value ^ 0x34d2f619, arithmetic)
 
 
@@ -38,6 +42,7 @@ func move(direction: Vector2i, now_ms: int) -> bool:
 	if _attacked_by_player != null:
 		_begin_combat(_attacked_by_player, now_ms)
 	else:
+		_recover_on_field()
 		world.player.cell = target
 		world.reveal_from_player()
 		if world.transition_via(target):
@@ -103,6 +108,7 @@ func wait_turn(now_ms: int) -> bool:
 
 
 func _spend_action_turn(now_ms: int) -> void:
+	_recover_on_field()
 	turn_count += 1
 	_enemy_cursor = 0
 	_using_stairs = false
@@ -130,6 +136,10 @@ func _begin_combat(enemy: EnemyState, now_ms: int) -> void:
 	if _cinematic_encounters and world.map.biome == RoomCatalog.Biome.STARTER \
 			and enemy.profile in [world.regular_profile, world.elite_profile]:
 		combat = null
+		if _field_encounters:
+			field_encounter = FieldEncounter.new(world, enemy, enemy == _attacked_by_player)
+			phase = Phase.STANDOFF
+			return
 		var allies := _skeleton_allies(enemy)
 		_prepare_shield_skeleton(enemy)
 		for ally: EnemyState in allies:
@@ -141,6 +151,59 @@ func _begin_combat(enemy: EnemyState, now_ms: int) -> void:
 	combat = CombatSystem.new(world.player, enemy, world.balance, _math)
 	if combat.quick:
 		combat.choose(CombatSystem.Action.ATTACK, now_ms)
+
+
+func _recover_on_field() -> void:
+	if _field_encounters:
+		world.player.stamina_spent = maxi(0, world.player.stamina_spent - 1)
+
+
+func begin_field_flee(now_ms: int) -> bool:
+	return phase == Phase.STANDOFF and field_encounter != null and field_encounter.begin_flee(_math, now_ms)
+
+
+func resolve_field_flee(answer_text: String, now_ms: int) -> int:
+	if phase != Phase.STANDOFF or field_encounter == null or field_encounter.trial == null:
+		return -1
+	var encounter := field_encounter
+	var result := MathEngine.evaluate(encounter.trial, answer_text, now_ms)
+	var retreat := encounter.retreat_path()
+	if result.outcome != MathEngine.Outcome.CORRECT or retreat.is_empty():
+		_commence_field_duel(&"failed_flee")
+		return 0
+	encounter.advance_foes()
+	for enemy: EnemyState in encounter.roster:
+		enemy.behavior = EnemyState.Behavior.CHASE
+	escape_arrival.assign(retreat)
+	world.player.cell = retreat[-1]
+	_using_stairs = false
+	_attacked_by_player = null
+	field_encounter = null
+	phase = Phase.PLAYER
+	world.reveal_from_player()
+	return 1
+
+
+func accept_field_combat() -> bool:
+	if phase != Phase.STANDOFF or field_encounter == null or field_encounter.trial != null:
+		return false
+	_commence_field_duel(&"player" if field_encounter.player_initiated else &"enemy")
+	return true
+
+
+func _commence_field_duel(mode: StringName) -> void:
+	var encounter := field_encounter
+	var enemy := encounter.leader
+	var allies: Array[EnemyState] = []
+	allies.assign(encounter.roster.slice(1))
+	encounter.advance_foes()
+	for participant: EnemyState in encounter.roster:
+		_prepare_shield_skeleton(participant)
+	var seed_value := world.seed_value ^ (turn_count * 0x31a72) ^ (enemy.cell.x * 139 + enemy.cell.y * 2197)
+	skeleton_duel = ShieldSkeletonDuel.new(world.player, enemy, seed_value, 1, 2, 1, allies)
+	skeleton_duel.begin_initiative(mode, world.player.stamina_spent)
+	phase = Phase.COMBAT
+	field_encounter = null
 
 
 func _skeleton_allies(enemy: EnemyState) -> Array[EnemyState]:
@@ -176,6 +239,8 @@ func finish_skeleton_duel(now_ms: int) -> int:
 	if duel.phase not in [ProfessorDuel.Phase.VICTORY, ProfessorDuel.Phase.DEFEAT]:
 		return -1
 	world.player.hp = duel.player_hp
+	if _field_encounters:
+		world.player.stamina_spent = maxi(0, duel.player_stamina_max - duel.player_stamina)
 	var gained := 0
 	for slot in range(duel.opponents.size()):
 		var enemy := duel.opponents[slot]

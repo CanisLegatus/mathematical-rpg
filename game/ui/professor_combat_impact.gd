@@ -17,6 +17,7 @@ const BLOOD_LIGHT := Color("#ff4c61")
 const BLOOD_EDGE := Color("#491321")
 const DUST := Color("#c2a789")
 const SOUNDS := {
+	&"launch": preload("res://assets/sfx/force-release.wav"),
 	&"palm": preload("res://assets/sfx/professor-book.wav"),
 	&"book": preload("res://assets/sfx/professor-book.wav"),
 	&"blade": preload("res://assets/sfx/professor-blade.wav"),
@@ -73,7 +74,7 @@ func strike(point: Vector2, incoming: Vector2, kind: StringName, strength: float
 	if _sound != null and SOUNDS.has(kind):
 		_sound.stream = SOUNDS[kind]
 		_sound.volume_db = linear_to_db(clampf(contact.strength, 0.4, 1.0)) - 3.0
-		_sound.pitch_scale = _rng.randf_range(0.97, 1.04)
+		_sound.pitch_scale = (1.09 if contact.forward.x > 0 else 0.92) if kind == &"launch" else _rng.randf_range(0.97, 1.04)
 		_sound.play()
 	set_process(true)
 	queue_redraw()
@@ -109,6 +110,7 @@ func _lifetime(kind: StringName) -> float:
 		&"bone": return 0.49
 		&"dodge", &"miss": return 0.26
 		&"force", &"counter": return 0.54
+		&"launch": return 0.23
 		&"absorb": return 0.38
 		&"reflect": return 0.35
 		&"blood": return 0.56
@@ -132,6 +134,7 @@ func _spawn_motes(c: Contact) -> void:
 		&"steel_bash": count = 16
 		&"bone": count = 8
 		&"force": count = 24
+		&"launch": count = 11
 		&"absorb": count = 16
 		&"reflect": count = 13
 		&"blood": count = 6 if c.strength > 1.1 else 4
@@ -156,6 +159,11 @@ func _spawn_motes(c: Contact) -> void:
 				heading = -c.forward
 				angle *= 1.5
 				m.tint = AMBER if i % 2 == 0 else IVORY
+			&"launch":
+				angle *= 0.56
+				fast = _rng.randf_range(145.0, 320.0)
+				m.tint = [BLUE, IVORY, TEAL][i % 3]
+				m.shard = true
 			&"force", &"counter":
 				angle = _rng.randf_range(-PI, PI)
 				m.tint = [BLUE, IVORY, TEAL][i % 3] if c.kind == &"counter" else [DEEP_BLUE, BLUE, IVORY][i % 3]
@@ -221,6 +229,9 @@ func _spawn_motes(c: Contact) -> void:
 				m.drift = -_rng.randf_range(22.0, 55.0) * scale_now
 			&"absorb":
 				m.birth *= 0.65
+			&"launch":
+				m.birth *= 0.30
+				m.drift *= 0.25
 		c.motes.append(m)
 
 
@@ -248,6 +259,15 @@ func _draw_contact(c: Contact) -> void:
 		&"block":
 			_bloom(p, (10.0 + speed * 10.0) * u, AMBER, alpha * 0.60)
 			_guard(p, -f, u * (1.0 + speed * 0.20), alpha)
+		&"launch":
+			var burst := maxf(0.0, 1.0 - c.age / 0.1)
+			_bloom(p + f * 4.0 * u, (9.0 + 14.0 * speed) * u, TEAL, alpha * 0.75)
+			_ellipse(p, f, (6.0 + 29.0 * speed) * u, 0.39, BLUE, alpha * 0.95, 1.65 * u)
+			var side := f.orthogonal()
+			var points := PackedVector2Array([p - f * 3.0 * u, p + side * 4.0 * u,
+				p + f * (23.0 + 8.0 * speed) * u, p - side * 4.0 * u])
+			draw_colored_polygon(points, Color(IVORY, burst * burst * 0.82))
+			_burst_rays(p + f * 4.0 * u, f, 5, (8.0 + 26.0 * speed) * u, alpha * 0.62, TEAL)
 		&"force":
 			_bloom(p, (23.0 + speed * 29.0) * u, BLUE, alpha * 0.90)
 			_ellipse(p + f * speed * 10.0 * u, f, (8.0 + speed * 61.0) * u, 0.64, BLUE, alpha * 0.66, 3.0 * u)

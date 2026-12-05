@@ -133,6 +133,7 @@ func _run() -> void:
 
 
 func _enter() -> void:
+	_game._enable_field_encounters = false
 	_game._seed_input.text = "42"
 	_game._start()
 	var world: WorldState = _game._turns.world

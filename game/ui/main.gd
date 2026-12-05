@@ -74,6 +74,10 @@ var _object_view: ObjectInteraction
 var _professor_dialogue: ProfessorDialogue
 var _professor_arena: ProfessorArena
 var _professor_button: Button
+var _field_panel: FieldEncounterPanel
+var _presented_encounter: FieldEncounter
+var _escape_animating := false
+var _enable_field_encounters := true
 
 
 func _ready() -> void:
@@ -200,11 +204,25 @@ func _build_exploration() -> void:
 	_dungeon_view.tile_tapped.connect(_route_to)
 	_dungeon_view.camera_manipulated.connect(_cancel_route)
 	_dungeon_view.door_strike_finished.connect(_finish_door_strike)
+	_field_panel = FieldEncounterPanel.new()
+	_game.add_child(_field_panel)
+	_field_panel.set_anchors_and_offsets_preset(PRESET_CENTER_BOTTOM)
+	_field_panel.anchor_left = 0.06
+	_field_panel.anchor_right = 0.94
+	_field_panel.offset_left = 0
+	_field_panel.offset_right = 0
+	_field_panel.offset_top = -126
+	_field_panel.offset_bottom = -18
+	_field_panel.grow_vertical = GROW_DIRECTION_BEGIN
+	_field_panel.accepted.connect(_field_accept)
+	_field_panel.flee_requested.connect(_field_flee)
+	_field_panel.submitted.connect(_field_answer)
 
 	_hud = Control.new()
 	_hud.mouse_filter = MOUSE_FILTER_IGNORE
 	_game.add_child(_hud)
 	_hud.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_game.move_child(_field_panel, -1)
 
 	_hud_chip = _overlay_button("", 72)
 	_hud_chip.tooltip_text = "Характеристики героя"
@@ -380,7 +398,7 @@ func _build_exploration() -> void:
 	_stats_grid.add_theme_constant_override("h_separation", 14)
 	_stats_grid.add_theme_constant_override("v_separation", 6)
 	details.add_child(_stats_grid)
-	for i in range(4):
+	for i in range(6):
 		var stat := DungeonStyle.label("", 14, DungeonStyle.PAPER)
 		stat.size_flags_horizontal = SIZE_EXPAND_FILL
 		_stats_grid.add_child(stat)
@@ -556,6 +574,8 @@ func _cross_current_gate() -> void:
 
 
 func _wait_turn() -> void:
+	if _escape_animating:
+		return
 	if _door_strike_pending or _turns == null or _preview_biome >= 0 or _menu.visible or not _wait_button.is_visible_in_tree():
 		return
 	_cancel_route()
@@ -679,6 +699,8 @@ func _reset_route_motion() -> void:
 
 
 func _route_to(cell: Vector2i) -> void:
+	if _escape_animating:
+		return
 	if _professor_arena.visible or _professor_dialogue.visible or _door_strike_pending or _atlas_view.visible or _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
 	var world := _turns.world
@@ -753,7 +775,8 @@ func _step_route() -> void:
 
 
 func _process(delta: float) -> void:
-	_advance_route(delta)
+	if not _escape_animating and (_turns == null or _turns.phase != TurnSystem.Phase.STANDOFF):
+		_advance_route(delta)
 
 
 func _advance_route(delta: float) -> void:
@@ -839,7 +862,7 @@ func _begin_world(world: WorldState, count: int) -> void:
 	_preview_biome = -1
 	_seed_input.release_focus()
 	_seed_input.text = ""
-	_turns = TurnSystem.new(world, ARITHMETIC, true)
+	_turns = TurnSystem.new(world, ARITHMETIC, true, _enable_field_encounters)
 	_turns.turn_count = count
 	_feedback = ""
 	_menu.hide()
@@ -878,6 +901,8 @@ func _notification(what: int) -> void:
 
 
 func _move(direction: Vector2i) -> void:
+	if _escape_animating:
+		return
 	if _professor_arena.visible or _professor_dialogue.visible or _door_strike_pending or _object_view.object != null or _atlas_view.visible:
 		return
 	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
@@ -958,11 +983,78 @@ func _round_description(result: CombatSystem.Round) -> String:
 	return " · ".join(parts)
 
 
+func _show_field_standoff(encounter: FieldEncounter) -> void:
+	if _presented_encounter == encounter:
+		return
+	_presented_encounter = encounter
+	_reset_route_motion()
+	_set_stats(false)
+	_hud.hide()
+	_toast.hide()
+	_battle.dismiss()
+	_game.show()
+	_dungeon_view.set_input_enabled(false)
+	_dungeon_view.draw_state(_turns.world, _turns.world.map.biome)
+	_field_panel.present(encounter)
+	await _dungeon_view.animate_field_encounter(encounter, _turns.world)
+	if _turns == null or _turns.field_encounter != encounter:
+		return
+	if encounter.player_initiated:
+		_field_accept()
+	else:
+		_field_panel.enable_choices(encounter)
+
+
+func _finish_field_standoff(animated: bool) -> void:
+	_presented_encounter = null
+	_field_panel.dismiss()
+	_dungeon_view.close_field_encounter(_turns.world.player.cell, animated)
+
+
+func _field_accept() -> void:
+	if _turns == null or not _turns.accept_field_combat():
+		return
+	_finish_field_standoff(false)
+	_refresh()
+
+
+func _field_flee() -> void:
+	if _turns != null and _turns.begin_field_flee(Time.get_ticks_msec()):
+		_field_panel.present_trial(_turns.field_encounter)
+
+
+func _field_answer(input: String) -> void:
+	if _turns == null:
+		return
+	var outcome := _turns.resolve_field_flee(input, Time.get_ticks_msec())
+	if outcome < 0:
+		return
+	if outcome == 0:
+		_finish_field_standoff(false)
+		_refresh()
+		return
+	_escape_animating = true
+	_finish_field_standoff(true)
+	await _dungeon_view.animate_field_escape(_turns.escape_arrival)
+	if _turns == null:
+		_escape_animating = false
+		return
+	_turns.escape_arrival.clear()
+	_escape_animating = false
+	_feedback = "Вы вырвались. Выносливость %d/%d." % [_turns.world.player.field_stamina(), _turns.world.player.field_stamina_max()]
+	_refresh()
+	_show_toast(_feedback)
+	_queue_save()
+
+
 func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 	if _turns == null or _object_view.object != null or _atlas_view.visible or _professor_dialogue.visible or _professor_arena.visible:
 		return
 	var world: WorldState = _turns.world
 	var player: PlayerState = world.player
+	if _turns.phase == TurnSystem.Phase.STANDOFF and not _door_strike_pending:
+		_show_field_standoff(_turns.field_encounter)
+		return
 	if _turns.phase == TurnSystem.Phase.FINISHED:
 		_save_timer.stop()
 		if world.global_map != null:
@@ -1020,6 +1112,8 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		var stat_values := [player.strength, player.defense, player.agility, player.intellect]
 		for i in range(stat_names.size()):
 			(_stats_grid.get_child(i) as Label).text = "%s   %d" % [stat_names[i], stat_values[i]]
+		(_stats_grid.get_child(4) as Label).text = "Выносливость   %d/%d" % [player.field_stamina(), player.field_stamina_max()]
+		(_stats_grid.get_child(5) as Label).text = "Скорость   %d" % (100 + (maxi(1, player.agility) - 1) * 7)
 		_health.max_value = player.max_hp
 		_health.value = player.hp
 		_experience.max_value = player.experience_target
@@ -1063,7 +1157,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	var key := event as InputEventKey
 	if not key.pressed:
 		return
-	if _door_strike_pending:
+	if _door_strike_pending or _escape_animating or (_turns != null and _turns.phase == TurnSystem.Phase.STANDOFF):
 		get_viewport().set_input_as_handled()
 		return
 	if _professor_arena.visible or _professor_dialogue.visible:

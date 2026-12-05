@@ -43,6 +43,8 @@ var _has_wall_caps := false
 var _accent: Texture2D
 var _edges := FieldEdges.new()
 var _actors := Node2D.new()
+var _combat_routes := FieldEncounterRoutes.new()
+var _field_approach: Tween
 var _gates := Node2D.new()
 var _door_layer := Node2D.new()
 var _kick_time := 0.0
@@ -114,6 +116,7 @@ func _ready() -> void:
 	_viewport.add_child(_residents)
 	_viewport.add_child(_mist)
 	_viewport.add_child(_door_layer)
+	_viewport.add_child(_combat_routes)
 	_viewport.add_child(_actors)
 	_viewport.add_child(_fog)
 	_viewport.add_child(_camera)
@@ -220,6 +223,59 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 			for x in range(area.position.x, area.end.x):
 				seen = seen or _fog.sees(Vector2i(x, y))
 		effect.visible = seen
+
+
+func animate_field_encounter(encounter: FieldEncounter, world: WorldState) -> Signal:
+	var focus := _tile_position(encounter.hero_cell).lerp(_tile_position(encounter.leader.cell), 0.37)
+	_camera.begin_standoff(focus)
+	var ribbons: Array[PackedVector2Array] = []
+	if _field_approach != null and _field_approach.is_running():
+		_field_approach.kill()
+	_field_approach = create_tween().set_parallel(true)
+	_field_approach.tween_interval(0.75)
+	for i in range(encounter.roster.size()):
+		var route: Array[Vector2i] = encounter.routes[i]
+		var enemy := encounter.roster[i]
+		var slot := world.enemies.find(enemy)
+		if slot < 0 or route.is_empty():
+			continue
+		var sprite := _enemy_sprites[slot]
+		var waypoint := PackedVector2Array([_tile_position(enemy.cell)])
+		for cell: Vector2i in route:
+			waypoint.append(_tile_position(cell))
+		ribbons.append(waypoint)
+		var time := float(route.size()) * 0.13
+		var stagger := minf(0.61, 0.27 + float(i) * 0.045)
+		_field_approach.tween_method(func(p: float) -> void:
+			if not is_instance_valid(sprite):
+				return
+			var index := mini(floori(p), waypoint.size() - 2)
+			sprite.position = waypoint[index].lerp(waypoint[index + 1], p - index)
+			var cell_step := route[mini(index, route.size() - 1)]
+			sprite.visible = _fog.sees(cell_step)
+			if sprite.has_meta(&"woodcut_shield") and _shield_frames.size() >= 4:
+				sprite.texture = _shield_frames[[1, 3, 2, 3][floori(p * 4.0) % 4]]
+		, 0.0, float(route.size()), time).set_delay(stagger)
+		_field_approach.tween_callback(func() -> void:
+			if is_instance_valid(sprite):
+				_targets[sprite] = waypoint[-1]
+				if sprite.has_meta(&"woodcut_shield"):
+					sprite.texture = _shield_frames[0]
+		).set_delay(stagger + time)
+	_combat_routes.show_routes(ribbons)
+	return _field_approach.finished
+
+
+func close_field_encounter(hero_location: Vector2i, animate_camera: bool) -> void:
+	_combat_routes.clear()
+	_camera.end_standoff(_tile_position(hero_location), animate_camera)
+
+
+func animate_field_escape(path: Array[Vector2i]) -> Signal:
+	var fling := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	for cell: Vector2i in path:
+		fling.tween_property(_hero, "position", _tile_position(cell), 0.135)
+	return fling.finished
 
 
 func focus_on(cell: Vector2i) -> void:

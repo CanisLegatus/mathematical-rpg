@@ -30,6 +30,8 @@ var _touches: Dictionary[int, Vector2] = {}
 var _touch_origin := Vector2.ZERO
 var _touch_panning := false
 var _touch_gesture := false
+var _standoff_motion: Tween
+var _standoff_zoom := Vector2.ZERO
 
 
 func _ready() -> void:
@@ -78,6 +80,9 @@ func cancel_pointer() -> void:
 
 
 func track_player(player_world: Vector2) -> void:
+	if _standoff_zoom != Vector2.ZERO:
+		_last_player = player_world
+		return
 	if _last_player.is_equal_approx(player_world):
 		return
 	var travel := player_world - _last_player
@@ -90,6 +95,45 @@ func track_player(player_world: Vector2) -> void:
 	if _following or from_center.x > dead_zone.x or from_center.y > dead_zone.y:
 		_follow_target = _bounded_center(player_world)
 		_following = true
+
+
+func begin_standoff(spot: Vector2) -> void:
+	cancel_pointer()
+	_following = false
+	_follow_velocity = Vector2.ZERO
+	if _standoff_motion != null and _standoff_motion.is_running():
+		_standoff_motion.kill()
+	if _standoff_zoom == Vector2.ZERO:
+		_standoff_zoom = zoom
+	var initial := zoom
+	var from := global_position
+	var lens := Vector2.ONE * minf(MAX_ZOOM * _raster, maxf(1.56 * _raster, zoom.x * 1.16))
+	_standoff_motion = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	_standoff_motion.tween_method(func(t: float) -> void:
+		zoom = initial.lerp(lens, t)
+		_set_center(from.lerp(spot, t))
+	, 0.0, 1.0, 0.40)
+
+
+func end_standoff(spot: Vector2, animated: bool) -> void:
+	if _standoff_zoom == Vector2.ZERO:
+		return
+	if _standoff_motion != null and _standoff_motion.is_running():
+		_standoff_motion.kill()
+	var target_zoom := _standoff_zoom
+	_standoff_zoom = Vector2.ZERO
+	_last_player = spot
+	if not animated:
+		zoom = target_zoom
+		_set_center(spot)
+		return
+	var initial := zoom
+	var from := global_position
+	_standoff_motion = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_standoff_motion.tween_method(func(t: float) -> void:
+		zoom = initial.lerp(target_zoom, t)
+		_set_center(from.lerp(spot, t))
+	, 0.0, 1.0, 0.33)
 
 
 func world_from_viewport(viewport_pixel: Vector2) -> Vector2:

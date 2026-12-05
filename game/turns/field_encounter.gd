@@ -1,0 +1,174 @@
+class_name FieldEncounter
+extends RefCounted
+## A paused field standoff. Routes are planned once; the view and roster
+## share that plan. No monster is added by the presentation layer.
+
+const CAPACITY := 10
+const APPROACH_LIMIT := 7
+const FLEE_COST := 3
+const FLEE_SECONDS := 5.5
+
+var leader: EnemyState
+var roster: Array[EnemyState] = []
+var routes: Array = []
+var hero_cell: Vector2i
+var player_initiated: bool
+var trial: MathEngine.Trial
+var paid := false
+var flee_difficulty := 1
+var _world: WorldState
+
+
+func _init(world: WorldState, attacker: EnemyState, initiated_by_player: bool) -> void:
+	_world = world
+	leader = attacker
+	hero_cell = world.player.cell
+	player_initiated = initiated_by_player
+	roster.append(leader)
+	var still: Array[Vector2i] = []
+	routes.append(still)
+	_find_reinforcements()
+
+
+func stamina_left() -> int:
+	return _world.player.field_stamina()
+
+
+func can_flee() -> bool:
+	return not player_initiated and trial == null and stamina_left() > 0 and not retreat_path().is_empty()
+
+
+func begin_flee(arithmetic: MathEngine, now_ms: int) -> bool:
+	if not can_flee():
+		return false
+	var maximum := _world.player.field_stamina_max()
+	var before := stamina_left()
+	_world.player.stamina_spent += mini(before, FLEE_COST)
+	paid = true
+	# Difficulty uses strength left at the decision, rather than total health.
+	flee_difficulty = clampi(2 + roundi(9.0 * (1.0 - float(before) / float(maximum))), 2, 11)
+	trial = arithmetic.begin(flee_difficulty, FLEE_SECONDS, now_ms)
+	return true
+
+
+func advance_foes() -> void:
+	# Positions were reserved during planning. Changing them only on resolution
+	# lets the map view animate from the original authoritative cells.
+	for i in range(roster.size()):
+		var path: Array[Vector2i] = routes[i]
+		if not path.is_empty():
+			roster[i].cell = path[-1]
+
+
+func _find_reinforcements() -> void:
+	var sector := _world.map
+	var occupied := _world.traversal_occupancy()
+	occupied[hero_cell] = true
+	for gate: Vector2i in sector.portals:
+		occupied[gate] = true
+	var candidates: Array[EnemyState] = []
+	for enemy: EnemyState in _world.enemies:
+		if enemy == leader or enemy.hp <= 0 or enemy.profile not in [_world.regular_profile, _world.elite_profile]:
+			continue
+		var distance := (enemy.cell - hero_cell).abs()
+		if maxi(distance.x, distance.y) <= APPROACH_LIMIT:
+			candidates.append(enemy)
+	candidates.sort_custom(func(a: EnemyState, b: EnemyState) -> bool:
+		var da := (a.cell - hero_cell).length_squared()
+		var db := (b.cell - hero_cell).length_squared()
+		return da < db or (da == db and sector.index(a.cell) < sector.index(b.cell)))
+	for enemy: EnemyState in candidates:
+		if roster.size() >= CAPACITY:
+			break
+		var path := _approach(enemy.cell, occupied)
+		if path.is_empty():
+			# Already beside the clash. Walls/doors and diagonal corners
+			# still separate actors even at a one-tile geometric distance.
+			if not sector.can_step(enemy.cell, hero_cell, occupied, true):
+				continue
+		else:
+			occupied[path[-1]] = true
+		roster.append(enemy)
+		routes.append(path)
+
+
+func _approach(start: Vector2i, occupied: Dictionary) -> Array[Vector2i]:
+	var sector := _world.map
+	var path: Array[Vector2i] = []
+	var visited := {start: start}
+	var depth := {start: 0}
+	var pending: Array[Vector2i] = [start]
+	var cursor := 0
+	var best := start
+	var initial := (start - hero_cell).length_squared()
+	var best_distance := initial
+	var connected := sector.can_step(start, hero_cell, occupied, true)
+	var local := occupied.duplicate()
+	local.erase(start)
+	while cursor < pending.size():
+		var at := pending[cursor]
+		cursor += 1
+		var steps: int = depth[at]
+		if steps >= APPROACH_LIMIT:
+			continue
+		for direction: Vector2i in DungeonMap.MOVE_DIRECTIONS:
+			var to := at + direction
+			# A wall, shut door or blocked corner is never a route.
+			if visited.has(to) or not sector.can_step(at, to, local):
+				continue
+			visited[to] = at
+			depth[to] = steps + 1
+			pending.append(to)
+			var range_squared := (to - hero_cell).length_squared()
+			if sector.can_step(to, hero_cell, local, true):
+				connected = true
+			if range_squared < best_distance and range_squared <= 8:
+				best_distance = range_squared
+				best = to
+	if not connected:
+		# A third row may queue outside the ring, but can only reinforce
+		# when it really shares a walkable approach to the engagement.
+		for tile: Vector2i in visited:
+			if (tile - hero_cell).length_squared() <= 8 and _world._visible_from(hero_cell, tile):
+				connected = true
+				break
+	if not connected or best == start:
+		return path
+	while best != start:
+		path.push_front(best)
+		best = visited[best]
+	return path
+
+
+func retreat_path() -> Array[Vector2i]:
+	var sector := _world.map
+	var occupied := _world.traversal_occupancy()
+	for i in range(routes.size()):
+		var reserved: Array[Vector2i] = routes[i]
+		if not reserved.is_empty():
+			occupied[reserved[-1]] = true
+	for portal: Vector2i in sector.portals:
+		occupied[portal] = true
+	occupied[sector.exit] = true
+	var result: Array[Vector2i] = []
+	var best := -INF
+	var initial_range := (hero_cell - leader.cell).length_squared()
+	for direction: Vector2i in DungeonMap.MOVE_DIRECTIONS:
+		var near := hero_cell + direction
+		if not sector.can_step(hero_cell, near, occupied) or (near - leader.cell).length_squared() <= initial_range:
+			continue
+		for stride: Vector2i in [Vector2i.ZERO, direction]:
+			var far := near + stride
+			if far != near and not sector.can_step(near, far, occupied):
+				continue
+			var distance := (far - leader.cell).length_squared()
+			var nearest := 999
+			for i in range(roster.size()):
+				var path: Array[Vector2i] = routes[i]
+				var cell := roster[i].cell if path.is_empty() else path[-1]
+				nearest = mini(nearest, (far - cell).length_squared())
+			var score := float(distance) + float(nearest) * 2.0 + (3.0 if far != near else 0.0)
+			if score > best:
+				best = score
+				result.assign([near] if far == near else [near, far])
+	return result

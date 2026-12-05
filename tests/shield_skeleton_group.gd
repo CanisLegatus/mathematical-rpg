@@ -22,6 +22,7 @@ func _run() -> void:
 	game._save_path = "user://shield-group-test-%d.save" % Time.get_ticks_usec()
 	root.add_child(game)
 	await process_frame
+	game._enable_field_encounters = false
 	game._seed_input.text = "42"
 	game._start()
 	var world: WorldState = game._turns.world

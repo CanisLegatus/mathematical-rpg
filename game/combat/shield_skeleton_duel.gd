@@ -4,6 +4,8 @@ extends ProfessorDuel
 ## The inherited "professor" event slot names the opponent, not this archetype.
 
 const BLOCKADE_EVERY := 3
+const MAX_OPPONENTS := 10
+const PLAYER_SLOT := -1
 
 var enemy_state: EnemyState
 var _ordinary_since_charge := 0
@@ -12,6 +14,12 @@ var opponents: Array[EnemyState] = []
 var selected_slot := 0
 var _active_slot := 0
 var _slots: Array[Dictionary] = []
+var initiative_enabled := false
+var opening_player_hp := 0
+var opening_player_stamina := 0
+var _initiative: BattleInitiative
+var _turn_actor_slot := PLAYER_SLOT
+var _turn_index := 0
 
 
 func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int = 1,
@@ -31,13 +39,78 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 	last_message = "Щитоносец перехватывает меч."
 	opponents.append(enemy)
 	for ally: EnemyState in allies:
-		if opponents.size() < 3 and ally != null and ally.hp > 0 and not opponents.has(ally):
+		if opponents.size() < MAX_OPPONENTS and ally != null and ally.hp > 0 and not opponents.has(ally):
 			opponents.append(ally)
 	for foe: EnemyState in opponents:
 		_slots.append({"hp": foe.hp, "guard": false, "charge": false, "ordinary": 0, "rebuild": false})
 	if is_group():
-		last_message = "Три щитоносца преграждают проход." if opponents.size() == 3 else "Два щитоносца преграждают проход."
+		match opponents.size():
+			2: last_message = "Два щитоносца преграждают проход."
+			3: last_message = "Три щитоносца преграждают проход."
+			_: last_message = "Щитоносцы преграждают проход · %d врагов." % opponents.size()
 	event_log.assign([last_message])
+
+
+func begin_initiative(mode: StringName, spent_stamina := 0) -> void:
+	# Legacy/test constructors still use round-based turns until the real field
+	# entry point explicitly opts in. Beginning twice never grants bonus turns.
+	if initiative_enabled:
+		return
+	initiative_enabled = true
+	player_stamina = clampi(player_stamina_max - spent_stamina, 0, player_stamina_max)
+	opening_player_stamina = player_stamina
+	opening_player_hp = player_hp
+	var speeds: Array[int] = []
+	for foe in opponents:
+		speeds.append(foe.profile.combat_speed)
+	_initiative = BattleInitiative.new(100 + (_agility - 1) * 7, speeds, mode)
+	var notes: Array[String] = []
+	_run_until_player(notes)
+	_record(notes)
+
+
+func upcoming_turns(limit: int = 7) -> Array[int]:
+	var turns: Array[int] = []
+	if not initiative_enabled or limit <= 0 or phase in [Phase.VICTORY, Phase.DEFEAT]:
+		return turns
+	turns.append(_turn_actor_slot)
+	turns.append_array(_initiative.peek(_living_slots(), limit - 1))
+	return turns
+
+
+func current_turn_slot() -> int:
+	return _turn_actor_slot
+
+
+func _living_slots() -> Array[bool]:
+	var alive: Array[bool] = [player_hp > 0]
+	for slot in range(opponents.size()):
+		alive.append(hp_at(slot) > 0)
+	return alive
+
+
+func _run_until_player(notes: Array[String]) -> void:
+	while not _check_finished(notes):
+		var next_slot := _initiative.consume(_living_slots())
+		_turn_actor_slot = next_slot
+		_turn_index += 1
+		if next_slot == PLAYER_SLOT:
+			_load_living_target()
+			phase = Phase.CHOOSE
+			return
+		assert(next_slot >= 0)
+		_load_slot(next_slot)
+		_perform_enemy_turn(notes)
+	_load_living_target()
+
+
+func _load_living_target() -> void:
+	if hp_at(selected_slot) <= 0:
+		for slot in range(opponents.size()):
+			if hp_at(slot) > 0:
+				selected_slot = slot
+				break
+	_load_slot(selected_slot)
 
 
 func is_group() -> bool:
@@ -79,10 +152,25 @@ func _event(actor: String, kind: String, extra: Dictionary = {}) -> void:
 		extra = extra.duplicate()
 		extra["enemy_slot"] = _active_slot
 		extra["target_alive"] = professor_hp > 0
+	if initiative_enabled:
+		extra = extra.duplicate()
+		extra["enemy_slot"] = _active_slot
+		extra["turn_actor_slot"] = _turn_actor_slot
+		extra["turn_index"] = _turn_index
+		var horizon: Array[int] = [_turn_actor_slot]
+		if player_hp > 0 and _has_living_enemy():
+			horizon.append_array(_initiative.peek(_living_slots(), 6))
+		extra["upcoming_turns"] = horizon
 	super(actor, kind, extra)
 
 
 func _enemy_turn(notes: Array[String]) -> void:
+	if initiative_enabled:
+		_run_until_player(notes)
+		player_guarding = false
+		if phase == Phase.CHOOSE:
+			round_number += 1
+		return
 	if _check_finished(notes):
 		return
 	if not is_group():
@@ -95,12 +183,7 @@ func _enemy_turn(notes: Array[String]) -> void:
 				continue
 			_load_slot(slot)
 			_perform_enemy_turn(notes)
-		if hp_at(selected_slot) <= 0:
-			for slot in range(opponents.size()):
-				if hp_at(slot) > 0:
-					selected_slot = slot
-					break
-		_load_slot(selected_slot)
+		_load_living_target()
 	_finish_round(notes)
 
 
@@ -187,6 +270,13 @@ func _spell_hit(source: String, notes: Array[String], timed_out := false) -> voi
 	if interrupted:
 		notes.append("Блокада сорвана.")
 	_finish_spell(notes)
+
+
+func _has_living_enemy() -> bool:
+	for slot in range(opponents.size()):
+		if hp_at(slot) > 0:
+			return true
+	return false
 
 
 func _check_finished(notes: Array[String]) -> bool:

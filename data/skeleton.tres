@@ -10,4 +10,5 @@ health = 9
 damage = 5
 detection = 6
 challenge_modifier = 0
+combat_speed = 100
 experience = 8
