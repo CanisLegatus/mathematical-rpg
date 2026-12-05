@@ -532,7 +532,9 @@ func frame_inventory_window(window_height: float) -> void:
 	_inventory_camera = true
 	_camera.set_process(false)
 	var base_zoom := _camera.exploration_zoom(_inventory_start_zoom)
-	var lens := minf(ExplorationCamera.MAX_ZOOM * RASTER, base_zoom.x * 1.24) if window_height >= 125.0 else base_zoom.x
+	var lens := base_zoom.x
+	if window_height >= 125.0:
+		lens = maxf(base_zoom.x, minf(ExplorationCamera.AUTO_MAX_ZOOM * RASTER, base_zoom.x * 1.24))
 	var zoom_from := _camera.zoom
 	var offset_from := _camera.offset
 	var desired_y := (window_height * 0.68) * float(_viewport.size.y) / size.y

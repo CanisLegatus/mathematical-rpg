@@ -67,6 +67,22 @@ func _run() -> void:
 	_check(_taps.size() == 1, "two-finger contact without zoom is not a tap")
 
 	_reset()
+	_touch(0, CENTER - Vector2(32, 0), true)
+	_touch(1, CENTER + Vector2(32, 0), true)
+	_drag_touch(0, CENTER - Vector2(165, 0))
+	_drag_touch(1, CENTER + Vector2(165, 0))
+	_check(is_equal_approx(_camera.zoom.x, 1.8 * 1.35), "a real two-finger gesture reaches the new 35% higher maximum")
+	_check(_camera.world_from_viewport(CENTER).is_equal_approx(START), "maximum pinch keeps its world anchor")
+	_touch(1, CENTER + Vector2(165, 0), false)
+	_touch(0, CENTER - Vector2(165, 0), false)
+	var manual_max := _camera.zoom
+	_camera.begin_standoff(START)
+	await create_timer(0.45).timeout
+	_check(is_equal_approx(_camera.zoom.x, 1.8), "the standoff still frames the other fighters at the original cinematic cap")
+	_camera.end_standoff(START, false)
+	_check(_camera.zoom.is_equal_approx(manual_max), "leaving a standoff restores the new manual maximum")
+
+	_reset()
 	_mouse(CENTER, MOUSE_BUTTON_LEFT, true, InputEvent.DEVICE_ID_EMULATION)
 	_mouse(CENTER, MOUSE_BUTTON_LEFT, false, InputEvent.DEVICE_ID_EMULATION)
 	_check(_taps.size() == 1, "emulated mouse pair is ignored")

@@ -8,7 +8,8 @@ const TAP_SLOP := 8.0
 const DEAD_ZONE_FRACTION := 0.32
 const FOLLOW_RESPONSE := 7.0
 const MIN_ZOOM := 0.72
-const MAX_ZOOM := 1.8
+const MAX_ZOOM := 2.43
+const AUTO_MAX_ZOOM := 1.8
 const WHEEL_ZOOM := 1.12
 const MAP_MARGIN := 24.0
 const MANUAL_GRACE_MS := 780
@@ -51,7 +52,7 @@ func exploration_zoom(before_overlay: Vector2) -> Vector2:
 
 
 func set_default_zoom(value: float) -> void:
-	var next := clampf(value, MIN_ZOOM, MAX_ZOOM)
+	var next := clampf(value, MIN_ZOOM, AUTO_MAX_ZOOM)
 	if is_equal_approx(next, _default_zoom):
 		return
 	_default_zoom = next
@@ -111,7 +112,7 @@ func begin_standoff(spot: Vector2) -> void:
 		_standoff_zoom = zoom
 	var initial := zoom
 	var from := global_position
-	var lens := Vector2.ONE * minf(MAX_ZOOM * _raster, maxf(1.56 * _raster, zoom.x * 1.16))
+	var lens := Vector2.ONE * minf(AUTO_MAX_ZOOM * _raster, maxf(1.56 * _raster, zoom.x * 1.16))
 	_standoff_motion = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	_standoff_motion.tween_method(func(t: float) -> void:
 		zoom = initial.lerp(lens, t)
