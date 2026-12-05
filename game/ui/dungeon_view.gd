@@ -8,6 +8,9 @@ signal door_strike_finished
 const CELL := 32
 const MIN_VIEWPORT := Vector2(280, 416)
 const HERO: Texture2D = preload("res://assets/hero.png")
+const WOODCUT_HERO := "res://assets/woodcut/hero/field_"
+const WOODCUT_SKELETON := "res://assets/woodcut/skeleton/field"
+const WOODCUT_MENTOR := "res://assets/woodcut/professor/mentor_field.png"
 const FOE: Texture2D = preload("res://assets/skeleton.png")
 const ELITE: Texture2D = preload("res://assets/elite.png")
 const ART_CELL := 128
@@ -52,6 +55,10 @@ var _goal := Line2D.new()
 var _stairs := Sprite2D.new()
 var _hero := Sprite2D.new()
 var _hero_rest_scale := Vector2.ONE
+var _hero_frames: Array[Texture2D] = []
+var _shield_frames: Array[Texture2D] = []
+var _walking_phase := 0.0
+var _last_hero_visual := Vector2.ZERO
 var _enemy_sprites: Array[Sprite2D] = []
 var _decorations := Node2D.new()
 var _objects := Node2D.new()
@@ -129,6 +136,18 @@ func _ready() -> void:
 	_hero.texture = _region(_field_art, 0, 0, ART_CELL) if _field_art != null else HERO
 	if _field_art != null:
 		_hero.scale = Vector2.ONE * ART_SCALE
+	var chosen_hero := _load_art(WOODCUT_HERO + "idle.png")
+	if chosen_hero != null:
+		_hero_frames = _walk_frames(chosen_hero, WOODCUT_HERO + "walk_1.png", WOODCUT_HERO + "walk_2.png")
+		var passing := _load_art(WOODCUT_HERO + "walk_passing.png")
+		_hero_frames.append(passing if passing != null else chosen_hero)
+		_hero.texture = chosen_hero
+		_hero.scale = Vector2.ONE * float(CELL) / chosen_hero.get_width()
+	var chosen_shield := _load_art(WOODCUT_SKELETON + ".webp")
+	if chosen_shield != null:
+		_shield_frames = _walk_frames(chosen_shield, WOODCUT_SKELETON + "_walk_1.webp", WOODCUT_SKELETON + "_walk_2.webp")
+		var passing := _load_art(WOODCUT_SKELETON + "_pass.webp")
+		_shield_frames.append(passing if passing != null else chosen_shield)
 	_hero_rest_scale = _hero.scale
 	_hero.modulate = Color.WHITE
 	_actors.add_child(_hero)
@@ -210,6 +229,12 @@ func focus_on(cell: Vector2i) -> void:
 	_camera.reset_to(target, Rect2(Vector2.ZERO, Vector2(_last_map.size * CELL)))
 
 
+func _walk_frames(idle: Texture2D, left_path: String, right_path: String) -> Array[Texture2D]:
+	var left := _load_art(left_path)
+	var right := _load_art(right_path)
+	return [idle, left if left != null else idle, right if right != null else idle]
+
+
 func _process(delta: float) -> void:
 	if _kick_time > 0.0:
 		_kick_time = maxf(0.0, _kick_time - delta)
@@ -217,6 +242,23 @@ func _process(delta: float) -> void:
 			_apply_impact_frame(_kick_time / RAM_RECOIL_SECONDS)
 		else:
 			_clear_ram_impact()
+	# Front-facing drawn poses, driven by real travel rather than tap events.
+	# Diagonals and continuous routes use the same pace and never rotate the art.
+	var travel := _hero.position.distance_to(_last_hero_visual)
+	var moving := travel > 0.02 and travel <= float(CELL)
+	_last_hero_visual = _hero.position
+	if not _hero_frames.is_empty():
+		_walking_phase = fposmod(_walking_phase + travel / 10.0, 4.0) if moving else 0.0
+		_hero.texture = _hero_frames[[1, 3, 2, 3][int(_walking_phase)] if moving else 0]
+	if not _shield_frames.is_empty():
+		for actor: Sprite2D in _enemy_sprites:
+			if actor.visible and actor.has_meta(&"woodcut_shield"):
+				var destination: Vector2 = _targets.get(actor, actor.position)
+				var remainder := actor.position.distance_to(destination)
+				var frame := 0
+				if _motions.has(actor) and remainder > 0.7:
+					frame = [2, 3, 1, 3][floori(remainder / 8.0) % 4]
+				actor.texture = _shield_frames[frame]
 	_marker.position = _hero.position
 	_camera.track_player(_hero.position)
 	_mist.track(_hero.position)
@@ -397,10 +439,12 @@ func _rebuild(world: WorldState) -> void:
 		if map.biome == RoomCatalog.Biome.SPACEX and not glow_bank.has(object.kind):
 			glow_bank[object.kind] = _make_glow(SPACE_TONES[object.kind])
 		_place_object(object, glow_bank.get(object.kind, glow))
-	if map.mentor_cell != ExplorationMap.INVALID and ResourceLoader.exists("res://assets/professor/mentor_field.png"):
+	if map.mentor_cell != ExplorationMap.INVALID:
 		var mentor := Sprite2D.new()
 		mentor.name = "ProfessorZhulben"
-		mentor.texture = load("res://assets/professor/mentor_field.png") as Texture2D
+		mentor.texture = _load_art(WOODCUT_MENTOR)
+		if mentor.texture == null:
+			mentor.texture = _load_art("res://assets/professor/mentor_field.png")
 		mentor.scale = Vector2.ONE * (float(CELL) / mentor.texture.get_width())
 		mentor.position = _tile_position(map.mentor_cell)
 		mentor.set_meta(&"cell", map.mentor_cell)
@@ -451,7 +495,12 @@ func _rebuild(world: WorldState) -> void:
 	_enemy_sprites.clear()
 	for enemy in world.enemies:
 		var sprite := Sprite2D.new()
-		if _field_art != null:
+		if not _shield_frames.is_empty() and map.biome == RoomCatalog.Biome.STARTER \
+				and enemy.profile in [world.regular_profile, world.elite_profile]:
+			sprite.texture = _shield_frames[0]
+			sprite.scale = Vector2.ONE * float(CELL) / sprite.texture.get_width()
+			sprite.set_meta(&"woodcut_shield", true)
+		elif _field_art != null:
 			sprite.texture = _region(_field_art, 2 if enemy.elite else 1, 0, ART_CELL)
 			sprite.scale = Vector2.ONE * ART_SCALE
 		else:

@@ -1,45 +1,39 @@
 class_name ProfessorAnimator
 extends Control
-## Attacks use painted poses. Idle deforms the same approved resting art with an
-## anchored mesh, so breathing and grip shifts stay continuous between frames.
+## Living Woodcut painted keyframes on a shared foot anchor. Arena contact
+## and release still use the existing combat clock and signals.
 
 signal impact(state: StringName)
 signal force_released(state: StringName)
 signal finished(state: StringName)
 
-const BOOK_SHEET := "res://assets/professor/character-book.png"
-const CAST_SHEET := "res://assets/professor/character-cast.png"
-const REACTION_SHEET := "res://assets/professor/character-reactions.png"
+const BOOK_SHEET := "res://assets/woodcut/professor/book.webp"
+const CAST_SHEET := "res://assets/woodcut/professor/cast.webp"
+const SUPPORT_SHEET := "res://assets/woodcut/professor/support.webp"
 const CELL := Vector2(448.0, 448.0)
-const FOOT := Vector2(272.0, 416.0)
+const FOOT := Vector2(252.0, 416.0)
 const BOOK_DWELL := [0.105, 0.070, 0.125, 0.048, 0.083, 0.140, 0.095, 0.080]
 const CAST_DWELL := [0.165, 0.140, 0.180, 0.100, 0.110, 0.180, 0.110, 0.095]
 const WEAK_DWELL := [0.145, 0.120, 0.155, 0.115, 0.075, 0.180, 0.110, 0.085]
-const RECOVER := [0, 1, 2, 3, 4, 5, 1, 0]
+const BOOK_SEQUENCE := [0, 1, 2, 2, 3, 4, 1, 0]
+const CAST_SEQUENCE := [0, 1, 2, 2, 3, 3, 2, 0]
 const PALE_BLUE := Color("#daefff")
 const BLUE := Color("#5bbafc")
 const GOLD := Color("#f6c883")
 const FORCE_FLIGHT := 0.16
 const IDLE_PERIOD := 4.8
-const IDLE_GRID_X := [128, 144, 158, 172, 186, 198, 208, 218, 228, 238, 248, 260, 276, 292, 304]
-const IDLE_GRID_Y := [16, 29, 42, 56, 70, 84, 98, 112, 124, 136, 148, 160, 172, 184, 197, 212, 228, 246, 268, 292, 322, 351, 382, 407, 430]
 
 var book_advance := 0.0
 var manual_force_impact := false
 
 var _book: Texture2D
 var _cast: Texture2D
-var _reaction: Texture2D
+var _support: Texture2D
 var _state: StringName = &"idle"
 var _frame := 0
 var _frame_time := 0.0
 var _clock := 0.0
 var _idle_clock := 0.0
-var _idle_vertices := PackedVector2Array()
-var _idle_uvs := PackedVector2Array()
-var _idle_indices := PackedInt32Array()
-var _idle_points := PackedVector2Array()
-var _idle_colors := PackedColorArray([Color.WHITE])
 var _effect_age := 2.0
 var _hold := false
 var _contact_hold := 0.0
@@ -49,20 +43,14 @@ var _has_started := false
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	for p in [BOOK_SHEET, CAST_SHEET, REACTION_SHEET]:
-		if not ResourceLoader.exists(p):
-			continue
-		var art := load(p) as Texture2D
-		match p:
-			BOOK_SHEET: _book = art
-			CAST_SHEET: _cast = art
-			REACTION_SHEET: _reaction = art
-	if _reaction != null:
-		_build_idle_mesh()
+	_book = load(BOOK_SHEET) as Texture2D
+	_cast = load(CAST_SHEET) as Texture2D
+	_support = load(SUPPORT_SHEET) as Texture2D
 
 
 func play(state: StringName, hold_at_windup: bool = false) -> void:
-	if state not in [&"idle", &"book", &"cast", &"weak_cast", &"guard", &"hurt"]:
+	if state not in [&"idle", &"book", &"cast", &"weak_cast", &"guard", &"hurt", &"dodge",
+			&"absorb", &"reflect", &"charge", &"heal", &"rest", &"down"]:
 		state = &"idle"
 	# Don't re-wind a held pose if a refreshed HUD repeats the same request.
 	if state == _state and hold_at_windup and _hold:
@@ -95,6 +83,13 @@ func _dwell() -> Array:
 		&"weak_cast": return WEAK_DWELL
 		&"guard": return [0.09, 0.35, 0.14]
 		&"hurt": return [0.08, 0.14, 0.16]
+		&"dodge": return [0.05, 0.20, 0.12]
+		&"absorb": return [0.05, 0.24, 0.15]
+		&"reflect": return [0.10, 0.16, 0.15]
+		&"charge": return [0.11, 0.38, 0.13]
+		&"heal": return [0.08, 0.22, 0.10]
+		&"rest": return [0.08, 0.25, 0.13]
+		&"down": return [0.11]
 	return []
 
 
@@ -107,7 +102,7 @@ func _process(delta: float) -> void:
 	_effect_age += delta
 	if not manual_force_impact and _state in [&"cast", &"weak_cast"] and _frame >= 4 and _effect_age >= FORCE_FLIGHT:
 		_send_impact()
-	if _state != &"idle":
+	if _state != &"idle" and not (_state == &"down" and _frame >= 1):
 		var dwell := _dwell()
 		var frame_delta := maxf(0.0, delta - _contact_hold)
 		_contact_hold = maxf(0.0, _contact_hold - delta)
@@ -126,6 +121,10 @@ func _process(delta: float) -> void:
 					else:
 						force_released.emit(_state)
 				if _frame >= dwell.size():
+					if _state == &"down":
+						_frame = 1
+						finished.emit(_state)
+						break
 					var playing := _state
 					if not manual_force_impact and playing in [&"cast", &"weak_cast"]:
 						_send_impact()
@@ -176,19 +175,30 @@ func book_displacement() -> float:
 
 
 func _draw() -> void:
-	var pose := _frame
+	var pose := 0
 	var sheet := _book
-	if _state in [&"cast", &"weak_cast"]:
-		sheet = _cast if _cast != null else _book
-		pose = RECOVER[mini(_frame, RECOVER.size() - 1)]
-	elif _state in [&"guard", &"hurt"] and _reaction != null:
-		sheet = _reaction
-		pose = ([1, 2, 1] if _state == &"guard" else [3, 4, 5])[_frame]
-	elif _state == &"idle" and _reaction != null:
-		sheet = _reaction
-		pose = 0
-	else:
-		pose = RECOVER[mini(_frame, RECOVER.size() - 1)]
+	match _state:
+		&"book":
+			pose = BOOK_SEQUENCE[_frame]
+		&"cast", &"weak_cast":
+			sheet = _cast
+			pose = CAST_SEQUENCE[_frame]
+		&"guard":
+			pose = [1, 5, 1][_frame]
+		&"hurt":
+			pose = [6, 6, 1][_frame]
+		&"dodge", &"absorb", &"reflect", &"charge", &"heal", &"rest":
+			if _frame == 2:
+				pose = 1
+			elif _state in [&"dodge", &"absorb", &"reflect"]:
+				sheet = _cast
+				pose = {&"dodge":6, &"absorb":5, &"reflect":4}[_state]
+			else:
+				sheet = _support
+				pose = {&"charge":0, &"heal":1, &"rest":2}[_state]
+		&"down":
+			sheet = _support
+			pose = 3
 	var unit := pose_unit()
 	var base := pose_origin() - Vector2(book_displacement(), 0.0)
 	if unit <= 0.0:
@@ -201,32 +211,18 @@ func _draw() -> void:
 		var angle := TAU * float(i) / 24.0
 		shadow.append(base + Vector2(cos(angle) * 55.0, sin(angle) * 8.0) * unit)
 	draw_colored_polygon(shadow, Color(0.02, 0.035, 0.045, 0.5))
-	if _state == &"idle" and _reaction != null:
-		_draw_idle_mesh(root - FOOT * unit, unit)
-	elif sheet != null:
-		var frame_origin := Vector2(float(posmod(pose, 3)), floorf(float(pose) / 3.0)) * CELL
+	if sheet != null:
+		if _state == &"idle":
+			# Two separately painted, foot-registered idle poses. The brief
+			# look/grip shift is held rather than blurring engraved outlines.
+			var phase := _idle_clock / IDLE_PERIOD
+			pose = 1 if phase >= 0.34 and phase < 0.69 else 0
+		var frame_origin := Vector2(float(posmod(pose, 4)), floorf(float(pose) / 4.0)) * CELL
 		var region := Rect2(frame_origin, CELL)
 		var dest := Rect2(root - FOOT * unit, CELL * unit)
-		draw_texture_rect_region(sheet, dest, region)
+		draw_texture_rect_region(sheet, dest, region, Color.WHITE, false, true)
 	if _state in [&"cast", &"weak_cast", &"book"]:
 		_draw_action_markers(base, unit)
-
-
-func _build_idle_mesh() -> void:
-	# Pixel-space grid covers only reaction frame zero. UVs do not touch neighbouring
-	# poses, and the same topology is reused every frame (one canvas draw call).
-	var sheet_size := _reaction.get_size()
-	for y: float in IDLE_GRID_Y:
-		for x: float in IDLE_GRID_X:
-			var point := Vector2(x, y)
-			_idle_vertices.append(point)
-			_idle_uvs.append(point / sheet_size)
-	_idle_points.resize(_idle_vertices.size())
-	var width := IDLE_GRID_X.size()
-	for y in range(IDLE_GRID_Y.size() - 1):
-		for x in range(width - 1):
-			var a := y * width + x
-			_idle_indices.append_array(PackedInt32Array([a, a + 1, a + width, a + 1, a + width + 1, a + width]))
 
 
 static func _idle_drivers(seconds: float) -> Vector3:
@@ -237,8 +233,8 @@ static func _idle_drivers(seconds: float) -> Vector3:
 	return Vector3(breath, head * head, grip * grip)
 
 
-# Pixel-space sample of the same rig used by the renderer. The neutral pose
-# and the wrap are exact; canvas transforms are not part of this motion.
+# Legacy idle motion sampler kept for the pinned-foot regression contract.
+# The production animator now uses registered hand-drawn key poses instead.
 static func _idle_offset(point: Vector2, seconds: float) -> Vector2:
 	return _idle_deform(point, _idle_drivers(seconds))
 
@@ -265,16 +261,6 @@ static func _idle_deform(point: Vector2, pose: Vector3) -> Vector2:
 	loose_hand *= smoothstep(179.0, 211.0, point.y) * (1.0 - smoothstep(247.0, 280.0, point.y))
 	offset += Vector2(2.4, -1.6) * loose_hand * pose.z
 	return offset * pin
-
-
-func _draw_idle_mesh(origin: Vector2, unit: float) -> void:
-	var pose := _idle_drivers(_idle_clock)
-	for i in range(_idle_vertices.size()):
-		var point := _idle_vertices[i]
-		_idle_points[i] = origin + (point + _idle_deform(point, pose)) * unit
-	RenderingServer.canvas_item_add_triangle_array(
-		get_canvas_item(), _idle_indices, _idle_points, _idle_colors, _idle_uvs,
-		PackedInt32Array(), PackedFloat32Array(), _reaction.get_rid())
 
 
 func _draw_action_markers(base: Vector2, unit: float) -> void:

@@ -1,6 +1,6 @@
 class_name ShieldSkeletonAnimator
 extends Control
-## Painted parts rig. Contact timing, bone impacts and snap-back are visual;
+## Cutout woodblock rig. Contact timing, bone impacts and snap-back are visual;
 ## turn resolution and world position stay with the combat controller.
 signal impact(state: StringName)
 signal force_released(state: StringName)
@@ -9,7 +9,10 @@ signal shatter_finished
 signal wall_impact(scene_point: Vector2, incoming: Vector2)
 signal reassembly_started
 
-const PARTS := "res://assets/skeleton_combat/parts.webp"
+const PARTS := "res://assets/woodcut/skeleton/parts.webp"
+const POSES := "res://assets/woodcut/skeleton/battle-poses.webp"
+const POSE_BOX := Vector2(560, 500)
+const POSE_PIVOT := Vector2(350, 465)
 const COLUMNS := 4
 const ROWS := 5
 const JAW := 16
@@ -30,16 +33,16 @@ const CONTACT := {&"sword": 0.35, &"shield_bash": 0.29, &"ram": 0.47}
 # Painter order: cape/behind limbs, pelvis, torso, skull, front arm, held items.
 const ORDER := [3, 10, 11, 6, 7, 8, 9, 2, 1, 0, JAW, 4, 5, 12, 13]
 const HOME := [
-	Vector3(6, -324, -0.07), Vector3(9, -246, -0.12), Vector3(19, -168, 0.06), Vector3(51, -221, -0.03),
+	Vector3(-1, -320, -0.18), Vector3(9, -246, -0.12), Vector3(19, -168, 0.06), Vector3(57, -207, -0.08),
 	Vector3(-29, -243, 0.30), Vector3(-56, -208, 0.77), Vector3(42, -239, -0.11), Vector3(37, -202, 0.65),
 	Vector3(-9, -123, -0.07), Vector3(-19, -45, 0.08), Vector3(39, -112, -0.15), Vector3(55, -34, -0.22),
 	Vector3(-100, -244, -0.25), Vector3(-1, -190, -0.13),
 	Vector3(1, -242, 0.13), Vector3(33, -147, -0.11), Vector3(0, -324, -0.07),
 ]
-const HEIGHTS := [82.0, 117.0, 83.0, 204.0, 63.0, 78.0, 72.0, 76.0, 100.0, 89.0, 99.0, 86.0,
-	134.0, 113.0, 23.0, 24.0, 20.1]
-const WIDTH_CAP := [80.0, 119.0, 92.0, 144.0, 45.0, 50.0, 57.0, 49.0, 51.0, 65.0, 51.0, 58.0,
-	96.0, 111.0, 39.0, 36.0, 27.0]
+const HEIGHTS := [112.0, 117.0, 102.0, 208.0, 69.0, 78.0, 67.0, 77.0, 94.0, 106.0, 94.0, 103.0,
+	166.0, 160.0, 23.0, 24.0, 42.0]
+const WIDTH_CAP := [92.0, 108.0, 87.0, 148.0, 45.0, 53.0, 57.0, 51.0, 53.0, 60.0, 54.0, 57.0,
+	96.0, 119.0, 39.0, 36.0, 34.0]
 const BONE_GLOW := Color("#b4dbff")
 
 class Fragment:
@@ -54,6 +57,7 @@ class Fragment:
 var book_advance := 0.0
 var manual_force_impact := false
 var _sheet: Texture2D
+var _drawn_poses: Texture2D
 var _regions: Array[Rect2] = []
 var _sprite_sizes: Array[Vector2] = []
 var _fragments: Array[Fragment] = []
@@ -77,6 +81,7 @@ var _rebuilding := false
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_rng.randomize()
+	_drawn_poses = load(POSES) as Texture2D if ResourceLoader.exists(POSES) else null
 	_sheet = load(PARTS) as Texture2D if ResourceLoader.exists(PARTS) else null
 	if _sheet == null:
 		return
@@ -299,8 +304,12 @@ func _root_pose() -> Vector3:
 func _part_pose(i: int) -> Vector3:
 	if i == JAW:
 		var head := _part_pose(0)
-		var jaw := Vector2(head.x, head.y) + Vector2(-5.3, 0.1).rotated(head.z)
-		return Vector3(jaw.x, jaw.y, head.z)
+		var head_scale := _sprite_size(0).y / 112.0
+		var clack := 0.022 * sin(_clock * 2.43)
+		if _state in [&"sword", &"shield_bash", &"ram"]:
+			clack += 0.24 * sin(PI * clampf(_time / float(DURATION[_state]), 0.0, 1.0))
+		var jaw := Vector2(head.x, head.y) + Vector2(0, 26.0 * head_scale).rotated(head.z)
+		return Vector3(jaw.x, jaw.y, head.z - clack)
 	var base: Vector3 = HOME[i]
 	var p := Vector2(base.x, base.y)
 	var angle := base.z
@@ -316,14 +325,14 @@ func _part_pose(i: int) -> Vector3:
 		var shoulder := (Vector2(-28, -267) if blade_arm else Vector2(44, -267)) + Vector2(sway, breath * 2.4)
 		var upper_angle := 0.30 if blade_arm else -0.07
 		var lower_angle := 0.62 if blade_arm else 0.83
-		var blade_angle := -1.13
+		var blade_angle := 0.62
 		var shield_angle := -0.14
 		if _state == &"sword" and blade_arm:
 			var wind := _smooth(_time, 0.00, 0.20) * (1.0 - _smooth(_time, 0.22, 0.35))
 			var swing := _smooth(_time, 0.21, 0.35) * (1.0 - _smooth(_time, 0.39, 0.72))
 			upper_angle += -2.43 * wind + 0.99 * swing
 			lower_angle += -2.23 * wind + 1.03 * swing
-			blade_angle += 1.38 * wind - 1.30 * swing
+			blade_angle += -2.45 * wind + 0.92 * swing
 		if _state in [&"shield_bash", &"blockade", &"brace", &"ram"] and not blade_arm:
 			var raised := 1.0
 			if _state == &"shield_bash":
@@ -345,11 +354,11 @@ func _part_pose(i: int) -> Vector3:
 			angle = lower_angle
 		elif i == 12:
 			var blade := _sprite_size(12)
-			var grip := Vector2(-blade.x * 0.34, blade.y * 0.35)
+			var grip := Vector2(0.0, -blade.y * 0.36)
 			p = wrist - grip.rotated(blade_angle)
 			angle = blade_angle
 		else:
-			p = wrist + Vector2(16.0, -4.0)
+			p = wrist + Vector2(16.0, 8.0)
 			angle = shield_angle
 	elif i in [8, 9, 10, 11]:
 		var near := i in [8, 9]
@@ -363,7 +372,7 @@ func _part_pose(i: int) -> Vector3:
 			p = hip.lerp(knee, 0.48)
 			angle = thigh
 		else:
-			p = knee.lerp(ankle, 0.49)
+			p = knee.lerp(ankle, 0.37)
 			angle = calf
 	if i == 3:
 		angle += absf(root.x) * 0.0015
@@ -390,6 +399,38 @@ func _join_progress(i: int) -> float:
 	return _smooth(_fracture_time - FALL_TIME, window.x, window.y) if _returns else 0.0
 
 
+func _drawn_frame() -> int:
+	match _state:
+		&"sword":
+			if _time >= 0.47:
+				return 3
+			if _time >= 0.30:
+				return 2
+			return 1 if _time >= 0.09 else 0
+		&"blockade", &"brace":
+			return 4 if _state == &"brace" or _time >= 0.14 else 0
+		&"shield_bash":
+			if _time >= 0.42:
+				return 3
+			if _time >= 0.23:
+				return 5
+			return 4 if _time >= 0.08 else 0
+		&"ram":
+			if _time >= 0.62:
+				return 3
+			return 6 if _time >= 0.15 else 4
+		&"hurt":
+			return 7 if _time < 0.26 else 3
+	return 0
+
+
+func _draw_intact(frame: int, root_pose: Vector3, alpha := 1.0) -> void:
+	var unit := pose_unit()
+	var source := Rect2(Vector2(float(frame % 4), floorf(float(frame) * 0.25)) * POSE_BOX, POSE_BOX)
+	draw_set_transform(pose_origin() + Vector2(root_pose.x, root_pose.y * 0.18) * unit, root_pose.z * 0.08)
+	draw_texture_rect_region(_drawn_poses, Rect2(-POSE_PIVOT * unit, POSE_BOX * unit), source, Color(1, 1, 1, alpha))
+
+
 func _draw() -> void:
 	if not _alive:
 		for i in ORDER + [14, 15]:
@@ -401,6 +442,7 @@ func _draw() -> void:
 	if _breaking:
 		draw_set_transform(Vector2.ZERO)
 		var u := pose_unit()
+		var landing := _smooth(_fracture_time, FALL_TIME + 1.37, FALL_TIME + RETURN_TIME) if _returns and _drawn_poses != null else 0.0
 		for i in ORDER + [14, 15]:
 			if i >= _fragments.size():
 				continue
@@ -416,7 +458,9 @@ func _draw() -> void:
 				draw_line(pose_origin() + tail * u, pose_origin() + at * u,
 					Color(BONE_GLOW, 0.21 * sin(r * PI)), maxf(1.0, 2.1 * u), true)
 			var alpha := 1.0 - _smooth(r, 0.60, 1.0) if i in [14, 15] else 1.0
-			_draw_piece(i, at, lerp_angle(f.angle, home.z, r), alpha)
+			_draw_piece(i, at, lerp_angle(f.angle, home.z, r), alpha * (1.0 - landing))
+		if landing > 0.0:
+			_draw_intact(0, Vector3.ZERO, landing)
 	else:
 		var u := pose_unit()
 		var base := pose_origin() + Vector2(_root_pose().x * 0.86 * u, -3.0 * u)
@@ -425,7 +469,10 @@ func _draw() -> void:
 			var a := TAU * float(index) / 24.0
 			points.append(base + Vector2(cos(a) * 71.0, sin(a) * 13.0) * u)
 		draw_colored_polygon(points, Color(0.008, 0.012, 0.018, 0.36))
-		for i in ORDER:
-			var p := _part_pose(i)
-			_draw_piece(i, Vector2(p.x, p.y), p.z)
+		if _drawn_poses != null:
+			_draw_intact(_drawn_frame(), _root_pose())
+		else:
+			for i in ORDER:
+				var p := _part_pose(i)
+				_draw_piece(i, Vector2(p.x, p.y), p.z)
 	draw_set_transform(Vector2.ZERO)

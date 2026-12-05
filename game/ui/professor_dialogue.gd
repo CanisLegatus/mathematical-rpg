@@ -4,7 +4,7 @@ extends ColorRect
 signal closed
 signal sparring_requested
 
-const PORTRAIT := "res://assets/professor/mentor_portrait.webp"
+const PORTRAIT := "res://assets/woodcut/professor/mentor_portrait.webp"
 const GREETING := "Погрейтесь, пока есть у чего. А если пришли за советом, сначала скажите, куда хотите попасть."
 
 var _line: Label
@@ -15,7 +15,7 @@ func _ready() -> void:
 	color = Color("#0c1016")
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	var art := TextureRect.new()
-	art.texture = load(PORTRAIT) as Texture2D
+	art.texture = load(PORTRAIT) as Texture2D if ResourceLoader.exists(PORTRAIT) else preload("res://assets/professor/mentor_portrait.webp")
 	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	art.mouse_filter = Control.MOUSE_FILTER_IGNORE

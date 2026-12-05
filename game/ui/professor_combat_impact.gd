@@ -17,6 +17,7 @@ const BLOOD_LIGHT := Color("#ff4c61")
 const BLOOD_EDGE := Color("#491321")
 const DUST := Color("#c2a789")
 const SOUNDS := {
+	&"palm": preload("res://assets/sfx/professor-book.wav"),
 	&"book": preload("res://assets/sfx/professor-book.wav"),
 	&"blade": preload("res://assets/sfx/professor-blade.wav"),
 	&"block": preload("res://assets/sfx/professor-block.wav"),
@@ -104,7 +105,7 @@ func _draw() -> void:
 
 func _lifetime(kind: StringName) -> float:
 	match kind:
-		&"book", &"blade", &"block", &"steel_bash": return 0.38
+		&"palm", &"book", &"blade", &"block", &"steel_bash": return 0.38
 		&"bone": return 0.49
 		&"dodge", &"miss": return 0.26
 		&"force", &"counter": return 0.54
@@ -124,6 +125,7 @@ func _unit() -> float:
 func _spawn_motes(c: Contact) -> void:
 	var count := 0
 	match c.kind:
+		&"palm": count = 10
 		&"book": count = 15
 		&"blade": count = 12
 		&"block": count = 12
@@ -230,6 +232,9 @@ func _draw_contact(c: Contact) -> void:
 	var u := _unit() * c.strength
 	var kick := pow(maxf(0.0, 1.0 - c.age / 0.14), 2.1)
 	match c.kind:
+		&"palm":
+			_bloom(p, (8.0 + speed * 13.0) * u, BRASS, alpha * 0.62)
+			_ellipse(p, f, (4.0 + speed * 29.0) * u, 0.48, IVORY, alpha * 0.72, 1.8 * u)
 		&"book":
 			_bloom(p, (10.0 + speed * 14.0) * u, BRASS, alpha * 0.80)
 			_ribbon(p + f * 3.0 * u, f, u * (1.0 + speed * 0.26), alpha, AMBER, false)

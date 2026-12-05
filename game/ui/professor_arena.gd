@@ -17,7 +17,6 @@ const SKELETON_BACKDROPS := [
 	"res://assets/skeleton_combat/backdrops/hall.webp",
 	"res://assets/skeleton_combat/backdrops/crypt.webp",
 ]
-const HERO := "res://assets/professor/arena_hero.png"
 const PLAYER_X := 0.185
 const PROFESSOR_X := 0.815
 const FEEDBACK_LIFETIME := 1.75
@@ -98,7 +97,7 @@ var _slot_charge: Array[bool] = []
 var _slot_guard: Array[bool] = []
 var _skeleton_mode := false
 var _ram_motion: Tween
-var _hero: TextureRect
+var _hero: WoodcutHeroAnimator
 var _hero_home: Vector2
 var _professor_home: Vector2
 var _shadow_home: Vector2
@@ -287,8 +286,12 @@ func _build_stage() -> void:
 	shade.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_player_shadow = _shadow()
 	_scene.add_child(_player_shadow)
-	_hero = DungeonStyle.image_rect(_load_art(HERO, "res://assets/hero.png"), false)
+	_hero = WoodcutHeroAnimator.new()
+	_hero.mouse_filter = MOUSE_FILTER_IGNORE
+	_hero.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_hero.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_scene.add_child(_hero)
+	_hero.play_pose(&"idle")
 	_professor = ProfessorAnimator.new()
 	_professor.mouse_filter = MOUSE_FILTER_IGNORE
 	_scene.add_child(_professor)
@@ -399,12 +402,12 @@ func _layout_stage() -> void:
 	_artwork.size = art_size * maxf(w / art_size.x, h / art_size.y)
 	_artwork.position = Vector2((w - _artwork.size.x) * 0.055, (h - _artwork.size.y) * 0.75)
 	var figure_height := minf(h * 0.77, w * 0.62)
-	var hero_ratio := _hero.texture.get_size().aspect()
-	_hero.size.y = minf(figure_height * 0.91, w * 0.35 / hero_ratio)
-	_hero.size.x = _hero.size.y * hero_ratio
 	var group := _is_group()
 	if group:
-		figure_height = minf(figure_height * 0.68, w * 0.36)
+		figure_height = minf(figure_height * 0.72, w * 0.38)
+	var hero_ratio: float = _hero.texture.get_size().aspect() if _hero.texture != null else 1.0
+	_hero.size.y = minf(figure_height * (1.04 if group else 0.98), w * (0.32 if group else 0.37) / hero_ratio)
+	_hero.size.x = _hero.size.y * hero_ratio
 	var player_x := w * (0.17 if group else (0.25 if _skeleton_mode else PLAYER_X))
 	var professor_x := w * PROFESSOR_X
 	_hero_home = Vector2(player_x - _hero.size.x * 0.5, floor_y - _hero.size.y * 0.985)
@@ -431,7 +434,7 @@ func _layout_stage() -> void:
 
 func _hero_contact() -> Vector2:
 	# Pixel-space anchors follow the painted hand/torso at any viewport aspect.
-	return _hero_home + _hero.size * Vector2(0.76, 0.32)
+	return _hero_home + _hero.size * Vector2(0.55, 0.39)
 
 
 func _professor_contact() -> Vector2:
@@ -799,6 +802,7 @@ func _action(action: int) -> void:
 		_question_action = action
 		_answer.clear()
 		if action == ProfessorDuel.Action.CAST:
+			_hero.play_pose(&"cast", 0.0)
 			_cast_camera_started_at = Time.get_ticks_msec()
 			_kick(Vector2.RIGHT, 0.16)
 		_begin_deadline(_duel.question_duration_ms)
@@ -896,7 +900,7 @@ func _process(delta: float) -> void:
 	elif not _playing and _duel.phase == ProfessorDuel.Phase.QUESTION and _question_action == ProfessorDuel.Action.CAST:
 		var age := float(now - _cast_camera_started_at) * 0.001
 		var grow := smoothstep(0.0, 0.29, age)
-		_projectile.gather(_hero_contact(), 0.30 + 0.70 * grow)
+		_projectile.gather(_hero.palm_origin(), 0.30 + 0.70 * grow)
 		_focus(_hero_contact(), 0.77 * grow)
 		if _skeleton_mode:
 			if not _is_group():
@@ -973,6 +977,12 @@ func _present_exchange() -> void:
 	if _duel.phase == ProfessorDuel.Phase.REACTION:
 		_answer.clear()
 	else:
+		if _duel.phase == ProfessorDuel.Phase.DEFEAT:
+			_hero.play_pose(&"down", 0.0)
+		else:
+			_hero.play_pose(&"idle")
+		if not _skeleton_mode and _duel.phase == ProfessorDuel.Phase.VICTORY:
+			_professor.play(&"down")
 		_focus(_stage.size * 0.5, 0.0)
 	_hud_phase = ""
 	_upper_result = _duel.last_message
@@ -999,9 +1009,11 @@ func _play_physical(entry: Dictionary) -> void:
 		await _professor.finished
 		await _ease_focus(_stage.size * 0.5, 0.0, 0.20)
 	else:
-		var lunge := maxf(0.0, _professor_contact().x - _hero_contact().x - 16.0)
+		var reach := _hero_home.x + _hero.size.x * 0.83
+		var lunge := maxf(0.0, _professor_contact().x - reach - 6.0)
 		var dy := _rig_homes[_display_slot].y + _skeleton.pose_origin().y - _shadow_home.y if _is_group() else 0.0
 		var offset := Vector2(lunge, dy)
+		_hero.play_pose(&"strike", 0.46)
 		var motion := create_tween().set_trans(Tween.TRANS_QUAD)
 		motion.tween_property(_hero, "position", _hero_home + offset, 0.18).set_ease(Tween.EASE_IN)
 		motion.parallel().tween_property(_player_shadow, "position", _shadow_home + offset, 0.18).set_ease(Tween.EASE_IN)
@@ -1087,6 +1099,7 @@ func _play_wall_slam(entry: Dictionary) -> void:
 	, 0.0, 1.0, 0.105).set_ease(Tween.EASE_IN)
 	_ram_motion.tween_callback(func() -> void:
 		_status.text = "УДАР О СТЕНУ"
+		_hero.play_pose(&"hit", 0.46)
 		_change_visible_hp("player", -damage)
 		_accent(wall, Vector2.RIGHT, &"dust", 1.38)
 		_accent(wall, Vector2.RIGHT, &"steel_bash", 1.35)
@@ -1121,7 +1134,7 @@ func _physical_contact(entry: Dictionary) -> void:
 	var blocked: bool = entry.get("outcome", "") == "block"
 	var missed: bool = entry.get("outcome", "") == "dodge" or (damage == 0 and not blocked)
 	var charged: bool = entry.get("charged", false)
-	var effect := &"block" if blocked else (&"none" if missed else (&"blade" if from_player else &"book"))
+	var effect := &"block" if blocked else (&"none" if missed else (&"palm" if from_player else &"book"))
 	if _skeleton_mode and not from_player and not blocked and not missed:
 		effect = &"steel_bash" if entry["kind"] == "shield_bash" else &"blade"
 	if not missed:
@@ -1141,11 +1154,18 @@ func _physical_contact(entry: Dictionary) -> void:
 		if not blocked and not missed:
 			_skeleton.play(&"hurt" if bool(entry.get("target_alive", _duel.professor_hp > 0)) else &"down")
 	elif from_player:
-		_professor.play(&"guard" if blocked else (&"idle" if missed else &"hurt"))
+		_professor.play(&"guard" if blocked else (&"dodge" if missed else &"hurt"))
 		if missed:
 			var movement := create_tween()
 			movement.tween_property(_professor, "modulate:a", 0.62, 0.085)
 			movement.tween_property(_professor, "modulate:a", 1.0, 0.18)
+	if not from_player:
+		if blocked:
+			_hero.play_pose(&"block", 0.0)
+		elif missed:
+			_hero.play_pose(&"dodge", 0.30)
+		elif damage > 0:
+			_hero.play_pose(&"hit", 0.34)
 	if missed:
 		_body_recoil(defender, Vector2(0, 1), &"dodge", 0.85)
 	elif damage > 0:
@@ -1210,8 +1230,13 @@ func _play_support(entry: Dictionary) -> void:
 	var at := _contact(actor)
 	var word := {"guard":"Блок" if player else "Щит", "charge":"Заряжает удар", "heal":"+%d здоровья" % int(entry.get("amount", 0)), "rest":"Передышка"}
 	var brush := {"guard":&"block", "charge":&"cast", "heal":&"counter", "rest":&"breath"}
-	if not player and kind in ["guard", "charge", "heal"]:
-		_professor.play(&"guard")
+	if player:
+		if kind == "guard":
+			_hero.play_pose(&"block", 0.0)
+		elif kind == "rest":
+			_hero.play_pose(&"rest", 0.42)
+	elif kind in ["guard", "charge", "heal", "rest"]:
+		_professor.play(StringName(kind))
 	_accent(at, Vector2.UP, brush[kind], 1.05 if kind == "charge" else 0.72)
 	_kick(Vector2.UP, 0.28 if kind == "charge" else 0.16)
 	_float_feedback(word[kind], PLAYER_X if player else PROFESSOR_X, STAMINA_COLOR if kind == "heal" else GOLD)
@@ -1227,11 +1252,12 @@ func _contact(actor: String) -> Vector2:
 
 func _launch(actor: String) -> Vector2:
 	if actor == "player":
-		return _hero_contact()
+		return _hero.palm_origin()
 	return _professor.position + _professor.pose_origin() + Vector2(-175.0, -297.0) * _professor.pose_unit()
 
 
 func _play_fizzle() -> void:
+	_hero.play_pose(&"rest", 0.40)
 	_projectile.clear()
 	_skeleton.modulate.a = 1.0
 	var point := _hero_contact()
@@ -1251,6 +1277,8 @@ func _play_spell(entry: Dictionary) -> void:
 	var hops := int(entry.get("hops", 0))
 	var weak: bool = entry.get("weak", false)
 	var same_leg: bool = not _incoming.is_empty() and _incoming.get("spell_id", -1) == entry.get("spell_id", -2) and _incoming["actor"] == actor and int(_incoming.get("hops", 0)) == hops
+	if hops == 0 and not same_leg and actor == "player":
+		_hero.play_pose(&"release", 0.44)
 	var from := _bolt if same_leg else (_redirect_point if _redirect_live else _launch(actor))
 	_redirect_live = false
 	var target := _contact(defender)
@@ -1290,6 +1318,10 @@ func _play_spell(entry: Dictionary) -> void:
 	var anchor := PLAYER_X if defender == "player" else PROFESSOR_X
 	match outcome:
 		"reflect":
+			if defender == "player":
+				_hero.play_pose(&"reflect", 0.32)
+			else:
+				_professor.play(&"reflect")
 			_status.text = "ОТРАЖЕНО · %d" % (hops + 1)
 			_projectile.redirect(end, -direction, hops + 1)
 			_redirect_point = end
@@ -1300,6 +1332,10 @@ func _play_spell(entry: Dictionary) -> void:
 			_focus(end, 0.91)
 			await get_tree().create_timer(0.12).timeout
 		"dispel":
+			if defender == "player":
+				_hero.play_pose(&"absorb", 0.39)
+			else:
+				_professor.play(&"absorb")
 			_status.text = "ПОГЛОЩЕНО"
 			_projectile.clear()
 			_accent(end, direction, &"absorb")
@@ -1321,6 +1357,8 @@ func _play_spell(entry: Dictionary) -> void:
 					_status.text = "БЛОКАДА СОРВАНА"
 					_float_feedback("Блокада сорвана", anchor, BLUE)
 			else:
+				if defender == "player":
+					_hero.play_pose(&"hit", 0.42)
 				_body_recoil(defender, direction, &"spell", 0.76 if weak else 1.0)
 			_change_visible_hp(defender, -damage)
 			_float_feedback("−%d" % damage, anchor, color_fall(defender))
@@ -1423,6 +1461,7 @@ func _reset_visuals() -> void:
 	_body_motions.clear()
 	_hero.position = _hero_home
 	_hero.rotation = 0.0
+	_hero.play_pose(&"idle")
 	_professor.position = _professor_home
 	_professor.rotation = 0.0
 	_player_shadow.position = _shadow_home
@@ -1455,7 +1494,7 @@ func _float_feedback(caption: String, anchor: float, color: Color) -> void:
 	marker.mouse_filter = MOUSE_FILTER_IGNORE
 	_feedback.add_child(marker)
 	marker.size = marker.get_combined_minimum_size()
-	var head_y := _hero_home.y + _hero.size.y * 0.05 if anchor == PLAYER_X else _professor.position.y + _professor.pose_origin().y - 385.0 * _professor.pose_unit()
+	var head_y: float = _hero_home.y + _hero.size.y * 0.05 if anchor == PLAYER_X else _professor.position.y + _professor.pose_origin().y - 385.0 * _professor.pose_unit()
 	if _skeleton_mode and anchor == PROFESSOR_X:
 		head_y = _skeleton.position.y + _skeleton.size.y * 0.14
 	if _is_group():
