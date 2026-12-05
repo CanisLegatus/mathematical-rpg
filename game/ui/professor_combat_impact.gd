@@ -12,8 +12,9 @@ const BLUE := Color("#6ab6fc")
 const DEEP_BLUE := Color("#527bf1")
 const SILVER := Color("#c4d2ec")
 const FAINT := Color("#92a1bb")
-const BLOOD := Color("#9e2838")
-const BLOOD_LIGHT := Color("#df5562")
+const BLOOD := Color("#bd2746")
+const BLOOD_LIGHT := Color("#f1687c")
+const BLOOD_EDGE := Color("#491321")
 const DUST := Color("#c2a789")
 const SOUNDS := {
 	&"book": preload("res://assets/sfx/professor-book.wav"),
@@ -107,7 +108,7 @@ func _lifetime(kind: StringName) -> float:
 		&"force", &"counter": return 0.54
 		&"absorb": return 0.38
 		&"reflect": return 0.35
-		&"blood": return 0.46
+		&"blood": return 0.56
 		&"dust": return 0.42
 		&"cast", &"breath": return 0.42
 		&"fizzle": return 0.33
@@ -165,11 +166,12 @@ func _spawn_motes(c: Contact) -> void:
 				m.shard = true
 				fast *= 1.6
 			&"blood":
-				heading = c.forward.rotated(-signf(c.forward.x) * 0.20)
-				angle *= 0.56
+				heading = c.forward.rotated(-signf(c.forward.x) * 0.26)
+				# Spread the same few drops instead of letting them overlap in a narrow streak.
+				angle = lerpf(-0.74, 0.74, float(i) / float(count - 1)) + angle * 0.12
 				m.tint = BLOOD_LIGHT if i == 0 or i == 3 else BLOOD
 				m.shard = false
-				fast = _rng.randf_range(83.0, 211.0)
+				fast = _rng.randf_range(108.0, 225.0)
 			&"dust":
 				heading = -c.forward
 				angle = _rng.randf_range(-0.2, 0.2)
@@ -197,9 +199,10 @@ func _spawn_motes(c: Contact) -> void:
 		m.birth = _rng.randf_range(0.0, 0.055)
 		match c.kind:
 			&"blood":
-				m.radius = _rng.randf_range(1.45, 2.8) * scale_now
+				# Keep a readable minimum at phone scale, without spawning extra drops.
+				m.radius = lerpf(3.55, 2.40, float(i % 4) / 3.0) * clampf(scale_now, 0.90, 1.30)
 				m.drift *= 1.60
-				m.birth *= 0.40
+				m.birth *= 0.20
 			&"dust":
 				m.radius = _rng.randf_range(1.9, 4.5) * scale_now
 				m.drift = -_rng.randf_range(22.0, 55.0) * scale_now
@@ -282,6 +285,15 @@ func _draw_motes(c: Contact) -> void:
 			var glow := alpha * smoothstep(0.0, 0.13, flux)
 			draw_line(outer, p, Color(m.tint, glow * 0.63), maxf(1.0, m.radius * 0.9), true)
 			draw_circle(p, m.radius * (0.25 + flux * 0.75), Color(m.tint, glow), true, -1.0, true)
+			continue
+		if c.kind == &"blood":
+			var opacity := 1.0 - smoothstep(0.27, 1.0, t)
+			var radius := m.radius * lerpf(1.0, 0.72, t)
+			var previous := c.point + m.motion * tail_drag + Vector2.DOWN * (m.drift * tail * tail)
+			draw_line(previous, p, Color(BLOOD_EDGE, opacity * 0.87), radius * 1.48, true)
+			draw_line(previous, p, Color(m.tint, opacity * 0.78), radius * 0.84, true)
+			draw_circle(p, radius + 0.8, Color(BLOOD_EDGE, opacity * 0.95), true, -1.0, true)
+			draw_circle(p, radius, Color(m.tint, opacity), true, -1.0, true)
 			continue
 		if c.kind == &"dust":
 			var opa := sin(t * PI) * (1.0 - t) * 0.52
