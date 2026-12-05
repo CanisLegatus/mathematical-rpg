@@ -5,7 +5,7 @@ const CAPACITY := 16
 const STACK_LIMIT := 99
 const CATALOG := {
 	"medkit": {"name": "Полевая аптечка", "category": "consumables", "icon": "medkit"},
-	"cloak": {"name": "Плащ Путника", "description": "Старый плащ. Не даёт бонуса к защите.", "category": "equipment", "icon": "armor", "slot": "cloak"},
+	"cloak": {"name": "Плащ Путника", "description": "Старый плащ. Не даёт бонуса к защите.", "category": "equipment", "icon": "res://assets/ui/inventory/ash-cloak.svg", "slot": "cloak"},
 	"ward": {"name": "Медный оберег", "description": "+1 к защите, пока оберег надет.", "category": "equipment", "icon": "amulet", "slot": "amulet", "defense": 1},
 }
 var bag: Dictionary = {"ward": 1}

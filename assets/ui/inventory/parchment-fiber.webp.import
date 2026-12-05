@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://ck6arcx0fatkw"
-path="res://.godot/imported/paper.png-4e7807ab487db62b96cc1c358afd670c.ctex"
+uid="uid://bobojglem5vrk"
+path="res://.godot/imported/parchment-fiber.webp-0e88de071feb3179fa3e03bfbeae1ca5.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://assets/ui/inventory/paper.png"
-dest_files=["res://.godot/imported/paper.png-4e7807ab487db62b96cc1c358afd670c.ctex"]
+source_file="res://assets/ui/inventory/parchment-fiber.webp"
+dest_files=["res://.godot/imported/parchment-fiber.webp-0e88de071feb3179fa3e03bfbeae1ca5.ctex"]
 
 [params]
 

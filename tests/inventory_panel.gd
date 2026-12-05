@@ -39,6 +39,9 @@ func _run() -> void:
 	_check(panel._slots[0].size.x >= 44 and panel._slots[0].size.y >= 44, "portrait items have large hit targets")
 	_check(panel._material.texture != null and panel._header.texture != null
 		and panel._slots[0].get_node("ItemArt").texture != null, "production parchment, header and inventory art load")
+	_check(panel._material.texture.get_width() >= 1024 and panel._material.texture.get_height() >= 1536
+		and panel._surface_mat.get_shader_parameter("parchment"),
+		"Portrait paper is a high-resolution texture separate from the silhouette")
 	_click(viewport, panel._slots[0])
 	_check(panel._item_name.text == "Полевая аптечка" and panel._action.visible, "actual UI click selects item and shows Use")
 	_click(viewport, panel._action)
@@ -52,6 +55,8 @@ func _run() -> void:
 	_check(panel._view == "equipment" and panel._back.visible and panel._portrait.texture != null
 		and not panel._tabs[0].visible and panel._wear_slots.size() == 6,
 		"equipment opens a separate screen with portrait and equipment slots")
+	_check(panel._portrait.texture.get_height() >= 760 and not panel._surface_mat.get_shader_parameter("parchment"),
+		"Equipment uses a high-resolution portrait and its own panel material")
 	_check(panel._wear_slots[3].size.x >= 42 and panel._wear_slots[3].visible, "wear target has usable size")
 	var worn: Dictionary = ITEMS[1].duplicate()
 	worn.action = "unequip"

@@ -6,6 +6,7 @@ signal item_action_requested(item_id: String, action: String)
 signal world_window_changed(height: float)
 
 const ART := "res://assets/ui/inventory/"
+const PANEL_SURFACE = preload("res://game/ui/inventory_paper.gdshader")
 const SERIF = preload("res://assets/NotoSerif-Bold.ttf")
 const SANS = preload("res://assets/NotoSans-Regular.ttf")
 const INK := Color("#201f17")
@@ -43,7 +44,8 @@ var _page := 0
 
 var _back: ColorRect
 var _sheet: Panel
-var _material: NinePatchRect
+var _material: TextureRect
+var _surface_mat: ShaderMaterial
 var _header: TextureRect
 var _title_plate: TextureRect
 var _contents_plate: TextureRect
@@ -126,11 +128,10 @@ func _build() -> void:
 	_sheet.clip_contents = true
 	add_child(_sheet)
 
-	_material = NinePatchRect.new()
-	_material.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	for edge in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
-		_material.set_patch_margin(edge, 16)
-	_sheet.add_child(_material)
+	_material = _paint(_sheet)
+	_surface_mat = ShaderMaterial.new()
+	_surface_mat.shader = PANEL_SURFACE
+	_material.material = _surface_mat
 	_connectors = Control.new()
 	_connectors.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_sheet.add_child(_connectors)
@@ -257,6 +258,7 @@ func _layout() -> void:
 	var top := size.y - height - 8.0 if bag else (size.y - height) * 0.5
 	_rect(_sheet, (size.x - width) * 0.5, top, width, height)
 	_rect(_material, 0, 0, width, height)
+	_surface_mat.set_shader_parameter("panel_size", Vector2(width, height))
 	_rect(_connectors, 0, 0, width, height)
 	var head_icon := 40.0 if bag else 37.0
 	var title_size := 27 if width >= 365.0 else 20
@@ -384,7 +386,8 @@ func _refresh() -> void:
 	var bag := _view == "bag"
 	_back.visible = not bag
 	_back.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_material.texture = _asset("paper" if bag else "leather")
+	_material.texture = _asset(ART + ("parchment-fiber.webp" if bag else "leather-matte.webp"))
+	_surface_mat.set_shader_parameter("parchment", bag)
 	_sheet.add_theme_stylebox_override("panel", StyleBoxEmpty.new() if _material.texture != null else
 		_box(Color("#d2b685") if bag else Color("#172a25"), BROWN if bag else GOLD, 2, 8))
 	_material.modulate = Color.WHITE
