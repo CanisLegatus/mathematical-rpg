@@ -186,7 +186,7 @@ func _speed_map() -> WorldState:
 
 
 func _test_field_speed() -> void:
-	var patterns := {50: [0, 1, 0, 1], 75: [0, 1, 1, 1], 100: [1, 1, 1, 1], 200: [2, 2, 2, 2]}
+	var patterns := {50: [0, 1, 0, 1], 75: [0, 1, 1, 1], 100: [1, 1, 1, 1], 125: [1, 1, 1, 2], 200: [2, 2, 2, 2]}
 	for patrols in [false, true]:
 		for speed: int in patterns:
 			var world := _speed_map()

@@ -233,6 +233,27 @@ func _test_npc_help_rush() -> void:
 		and _turns.npc_help_offer().is_empty(), "A wall blocks the call and prevents the rush")
 
 
+func _test_elite_flee_clock() -> void:
+	_game._professor_arena.hide()
+	_fixture([])
+	var start := _world.player.cell
+	var elite := EnemyState.new(_game.ELITE, start + Vector2i.RIGHT, 1, true, _game.BALANCE)
+	_world.enemies.append(elite)
+	_turns.wait_turn(200)
+	var encounter := _turns.field_encounter
+	if encounter == null or not _turns.begin_field_flee(201):
+		_check(false, "Solitary elite starts an escapable normal ambush")
+		return
+	var before_cell := elite.cell
+	var before_credit := elite.field_step_remainder
+	var before_turn := _turns.turn_count
+	var result := _turns.resolve_field_flee(str(encounter.trial.problem.answer), 202)
+	_check(result == 1 and _world.player.cell != start and _turns.phase == TurnSystem.Phase.PLAYER,
+		"Correct retreat from an elite succeeds")
+	_check(elite.cell == before_cell and elite.field_step_remainder == before_credit and _turns.turn_count == before_turn,
+		"A successful retreat doesn't give a solitary elite a free move or speed credit")
+
+
 func _run() -> void:
 	_demo = OS.get_cmdline_user_args().has("demo")
 	root.size = Vector2i(444, 888)
@@ -349,6 +370,7 @@ func _run() -> void:
 		await _test_friendly_admission()
 		await _test_npc_battle_join()
 		await _test_npc_help_rush()
+		_test_elite_flee_clock()
 	if _demo:
 		await _wait(0.72)
 		root.get_node("AmbientMusic").stop()

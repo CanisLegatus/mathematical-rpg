@@ -614,12 +614,16 @@ func _layout_stage() -> void:
 	var art_size := _artwork.texture.get_size()
 	_artwork.size = art_size * maxf(w / art_size.x, h / art_size.y)
 	_artwork.position = Vector2((w - _artwork.size.x) * 0.055, (h - _artwork.size.y) * 0.75)
-	var figure_height := minf(h * 0.77, w * 0.62)
 	var group := _is_group()
-	if group:
+	# Hidden target buttons give the stage more pixels, not taller actors.
+	var figure_space := h
+	if _skeleton_mode and (not group or _is_massive()):
+		figure_space -= _target_buttons[0].custom_minimum_size.y + _root.get_theme_constant("separation")
+	var figure_height := minf(maxf(1.0, figure_space) * 0.77, w * 0.62)
+	if _skeleton_mode:
 		figure_height = minf(figure_height * 0.72, w * 0.38)
 	var hero_ratio: float = _hero.texture.get_size().aspect() if _hero.texture != null else 1.0
-	_hero.size.y = minf(figure_height * (1.04 if group else 0.98), w * (0.32 if group else 0.37) / hero_ratio)
+	_hero.size.y = minf(figure_height * (1.04 if _skeleton_mode else 0.98), w * (0.32 if _skeleton_mode else 0.37) / hero_ratio)
 	_hero.size.x = _hero.size.y * hero_ratio
 	var player_x := w * (0.14 if not _friendly_hp.is_empty() else (0.17 if group else (0.25 if _skeleton_mode else PLAYER_X)))
 	var professor_x := w * PROFESSOR_X
@@ -635,7 +639,7 @@ func _layout_stage() -> void:
 	for i in range(_friendly_hp.size()):
 		var rig := _friendly_rigs[i]
 		var stacked := _friendly_hp.size() > 1
-		var height := minf(figure_height * (0.83 if group else 0.76), w * 0.32)
+		var height := minf(figure_height * 0.83, w * 0.32)
 		var offset := float(i % 3) * (0.055 if _friendly_fanned else 0.023)
 		var row := floorf(float(i) / 3.0)
 		var x := w * ((0.265 if group else 0.37) + offset - row * 0.085)
@@ -645,15 +649,17 @@ func _layout_stage() -> void:
 		_friendly_homes[i] = Vector2(x - rig.size.x * 0.5, feet - height * 0.965)
 		rig.position = _friendly_homes[i]
 	var target := _hero_contact()
+	var skeleton_height := minf(figure_height * 0.94, _hero.size.y * 0.90)
+	var skeleton_size := Vector2(minf(w * 0.235, skeleton_height * 0.68), skeleton_height)
 	var opponent_columns := [0.48, 0.66, 0.835] if not _friendly_hp.is_empty() else [0.41, 0.63, 0.835]
 	_professor.book_advance = maxf(0.0, professor_x - target.x - 247.0 * _professor.pose_unit())
 	for slot in range(_rigs.size()):
 		var rig := _rigs[slot]
-		rig.size = Vector2(minf(w * 0.235, figure_height * 0.85), figure_height) if group else _professor.size
+		rig.size = skeleton_size
 		var active_mass_slot := _is_massive() and slot < _slot_hp.size()
 		var anchor: float = w * opponent_columns[mini(slot, 2)] if group else professor_x
 		var row_shift: float = h * [0.015, -0.10, -0.016][mini(slot, 2)] if group else 0.0
-		_rig_homes[slot] = Vector2(anchor - rig.size.x * 0.57, floor_y - rig.size.y * 0.965 + row_shift) if group else _professor.position
+		_rig_homes[slot] = Vector2(anchor - rig.size.x * 0.57, floor_y - rig.size.y * 0.965 + row_shift)
 		if active_mass_slot:
 			_rig_homes[slot] = _crowd_home(slot, false)
 			anchor = _rig_homes[slot].x + rig.size.x * 0.57

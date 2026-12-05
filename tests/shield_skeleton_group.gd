@@ -116,6 +116,7 @@ func _run() -> void:
 		await _test_ally_arena(arena, world, duel.opponents)
 		await _test_ally_spell_animation(arena, world, duel.opponents[0])
 		await _test_npc_rally_animation(arena, world)
+		await _test_skeleton_scale(arena, world, duel.opponents)
 	WorldState.clear_saved_expedition(game._save_path)
 	if demo:
 		root.get_node("AmbientMusic").stop()
@@ -240,6 +241,25 @@ func _test_npc_rally_animation(arena: ProfessorArena, world: WorldState) -> void
 		and not rallies[-1]["shatter"] and duel.hp_at(0) == 47 and duel.phase == ProfessorDuel.Phase.CHOOSE
 		and not arena._question_box.visible,
 		"The live arena plays four returns and a real hit without asking the player or shattering the mage")
+
+
+func _test_skeleton_scale(arena: ProfessorArena, world: WorldState, roster: Array[EnemyState]) -> void:
+	var foes: Array[EnemyState] = []
+	for original in roster:
+		foes.append(EnemyState.new(original.profile, original.cell, 1, false, world.balance))
+	arena.present(ShieldSkeletonDuel.new(world.player, foes[0], 38, 1, 2, 1, [foes[1], foes[2]]))
+	await process_frame
+	await process_frame
+	var group_size := arena._skeleton.size
+	var group_hero := arena._hero.size
+	arena.present(ShieldSkeletonDuel.new(world.player, foes[0], 38))
+	await process_frame
+	await process_frame
+	_check(arena._skeleton.size.is_equal_approx(group_size) and arena._hero.size.is_equal_approx(group_hero)
+		and arena._skeleton.size.y < arena._hero.size.y,
+		"The same skeleton silhouette is shorter than the hero and never scales up in a solo fight")
+	_check(is_equal_approx(arena._skeleton.position.y + arena._skeleton.pose_origin().y, arena._shadow_home.y),
+		"The solo skeleton is planted on the same baseline as the hero")
 
 
 func _wait(arena: ProfessorArena) -> bool:
