@@ -47,10 +47,10 @@ func _run() -> void:
 	_check(panel._item_detail.text == "Аптечка уже не нужна.", "shell can report gameplay feedback")
 	_click(viewport, panel._tabs[3])
 	_check(panel._visible_items.size() == 1 and panel._visible_items[0].id == "key"
-		and not panel._action.visible, "category click filters inventory and clears stale action")
+		and panel._action.disabled, "category click filters inventory and clears stale action")
 	_click(viewport, panel._switch)
 	_check(panel._view == "equipment" and panel._back.visible and panel._portrait.texture != null
-		and not panel._tabs[0].visible and panel._wear_slots.size() == 5,
+		and not panel._tabs[0].visible and panel._wear_slots.size() == 6,
 		"equipment opens a separate screen with portrait and equipment slots")
 	_check(panel._wear_slots[3].size.x >= 42 and panel._wear_slots[3].visible, "wear target has usable size")
 	var worn: Dictionary = ITEMS[1].duplicate()
@@ -68,11 +68,11 @@ func _run() -> void:
 	viewport.size = Vector2i(840, 420)
 	await process_frame
 	panel.present(ITEMS)
-	_check(panel._slots[15].get_rect().end.y < panel._sheet.size.y and panel._action.get_rect().end.y <= panel._detail.size.y,
+	_check(panel._slots[15].get_rect().end.y < panel._sheet.size.y and panel._action.get_rect().end.y <= panel._sheet.size.y,
 		"landscape bag slots and action remain on screen")
 	panel.present(ITEMS, {"amulet": worn}, "equipment")
 	_check(panel._wear_slots[4].get_rect().end.y < panel._sheet.size.y and not panel._slots[8].visible,
-		"landscape equipment retains all five slots and eight-item page")
+		"landscape equipment retains all six slots and eight-item page")
 	_check(not panel._detail.get_rect().intersects(panel._wear_labels[4].get_rect()),
 		"landscape item details do not overlap belt hit area")
 	var expanded: Array = []

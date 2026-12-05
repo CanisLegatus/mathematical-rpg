@@ -1459,7 +1459,7 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		var kit := not _door_strike_pending and _preview_biome < 0 and world.map.nearby_medkit(player.cell) != WorldState.NO_EXIT
 		_object_button.visible = (kit or adjacent != null) and not crossing and not _turns.resting
 		_kit_pickup_button.visible = kit and not crossing and not _turns.resting
-		_object_button.text = "Лечиться" if kit else "Осмотреть"
+		_object_button.text = "Аптечка" if kit else "Осмотреть"
 		_object_button.tooltip_text = "Использовать аптечку" if kit else adjacent.display_name() if adjacent != null else ""
 		var mentor := _turns.phase == TurnSystem.Phase.PLAYER and world.near_mentor() and not _door_strike_pending
 		_professor_button.visible = mentor and not crossing

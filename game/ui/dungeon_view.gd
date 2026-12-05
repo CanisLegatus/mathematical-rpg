@@ -327,7 +327,8 @@ func frame_inventory_window(window_height: float) -> void:
 	_camera.set_process(false)
 	var hero_pixel := _viewport.get_canvas_transform() * _hero.position
 	var desired_y := (window_height * 0.68) * float(_viewport.size.y) / size.y
-	var wanted := _camera.offset + Vector2(0, (hero_pixel.y - desired_y) / _camera.zoom.y)
+	var window_center := Vector2(float(_viewport.size.x) * 0.5, desired_y)
+	var wanted := _camera.offset + (hero_pixel - window_center) / _camera.zoom
 	_inventory_lens = create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	_inventory_lens.tween_method(func(value: Vector2) -> void:
 		_camera.offset = value
