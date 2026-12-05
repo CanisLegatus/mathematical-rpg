@@ -8,6 +8,11 @@ KRPG — ролевая игра, где реальные знания дают 
 
 [Концепция KRPG](docs/KRPG_CONCEPT.md) · [Архитектурный разбор](docs/KRPG_ARCHITECTURE.md)
 
+## Что нового в 0.9.2
+
+- **Боевая стойка Жульбэна ожила.** Между действиями он дышит, слегка двигает головой и поправляет руку с книгой, не переставляя ноги. Движение собрано из одного исходного спрайта с согласованным циклом. Внешность Путника не менялась.
+- **Баланс 0.9.1 включён.** Жульбэн чаще атакует и не выбирает щит; оба начинают спарринг с запасом не менее 10 мат-энергии.
+
 ## Что нового в 0.9.1
 
 - **Спарринг стал активнее.** Жульбэн перестал тратить ходы на щит; чаще бьёт или кастует, иногда заряжает тяжёлый удар.
@@ -35,7 +40,7 @@ KRPG — ролевая игра, где реальные знания дают 
 
 ## Запуск
 
-- **Android** — скачайте `MathematicalRPG-0.9.1-Preview.apk` из [GitHub Releases](https://github.com/CanisLegatus/mathematical-rpg/releases). Это обновление **MRPG Preview** для Android 7.0+ (ARM64, ARMv7, x86_64). Установите поверх 0.9.0, не удаляя приложение: экспедиция остаётся в его данных. Прогресс из отдельных приложений 0.4.0 и старше не переносится автоматически.
+- **Android** — скачайте `MathematicalRPG-0.9.2-Preview.apk` из [GitHub Releases](https://github.com/CanisLegatus/mathematical-rpg/releases). Это обновление **MRPG Preview** для Android 7.0+ (ARM64, ARMv7, x86_64). Установите поверх 0.9.0 или 0.9.1, не удаляя приложение: экспедиция остаётся в его данных. Прогресс из отдельных приложений 0.4.0 и старше не переносится автоматически.
 - **Linux x86_64** — распакуйте ZIP из того же релиза и запустите `./MathematicalRPG.x86_64`. Если при распаковке потерялось право запуска, выполните `chmod +x MathematicalRPG.x86_64`.
 - **Из исходников** — импортируйте `project.godot` в Godot **4.7.2 stable** и запустите проект клавишей F5. Для запуска из терминала после импорта выполните `godot --path .`.
 
@@ -89,6 +94,7 @@ godot --headless --path . --script tests/professor_duel.gd
 godot --headless --path . --script tests/professor_integration.gd
 godot --headless --path . --script tests/professor_feedback.gd
 godot --headless --path . --script tests/professor_player_focus.gd
+godot --headless --path . --script tests/professor_idle.gd
 ```
 
 Для локального экспорта установите шаблоны Godot 4.7.2. Для Android понадобятся JDK 17 и Android SDK. Локальный отладочный APK не считается обновлением официального Preview; не подменяйте его пакет и подпись.
