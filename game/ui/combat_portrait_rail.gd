@@ -14,6 +14,7 @@ var _slots: Array = []
 var _hero_icon: AtlasTexture
 var _shield_icon: AtlasTexture
 var _mentor_icon: AtlasTexture
+var _foe_icons: Dictionary[int, Texture2D] = {}
 
 
 func _ready() -> void:
@@ -57,7 +58,7 @@ func _crop(source: Texture2D, region: Rect2) -> AtlasTexture:
 	return glyph
 
 
-func show_horizon(slots: Array) -> void:
+func show_horizon(slots: Array, kinds: Array[int] = []) -> void:
 	_slots = slots.duplicate()
 	visible = not slots.is_empty()
 	for i in range(_cards.size()):
@@ -66,7 +67,17 @@ func show_horizon(slots: Array) -> void:
 			continue
 		var slot: int = slots[i]
 		var current := i == 0
-		_portraits[i].texture = _hero_icon if slot == -1 else (_mentor_icon if slot <= -3 else _shield_icon)
+		var icon: Texture2D = _shield_icon
+		if slot >= 0 and slot < kinds.size() and kinds[slot] != EnemyProfile.Kind.SHIELD:
+			var kind := kinds[slot]
+			if not _foe_icons.has(kind):
+				var art := OutpostFoeArt.texture(kind, "field")
+				if art != null:
+					var d := art.get_size()
+					_foe_icons[kind] = _crop(art, Rect2(d * Vector2(0.16, 0.14 if kind != EnemyProfile.Kind.RAT else 0.28),
+						d * Vector2(0.68, 0.63)))
+			icon = _foe_icons.get(kind, _shield_icon)
+		_portraits[i].texture = _hero_icon if slot == -1 else (_mentor_icon if slot <= -3 else icon)
 		_portraits[i].modulate = Color.WHITE if current else Color("#ddd1c0")
 		_numbers[i].text = "%d" % (slot + 1) if slot >= 0 else ""
 		var edge := AMBER if current else (Color("#68533e") if slot >= 0 else Color("#56717c"))

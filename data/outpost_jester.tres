@@ -1,0 +1,19 @@
+[gd_resource type="Resource" script_class="EnemyProfile" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://game/entities/enemy_profile.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+title = "Костяной шут"
+kind = 2
+level = 2
+health = 23
+damage = 7
+agility = 1.2
+stamina = 16
+speed = 112
+detection = 7
+experience = 15
+spell_reserve = 8
+spell_damage = 5
+spell_impact = 1

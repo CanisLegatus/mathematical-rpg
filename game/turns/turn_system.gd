@@ -18,6 +18,7 @@ var _math: MathEngine
 var _enemy_cursor: int = 0
 var _patrol_round: SkeletonPatrols
 var _attacked_by_player: EnemyState
+var field_impacts: Array[Dictionary] = []
 var _using_stairs: bool = false
 var resting := false
 var _npc_processed_turn := -1
@@ -29,6 +30,12 @@ func _init(state: WorldState, arithmetic: MathSettings, cinematic_encounters := 
 	_cinematic_encounters = cinematic_encounters
 	_field_encounters = field_encounters
 	_math = MathEngine.new(world.seed_value ^ 0x34d2f619, arithmetic)
+
+
+func take_field_impacts() -> Array[Dictionary]:
+	var result := field_impacts
+	field_impacts = []
+	return result
 
 
 func move(direction: Vector2i, now_ms: int) -> bool:
@@ -236,7 +243,7 @@ func _begin_combat(enemy: EnemyState, now_ms: int) -> void:
 	# Other biomes retain their existing opponents; the first cinematic enemy
 	# belongs to the classic dungeon, not every faction sharing base stats.
 	if _cinematic_encounters and world.map.biome == RoomCatalog.Biome.STARTER \
-			and enemy.profile in [world.regular_profile, world.elite_profile]:
+			and (enemy.profile.kind != EnemyProfile.Kind.SHIELD or enemy.profile in [world.regular_profile, world.elite_profile]):
 		combat = null
 		if _field_encounters:
 			field_encounter = FieldEncounter.new(world, enemy, enemy == _attacked_by_player)
@@ -314,7 +321,7 @@ func _commence_field_duel(mode: StringName) -> void:
 func _skeleton_allies(enemy: EnemyState) -> Array[EnemyState]:
 	var nearby: Array[EnemyState] = []
 	for candidate: EnemyState in world.enemies:
-		if candidate == enemy or candidate.hp <= 0 or candidate.profile not in [world.regular_profile, world.elite_profile]:
+		if candidate == enemy or candidate.hp <= 0 or candidate.profile.field_faction != enemy.profile.field_faction:
 			continue
 		if world.map.npc_battle != null and world.map.npc_battle.locks(candidate):
 			continue
@@ -332,6 +339,9 @@ func _skeleton_allies(enemy: EnemyState) -> Array[EnemyState]:
 
 func _prepare_shield_skeleton(enemy: EnemyState) -> void:
 	enemy.behavior = EnemyState.Behavior.FIGHT
+	enemy.reset_field_charge()
+	if enemy.profile.kind != EnemyProfile.Kind.SHIELD:
+		return
 	# Preserve the health fraction of older saves from before the shielded archetype.
 	var minimum_hp := 30 + 3 * maxi(enemy.level - 1, 0)
 	if not enemy.traits_rolled and enemy.max_hp < minimum_hp:
@@ -400,6 +410,13 @@ func _advance_enemies(now_ms: int) -> void:
 		if _patrol_round == null:
 			_patrol_round = SkeletonPatrols.new(world)
 		var ambusher := _patrol_round.advance(_attacked_by_player)
+		if not _patrol_round.field_impacts.is_empty():
+			field_impacts.append_array(_patrol_round.field_impacts)
+			stop_rest()
+			_patrol_round = null
+			_attacked_by_player = null
+			phase = Phase.PLAYER
+			return
 		if not _patrol_round.npc_contacts.is_empty():
 			_start_npc_battle(_patrol_round.npc_contacts)
 			_patrol_round.npc_contacts.clear()
@@ -529,8 +546,9 @@ func can_join_npc_battle() -> bool:
 		return false
 	var occupied := world.traversal_occupancy()
 	for foe in battle.living_foes():
-		if world.map.can_step(world.player.cell, foe.cell, occupied, true) and world._visible_from(world.player.cell, foe.cell):
-			return true
+		for tile in foe.occupied_cells():
+			if world.map.can_step(world.player.cell, tile, occupied, true) and world._visible_from(world.player.cell, tile):
+				return true
 	for ally in battle.living_friends():
 		if world.map.can_step(world.player.cell, ally.cell, occupied, true) and world._visible_from(world.player.cell, ally.cell):
 			return true
@@ -596,7 +614,7 @@ func _start_npc_battle(contacts: Array[EnemyState]) -> void:
 	for enemy in contacts:
 		if not foes.is_empty() and enemy.profile.field_faction != foes[0].profile.field_faction:
 			continue
-		if enemy.hp > 0 and sector.can_step(enemy.cell, mentor_cell, occupied, true):
+		if enemy.hp > 0 and EnemyFieldGeometry.contact_direction(sector, enemy.cell, enemy.field_footprint(), mentor_cell, occupied) != Vector2i.ZERO:
 			foes.append(enemy)
 	if foes.is_empty():
 		return

@@ -33,6 +33,13 @@ var field_step_remainder := 0
 var field_battle_stamina := -1
 var field_step_origin: Vector2i
 var field_step_path: Array[Vector2i] = []
+# The heading is the fixed centre of the 90-degree charge cone, not the last step.
+var charge_heading := Vector2i.ZERO
+var charge_speed_bonus := 0
+
+const CHARGE_GAIN := 48
+const CHARGE_MAX := 192
+const CHARGE_READY := 120
 
 const FIELD_STEP_UNIT := 100
 
@@ -116,7 +123,7 @@ func take_field_steps() -> int:
 	# terrain or a combat interrupt prevents their use. Only the fraction carries.
 	field_step_origin = cell
 	field_step_path = []
-	var credit := field_step_remainder + maxi(0, speed)
+	var credit := field_step_remainder + maxi(0, speed + charge_speed_bonus)
 	field_step_remainder = credit % FIELD_STEP_UNIT
 	@warning_ignore("integer_division")
 	return credit / FIELD_STEP_UNIT
@@ -134,3 +141,48 @@ func field_stamina_max() -> int:
 	if profile.stamina > 0:
 		return profile.stamina
 	return clampi(14 + int(elite) * 3 + maxi(0, level - 1), 14, 24)
+
+
+func field_footprint() -> int:
+	return 2 if profile.kind == EnemyProfile.Kind.DROWNED else 1
+
+
+func occupied_cells(anchor := Vector2i(-1, -1)) -> Array[Vector2i]:
+	return EnemyFieldGeometry.cells(cell if anchor == Vector2i(-1, -1) else anchor, field_footprint())
+
+
+func field_center() -> Vector2:
+	return Vector2(cell) + Vector2.ONE * (float(field_footprint() - 1) * 0.5)
+
+
+func charge_ready() -> bool:
+	return profile.kind == EnemyProfile.Kind.DROWNED and charge_speed_bonus >= CHARGE_READY
+
+
+func reset_field_charge() -> void:
+	charge_heading = Vector2i.ZERO
+	charge_speed_bonus = 0
+
+
+func start_charge_step(direction: Vector2i) -> bool:
+	# Return true if a large turn consumed the previous momentum.
+	if direction == Vector2i.ZERO:
+		reset_field_charge()
+		return false
+	var lost_momentum := charge_heading != Vector2i.ZERO and not charge_can_correct(direction)
+	if charge_heading == Vector2i.ZERO or lost_momentum:
+		reset_field_charge()
+		charge_heading = direction
+	return lost_momentum
+
+
+func charge_can_correct(direction: Vector2i) -> bool:
+	if charge_heading == Vector2i.ZERO or direction == Vector2i.ZERO:
+		return false
+	var dot := charge_heading.x * direction.x + charge_heading.y * direction.y
+	# Square the cosine inequality to avoid float drift at exactly 45 degrees.
+	return dot > 0 and 2 * dot * dot >= charge_heading.length_squared() * direction.length_squared()
+
+
+func gain_field_charge() -> void:
+	charge_speed_bonus = mini(CHARGE_MAX, charge_speed_bonus + CHARGE_GAIN)

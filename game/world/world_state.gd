@@ -53,7 +53,7 @@ func _init(run_seed: int, rules: GameBalance, settings: DungeonSettings, regular
 
 func enemy_at(cell: Vector2i) -> EnemyState:
 	for enemy in enemies:
-		if enemy.hp > 0 and enemy.cell == cell:
+		if enemy.hp > 0 and (enemy.cell == cell or enemy.field_footprint() > 1 and cell in enemy.occupied_cells()):
 			return enemy
 	return null
 
@@ -62,7 +62,8 @@ func enemy_occupancy() -> Dictionary:
 	var occupied := {}
 	for enemy in enemies:
 		if enemy.hp > 0:
-			occupied[enemy.cell] = true
+			for tile in enemy.occupied_cells():
+				occupied[tile] = true
 	return occupied
 
 
@@ -156,9 +157,11 @@ func set_rest_sight(active: bool) -> void:
 
 func rest_threat_visible() -> bool:
 	for enemy: EnemyState in enemies:
-		if enemy.hp > 0 and (enemy.cell - player.cell).length_squared() <= REST_SIGHT_RADIUS * REST_SIGHT_RADIUS \
-				and _visible_from(player.cell, enemy.cell):
-			return true
+		if enemy.hp <= 0:
+			continue
+		for tile in enemy.occupied_cells():
+			if (tile - player.cell).length_squared() <= REST_SIGHT_RADIUS * REST_SIGHT_RADIUS and _visible_from(player.cell, tile):
+				return true
 	return false
 
 
@@ -296,7 +299,8 @@ func _safe_door_landing(layout: DungeonMap, approach: Vector2i, residents: Array
 	var occupied: Dictionary[Vector2i, bool] = {}
 	for enemy in residents:
 		if enemy.hp > 0:
-			occupied[enemy.cell] = true
+			for tile in enemy.occupied_cells():
+				occupied[tile] = true
 	if layout.mentor_cell != NO_EXIT:
 		occupied[layout.mentor_cell] = true
 	if not occupied.has(approach):
@@ -343,7 +347,8 @@ func _choose_mentor_stand(layout: DungeonMap, locals: Array[EnemyState], arrival
 	for kit_cell: Vector2i in layout.medkits:
 		reserved[kit_cell] = true
 	for resident in locals:
-		reserved[resident.cell] = true
+		for tile in resident.occupied_cells():
+			reserved[tile] = true
 	for gate: Vector2i in layout.portals:
 		reserved[gate] = true
 		for delta in DungeonMap.DIRECTIONS:
@@ -405,7 +410,8 @@ func _seed_medkit(layout: DungeonMap, guards: Array[EnemyState], local_seed: int
 	var blocked: Dictionary = {}
 	for enemy: EnemyState in guards:
 		if enemy.hp > 0:
-			blocked[enemy.cell] = true
+			for tile in enemy.occupied_cells():
+				blocked[tile] = true
 	var steps := layout.distances(layout.start)
 	var best := NO_EXIT
 	var best_score := -INF

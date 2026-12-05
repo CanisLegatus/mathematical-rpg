@@ -26,8 +26,9 @@ var mentor_focus := 0
 var mentor_step_origin := Vector2i(-1, -1)
 var mentor_step_path: Array[Vector2i] = []
 var field_hostilities: Dictionary = {
-	&"explorers": [&"marauders"],
+	&"explorers": [&"marauders", &"vermin"],
 	&"marauders": [&"explorers"],
+	&"vermin": [&"explorers"],
 }
 
 var npc_battle: NpcBattle

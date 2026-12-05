@@ -26,6 +26,8 @@ const SOUNDS := {
 	&"force": preload("res://assets/sfx/professor-force.wav"),
 	&"absorb": preload("res://assets/sfx/professor-absorb.wav"),
 	&"reflect": preload("res://assets/sfx/professor-reflect.wav"),
+	&"darkness": preload("res://assets/sfx/professor-force.wav"),
+	&"mud": preload("res://assets/sfx/professor-book.wav"),
 }
 
 class Mote:
@@ -100,7 +102,16 @@ func _process(delta: float) -> void:
 
 func _draw() -> void:
 	for contact in _contacts:
-		_draw_contact(contact)
+		if contact.kind == &"darkness":
+			var power := pow(maxf(0.0, 1.0 - contact.age / contact.lifespan), 1.58)
+			var point := contact.point + Vector2.DOWN * 8.0
+			var ceiling := Vector2(point.x, maxf(-3.0, point.y - 118.0 * _unit()))
+			draw_line(ceiling, point, Color(0.17, 0.067, 0.23, power * 0.77), 29.0 * _unit(), true)
+			draw_line(ceiling, point, Color(0.62, 0.32, 0.89, power * 0.74), 8.0 * _unit(), true)
+			draw_line(ceiling, point, Color(0.94, 0.76, 1.0, power * 0.82), 2.2 * _unit(), true)
+			draw_arc(point, (8.0 + 29.0 * (1.0 - power)) * _unit(), 0, TAU, 30, Color(0.71, 0.49, 0.94, power * 0.72), 2.0 * _unit(), true)
+		else:
+			_draw_contact(contact)
 		_draw_motes(contact)
 
 
@@ -110,6 +121,8 @@ func _lifetime(kind: StringName) -> float:
 		&"bone": return 0.49
 		&"dodge", &"miss": return 0.26
 		&"force", &"counter": return 0.54
+		&"darkness": return 0.65
+		&"mud": return 0.52
 		&"launch": return 0.23
 		&"absorb": return 0.38
 		&"reflect": return 0.35
@@ -139,6 +152,8 @@ func _spawn_motes(c: Contact) -> void:
 		&"reflect": count = 13
 		&"blood": count = 6 if c.strength > 1.1 else 4
 		&"dust": count = 8
+		&"darkness": count = 26
+		&"mud": count = 20
 		&"counter": count = 17
 		&"cast": count = 11
 		&"breath": count = 6
@@ -186,6 +201,16 @@ func _spawn_motes(c: Contact) -> void:
 				m.tint = BLOOD_LIGHT if i == 0 or i == 3 else BLOOD
 				m.shard = false
 				fast = _rng.randf_range(235.0, 370.0)
+			&"darkness":
+				heading = Vector2.DOWN
+				angle *= 0.75
+				m.tint = [Color("#512473"), Color("#9c6ccc"), Color("#d6b3f2")][i % 3]
+				fast = _rng.randf_range(70.0, 248.0)
+			&"mud":
+				angle = _rng.randf_range(-PI, PI)
+				m.tint = [Color("#835639"), Color("#c38b54"), Color("#69452e")][i % 3]
+				fast = _rng.randf_range(42.0, 169.0)
+				m.shard = false
 			&"bone":
 				m.tint = IVORY if i % 3 == 0 else Color("#bcaa91")
 				m.shard = true

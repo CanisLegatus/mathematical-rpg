@@ -98,6 +98,7 @@ var _npc_help_yes: Button
 var _npc_help_no: Button
 var _npc_help_battle: NpcBattle
 var _npc_help_rushing := false
+var _field_impact_playing := false
 var _field_panel: FieldEncounterPanel
 var _presented_encounter: FieldEncounter
 var _escape_animating := false
@@ -241,6 +242,7 @@ func _build_exploration() -> void:
 	_dungeon_view.tile_tapped.connect(_route_to)
 	_dungeon_view.camera_manipulated.connect(_cancel_route)
 	_dungeon_view.door_strike_finished.connect(_finish_door_strike)
+	_dungeon_view.body_impact_landed.connect(_on_field_impact_landed)
 	_field_panel = FieldEncounterPanel.new()
 	_game.add_child(_field_panel)
 	_field_panel.set_anchors_and_offsets_preset(PRESET_CENTER_BOTTOM)
@@ -1038,7 +1040,7 @@ func _professor_return() -> void:
 	if _turns != null and _turns.skeleton_duel != null:
 		var group := _turns.skeleton_duel.is_group()
 		var gained := _turns.finish_skeleton_duel(Time.get_ticks_msec())
-		_feedback = (("Щитоносцы повержены" if group else "Скелет повержен") + " · +%d опыта" % gained) if gained > 0 else ""
+		_feedback = (("Противники повержены" if group else "Противник повержен") + " · +%d опыта" % gained) if gained > 0 else ""
 		_refresh()
 		_show_toast(_feedback)
 		_queue_save()
@@ -1047,6 +1049,8 @@ func _professor_return() -> void:
 
 
 func _open_atlas() -> void:
+	if _field_impact_playing:
+		return
 	if _professor_arena.visible or _professor_dialogue.visible or _door_strike_pending or _turns == null or _turns.world.global_map == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
 	if _object_view.object != null or _atlas_view.visible:
@@ -1240,6 +1244,8 @@ func _step_route() -> void:
 	_route_first = false
 	_dungeon_view.set_hero_route_rendering(true)
 	_move(direction)
+	if _field_impact_playing:
+		return
 	if world.map != map or world.player.cell != target:
 		# A combat action may start without moving, or stairs rebuild the view.
 		_reset_route_motion()
@@ -1268,12 +1274,17 @@ func _route_visible_enemies(world: WorldState, include_steps := false) -> Dictio
 	for enemy: EnemyState in world.enemies:
 		if enemy.hp <= 0:
 			continue
-		if _route_can_see(world, enemy.cell):
-			spotted[enemy] = true
-		elif include_steps:
+		for tile in enemy.occupied_cells():
+			if _route_can_see(world, tile):
+				spotted[enemy] = true
+				break
+		if include_steps and not spotted.has(enemy):
 			for step: Vector2i in enemy.field_step_path:
-				if _route_can_see(world, step):
-					spotted[enemy] = true
+				for tile in enemy.occupied_cells(step):
+					if _route_can_see(world, tile):
+						spotted[enemy] = true
+						break
+				if spotted.has(enemy):
 					break
 	return spotted
 
@@ -1578,11 +1589,42 @@ func _field_answer(input: String) -> void:
 	_queue_save()
 
 
+func _on_field_impact_landed(event: Dictionary) -> void:
+	if _turns == null or event.get("victim", &"") != &"player":
+		return
+	var player := _turns.world.player
+	var hp := int(event.get("hp_after", player.hp))
+	_health_label.text = " " + HealthMeter.amount_text(hp, player.max_hp, player.recoverable_hp())
+	_health.set_health(hp, player.max_hp, player.recoverable_hp())
+
+
+func _animate_field_impacts(impacts: Array[Dictionary], world: WorldState) -> void:
+	_field_impact_playing = true
+	_escape_animating = true
+	_reset_route_motion()
+	_turns.stop_rest()
+	_game.show()
+	_dungeon_view.set_input_enabled(false)
+	_dungeon_view.set_hero_route_rendering(true)
+	_dungeon_view.draw_state(world, world.map.biome)
+	for event in impacts:
+		await _dungeon_view.play_body_impact(event)
+	_dungeon_view.set_hero_route_rendering(false)
+	_field_impact_playing = false
+	_escape_animating = false
+	_refresh()
+	_queue_save()
+
+
 func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
-	if _turns == null or _object_view.object != null or _atlas_view.visible or _professor_dialogue.visible or _professor_arena.visible:
+	if _field_impact_playing or _turns == null or _object_view.object != null or _atlas_view.visible or _professor_dialogue.visible or _professor_arena.visible:
 		return
 	var world: WorldState = _turns.world
 	var player: PlayerState = world.player
+	var impacts := _turns.take_field_impacts()
+	if not impacts.is_empty():
+		_animate_field_impacts(impacts, world)
+		return
 	if _turns.phase == TurnSystem.Phase.STANDOFF and not _door_strike_pending:
 		_show_field_standoff(_turns.field_encounter)
 		return

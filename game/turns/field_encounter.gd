@@ -94,12 +94,13 @@ func _find_reinforcements() -> void:
 	for enemy: EnemyState in candidates:
 		if roster.size() >= CAPACITY:
 			break
-		var approach := _approach(enemy.cell, occupied, _approach_limit(enemy))
+		var approach := _approach(enemy.cell, occupied, _approach_limit(enemy), enemy.field_footprint())
 		if not approach["joined"]:
 			continue
 		var path: Array[Vector2i] = approach["path"]
 		if not path.is_empty():
-			occupied[path[-1]] = true
+			for tile in enemy.occupied_cells(path[-1]):
+				occupied[tile] = true
 		roster.append(enemy)
 		routes.append(path)
 
@@ -189,11 +190,11 @@ func _approach_limit(actor: EnemyState) -> int:
 	return PATROL_APPROACH_LIMIT if _same_patrol(actor) else APPROACH_LIMIT
 
 
-func _approach(start: Vector2i, occupied: Dictionary, reach: int) -> Dictionary:
-	return plan_approach(_world, start, hero_cell, occupied, reach)
+func _approach(start: Vector2i, occupied: Dictionary, reach: int, extent := 1) -> Dictionary:
+	return plan_approach(_world, start, hero_cell, occupied, reach, extent)
 
 
-static func plan_approach(world: WorldState, start: Vector2i, focus: Vector2i, occupied: Dictionary, reach: int) -> Dictionary:
+static func plan_approach(world: WorldState, start: Vector2i, focus: Vector2i, occupied: Dictionary, reach: int, extent := 1) -> Dictionary:
 	var sector := world.map
 	var path: Array[Vector2i] = []
 	var visited := {start: start}
@@ -201,11 +202,12 @@ static func plan_approach(world: WorldState, start: Vector2i, focus: Vector2i, o
 	var pending: Array[Vector2i] = [start]
 	var cursor := 0
 	var best := start
-	var initial := (start - focus).length_squared()
+	var initial := _range_squared(start, extent, focus)
 	var best_distance := initial
-	var connected := sector.can_step(start, focus, occupied, true)
+	var connected := EnemyFieldGeometry.contact_direction(sector, start, extent, focus, occupied) != Vector2i.ZERO
 	var local := occupied.duplicate()
-	local.erase(start)
+	for source in EnemyFieldGeometry.cells(start, extent):
+		local.erase(source)
 	while cursor < pending.size():
 		var at := pending[cursor]
 		cursor += 1
@@ -215,13 +217,13 @@ static func plan_approach(world: WorldState, start: Vector2i, focus: Vector2i, o
 		for direction: Vector2i in DungeonMap.MOVE_DIRECTIONS:
 			var to := at + direction
 			# A wall, shut door or blocked corner is never a route.
-			if visited.has(to) or not sector.can_step(at, to, local):
+			if visited.has(to) or not EnemyFieldGeometry.can_step(sector, at, to, extent, local):
 				continue
 			visited[to] = at
 			depth[to] = steps + 1
 			pending.append(to)
-			var range_squared := (to - focus).length_squared()
-			if sector.can_step(to, focus, local, true):
+			var range_squared := _range_squared(to, extent, focus)
+			if EnemyFieldGeometry.contact_direction(sector, to, extent, focus, local) != Vector2i.ZERO:
 				connected = true
 			if range_squared < best_distance and range_squared <= 13:
 				best_distance = range_squared
@@ -230,7 +232,7 @@ static func plan_approach(world: WorldState, start: Vector2i, focus: Vector2i, o
 		# A third row may queue outside the ring, but can only reinforce
 		# when it really shares a walkable approach to the engagement.
 		for tile: Vector2i in visited:
-			if (tile - focus).length_squared() <= 8 and world._visible_from(focus, tile):
+			if _range_squared(tile, extent, focus) <= 8 and world._visible_from(focus, tile):
 				connected = true
 				break
 	if not connected:
@@ -245,33 +247,38 @@ static func plan_approach(world: WorldState, start: Vector2i, focus: Vector2i, o
 	return {"joined": true, "path": path}
 
 
+static func _range_squared(anchor: Vector2i, extent: int, focus: Vector2i) -> int:
+	return focus.distance_squared_to(focus.clamp(anchor, anchor + Vector2i.ONE * (extent - 1)))
+
+
 func retreat_path() -> Array[Vector2i]:
 	var sector := _world.map
 	var occupied := _world.traversal_occupancy()
 	for i in range(routes.size()):
 		var reserved: Array[Vector2i] = routes[i]
 		if not reserved.is_empty():
-			occupied[reserved[-1]] = true
+			for tile in roster[i].occupied_cells(reserved[-1]):
+				occupied[tile] = true
 	for portal: Vector2i in sector.portals:
 		occupied[portal] = true
 	occupied[sector.exit] = true
 	var result: Array[Vector2i] = []
 	var best := -INF
-	var initial_range := (hero_cell - leader.cell).length_squared()
+	var initial_range := _range_squared(leader.cell, leader.field_footprint(), hero_cell)
 	for direction: Vector2i in DungeonMap.MOVE_DIRECTIONS:
 		var near := hero_cell + direction
-		if not sector.can_step(hero_cell, near, occupied) or (near - leader.cell).length_squared() <= initial_range:
+		if not sector.can_step(hero_cell, near, occupied) or _range_squared(leader.cell, leader.field_footprint(), near) <= initial_range:
 			continue
 		for stride: Vector2i in [Vector2i.ZERO, direction]:
 			var far := near + stride
 			if far != near and not sector.can_step(near, far, occupied):
 				continue
-			var distance := (far - leader.cell).length_squared()
+			var distance := _range_squared(leader.cell, leader.field_footprint(), far)
 			var nearest := 999
 			for i in range(roster.size()):
 				var path: Array[Vector2i] = routes[i]
 				var cell := roster[i].cell if path.is_empty() else path[-1]
-				nearest = mini(nearest, (far - cell).length_squared())
+				nearest = mini(nearest, _range_squared(cell, roster[i].field_footprint(), far))
 			var score := float(distance) + float(nearest) * 2.0 + (3.0 if far != near else 0.0)
 			if score > best:
 				best = score

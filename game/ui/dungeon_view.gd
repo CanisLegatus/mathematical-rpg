@@ -4,6 +4,7 @@ extends Control
 signal tile_tapped(cell: Vector2i)
 signal camera_manipulated
 signal door_strike_finished
+signal body_impact_landed(event: Dictionary)
 
 const CELL := 32
 const MIN_VIEWPORT := Vector2(280, 416)
@@ -47,6 +48,8 @@ var _actors := Node2D.new()
 var _combat_routes := FieldEncounterRoutes.new()
 var _npc_battle_fx := NpcBattleFx.new()
 var _npc_approach_fx := NpcApproachFx.new()
+var _body_impact_fx := FieldBodyImpact.new()
+var _field_casting_impact := false
 var _npc_stride_targets: Dictionary[Sprite2D, Vector2i] = {}
 var _last_npc_battle: NpcBattle
 var _last_npc_exchange: Array = []
@@ -138,6 +141,7 @@ func _ready() -> void:
 	_viewport.add_child(_npc_approach_fx)
 	_viewport.add_child(_actors)
 	_viewport.add_child(_npc_battle_fx)
+	_viewport.add_child(_body_impact_fx)
 	_viewport.add_child(_fog)
 	_viewport.add_child(_camera)
 	_camera.set_raster_scale(RASTER)
@@ -237,18 +241,18 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 	for i in range(world.enemies.size()):
 		var enemy: EnemyState = world.enemies[i]
 		var sprite: Sprite2D = _enemy_sprites[i]
-		var spotted := enemy.hp > 0 and _fog.sees(enemy.cell)
+		var spotted := enemy.hp > 0 and _body_visible(enemy, enemy.cell)
 		var fresh_path := not is_same(_drawn_field_paths.get(enemy), enemy.field_step_path)
 		if fresh_path:
 			_drawn_field_paths[enemy] = enemy.field_step_path
-		var target := _tile_position(enemy.cell)
+		var target := _enemy_tile_position(enemy, enemy.cell)
 		if _npc_stride_targets.has(sprite):
 			if enemy.hp > 0 and _npc_stride_targets[sprite] == enemy.cell:
 				continue # Reinforcement stride controls its own per-cell visibility.
 			_stop_npc_stride(sprite, false)
 		var step_animation := not rebuilt and fresh_path and enemy.hp > 0 and enemy.field_step_path.size() > 1
 		if step_animation and enemy.field_step_path.back() == enemy.cell:
-			_move_enemy_on_path(sprite, enemy.field_step_origin, enemy.field_step_path)
+			_move_enemy_on_path(sprite, enemy.field_step_origin, enemy.field_step_path, enemy)
 		elif rebuilt or fresh_path or enemy.hp <= 0 or _targets.get(sprite, target) != target or not _motions.has(sprite):
 			if spotted:
 				_move_sprite(sprite, target, rebuilt or not sprite.visible)
@@ -267,6 +271,7 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 				seen = seen or _fog.sees(Vector2i(x, y))
 		effect.visible = seen
 	_refresh_npc_battle(world, rebuilt)
+	_draw_charge_warnings(world)
 
 
 func _sync_mentor_step(map: DungeonMap, rebuilt: bool) -> void:
@@ -607,6 +612,17 @@ func _process(delta: float) -> void:
 				if _motions.has(actor) and remainder > 0.7:
 					frame = [2, 3, 1, 3][floori(remainder / 8.0) % 4]
 				actor.texture = _shield_frames[frame]
+	for sprite in _enemy_sprites:
+		if not sprite.visible or not sprite.has_meta(&"outpost_actor"):
+			continue
+		var actor := sprite.get_meta(&"outpost_actor") as EnemyState
+		var goal: Vector2 = _targets.get(sprite, sprite.position)
+		var stride := _motions.has(sprite) and sprite.position.distance_squared_to(goal) > 0.55
+		var run := "run" if (int(_walking_phase * 1.5 + Time.get_ticks_msec() / 112.0) % 2 == 0) else "run2"
+		var frame := run if stride else ("run" if actor.charge_ready() else "field")
+		var art := OutpostFoeArt.texture(actor.profile.kind, frame)
+		if art != null:
+			sprite.texture = art
 	_marker.position = _hero.position
 	_camera.track_player(_hero.position)
 	_mist.track(_hero.position)
@@ -657,16 +673,16 @@ func _move_sprite(sprite: Sprite2D, target: Vector2, snap: bool) -> void:
 	motion.finished.connect(func() -> void: _motions.erase(sprite))
 
 
-func _move_enemy_on_path(sprite: Sprite2D, origin: Vector2i, path: Array[Vector2i]) -> void:
-	var start := _tile_position(origin)
-	var finish := _tile_position(path[-1])
+func _move_enemy_on_path(sprite: Sprite2D, origin: Vector2i, path: Array[Vector2i], actor: EnemyState = null) -> void:
+	var start := _tile_position(origin) if actor == null else _enemy_tile_position(actor, origin)
+	var finish := _tile_position(path[-1]) if actor == null else _enemy_tile_position(actor, path[-1])
 	_move_sprite(sprite, start, true)
-	sprite.visible = _fog.sees(origin)
+	sprite.visible = _fog.sees(origin) if actor == null else _body_visible(actor, origin)
 	var points: Array[Vector2i] = [origin]
 	points.append_array(path)
 	var visible := false
 	for cell: Vector2i in points:
-		visible = visible or _fog.sees(cell)
+		visible = visible or (_fog.sees(cell) if actor == null else _body_visible(actor, cell))
 	if not visible:
 		_move_sprite(sprite, finish, true)
 		return
@@ -677,13 +693,116 @@ func _move_enemy_on_path(sprite: Sprite2D, origin: Vector2i, path: Array[Vector2
 	for i in range(1, points.size()):
 		var source := points[i - 1]
 		var destination := points[i]
-		var from := _tile_position(source)
-		var to := _tile_position(destination)
+		var from := _tile_position(source) if actor == null else _enemy_tile_position(actor, source)
+		var to := _tile_position(destination) if actor == null else _enemy_tile_position(actor, destination)
 		motion.tween_method(func(t: float) -> void:
 			sprite.position = from.lerp(to, t)
-			sprite.visible = _fog.sees(source if t < 0.5 else destination)
+			var sample := source if t < 0.5 else destination
+			sprite.visible = _fog.sees(sample) if actor == null else _body_visible(actor, sample)
 		, 0.0, 1.0, duration)
 	motion.finished.connect(func() -> void: _motions.erase(sprite))
+
+
+func _body_visible(actor: EnemyState, at: Vector2i) -> bool:
+	for tile in actor.occupied_cells(at):
+		if _fog.sees(tile):
+			return true
+	return false
+
+
+func _enemy_tile_position(actor: EnemyState, anchor: Vector2i) -> Vector2:
+	return _tile_position(anchor) + Vector2.ONE * (float(actor.field_footprint() - 1) * float(CELL) * 0.5)
+
+
+func _draw_charge_warnings(world: WorldState) -> void:
+	var points: Array[Vector2] = []
+	if _field_casting_impact:
+		_body_impact_fx.warn(points)
+		return
+	var covered := {}
+	var warning_ready := false
+	for enemy in world.enemies:
+		if enemy.hp <= 0 or enemy.charge_speed_bonus <= 0 or not _body_visible(enemy, enemy.cell):
+			continue
+		warning_ready = warning_ready or enemy.charge_ready()
+		var heading := enemy.charge_heading
+		var at := enemy.cell
+		# Preview the current corridor, including only a permitted diagonal
+		# correction and only ground that is already visible to the player.
+		for direction: Vector2i in DungeonMap.MOVE_DIRECTIONS:
+			if not enemy.charge_can_correct(direction):
+				continue
+			at = enemy.cell
+			for i in range(2 if direction != heading else 4):
+				var to := at + direction
+				if not EnemyFieldGeometry.can_step(world.map, at, to, enemy.field_footprint(), {}):
+					break
+				for cell in enemy.occupied_cells(to):
+					if not covered.has(cell) and _fog.sees(cell):
+						covered[cell] = true
+						points.append(_tile_position(cell))
+				at = to
+	_body_impact_fx.warn(points, warning_ready)
+
+
+func play_body_impact(event: Dictionary) -> void:
+	var victim: StringName = event["victim"]
+	var sprite := _hero if victim == &"player" else (_residents.get_node_or_null("ProfessorZhulben") as Sprite2D)
+	if sprite == null:
+		return
+	var origin: Vector2i = event["origin"]
+	var destination: Vector2i = event["finish"]
+	var motion_path: Array[Vector2i] = event["path"]
+	var direction := Vector2(event["direction"]).normalized()
+	var wall := bool(event.get("wall", false))
+	var visible := victim == &"player" or _fog.sees(origin) or _fog.sees(destination)
+	if not visible:
+		return
+	_field_casting_impact = true
+	var hide_warning: Array[Vector2] = []
+	_body_impact_fx.warn(hide_warning)
+	_move_sprite(sprite, _tile_position(origin), true)
+	sprite.show()
+	await get_tree().create_timer(0.08).timeout
+	if not is_instance_valid(sprite):
+		_field_casting_impact = false
+		return
+	var runway := PackedVector2Array([_tile_position(origin)])
+	for cell in motion_path:
+		runway.append(_tile_position(cell))
+	if runway.size() == 1:
+		runway.append(_tile_position(origin) + direction * float(CELL) * 0.25)
+	elif wall:
+		runway.append(runway[-1] + direction * float(CELL) * 0.17)
+	var flight := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	flight.tween_method(func(t: float) -> void:
+		var i := mini(floori(t), runway.size() - 2)
+		sprite.position = runway[i].lerp(runway[i + 1], t - float(i)) + Vector2.UP * sin(PI * t / float(runway.size() - 1)) * 5.0
+		sprite.rotation = direction.x * smoothstep(0.0, 1.0, t) * 0.16
+		if victim == &"player":
+			_camera.follow_knockback(sprite.position, 0.57)
+	, 0.0, float(runway.size() - 1), clampf(0.12 + float(motion_path.size()) * 0.04, 0.15, 0.40))
+	await flight.finished
+	if not is_instance_valid(sprite):
+		_field_casting_impact = false
+		return
+	if victim == &"player":
+		_camera.follow_knockback(sprite.position, 1.0)
+	_body_impact_fx.spray(sprite.position + direction * (5.0 if wall else 0.0), direction, int(event["damage"]), wall)
+	body_impact_landed.emit(event)
+	_impact_recoil(direction)
+	await get_tree().create_timer(0.055).timeout
+	if not is_instance_valid(sprite):
+		_field_casting_impact = false
+		return
+	var settle := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	settle.tween_property(sprite, "position", _tile_position(destination), 0.16)
+	settle.parallel().tween_property(sprite, "rotation", 0.0, 0.16)
+	await settle.finished
+	_targets[sprite] = _tile_position(destination)
+	if victim == &"mentor":
+		sprite.set_meta(&"cell", destination)
+	_field_casting_impact = false
 
 
 func _tile_position(cell: Vector2i) -> Vector2:
@@ -771,6 +890,7 @@ func _region(atlas: Texture2D, col: int, row: int, square: int) -> AtlasTexture:
 
 
 func _rebuild(world: WorldState) -> void:
+	_body_impact_fx.reset()
 	_clear_npc_approaches()
 	_clear_npc_battle_camera()
 	_npc_battle_fx.clear()
@@ -910,8 +1030,13 @@ func _sync_enemy_sprites(world: WorldState, reset := false) -> void:
 
 func _build_enemy_sprite(enemy: EnemyState, world: WorldState) -> Sprite2D:
 	var sprite := Sprite2D.new()
-	if not _shield_frames.is_empty() and world.map.biome == RoomCatalog.Biome.STARTER \
-			and enemy.profile in [world.regular_profile, world.elite_profile]:
+	var art := OutpostFoeArt.texture(enemy.profile.kind, "field")
+	if art != null:
+		sprite.texture = art
+		sprite.scale = Vector2.ONE * float(CELL * enemy.field_footprint()) / art.get_width()
+		sprite.set_meta(&"outpost_actor", enemy)
+	elif not _shield_frames.is_empty() and world.map.biome == RoomCatalog.Biome.STARTER \
+			and enemy.profile.kind == EnemyProfile.Kind.SHIELD:
 		sprite.texture = _shield_frames[0]
 		sprite.scale = Vector2.ONE * float(CELL) / sprite.texture.get_width()
 		sprite.set_meta(&"woodcut_shield", true)

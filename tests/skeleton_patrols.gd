@@ -161,17 +161,37 @@ func _test_spawn_distribution() -> void:
 	var world := _fixture()
 	var frame := SkeletonPatrols.new(world)
 	var sizes: Dictionary[int, int] = {}
+	var rat_waves := 0
+	var giant_waves := 0
+	var jester_waves := 0
+	var priest_waves := 0
 	for stream in range(1, 481):
 		world.enemies.clear()
 		var size := frame._spawn_batch(SkeletonPatrols.MAX_GROUP, stream)
-		sizes[size] = sizes.get(size, 0) + 1
+		if size == 0:
+			continue
+		match world.enemies[0].profile.kind:
+			EnemyProfile.Kind.RAT:
+				if size >= 5:
+					rat_waves += 1
+			EnemyProfile.Kind.DROWNED:
+				giant_waves += 1
+			_:
+				sizes[size] = sizes.get(size, 0) + 1
+				if world.enemies[-1].profile.kind == EnemyProfile.Kind.JESTER:
+					jester_waves += 1
+				if world.enemies[-1].profile.kind == EnemyProfile.Kind.PRIEST:
+					priest_waves += 1
 	_check(sizes.has(1) and sizes.has(2) and sizes.has(3) and sizes.has(15),
-		"The same population generator really rolls single, regular and fifteen-member patrols")
+		"The same population generator really rolls single, regular and fifteen-member skeleton patrols")
 	var ordinary := int(sizes.get(2, 0)) + int(sizes.get(3, 0))
 	var large := 0
 	for size in range(10, 16):
 		large += sizes.get(size, 0)
-	_check(large > 0 and large < ordinary / 6.0, "Large patrols are uncommon, not the default")
+	_check(large > 0 and large < ordinary / 6.0, "Large skeleton patrols are uncommon; rat packs use their own distribution")
+	print("OUTPOST_SPAWN_SAMPLE rats/giants/jesters/priests: ", [rat_waves, giant_waves, jester_waves, priest_waves])
+	_check(rat_waves > 0 and giant_waves > 0 and jester_waves > 0 and priest_waves > 0 and giant_waves < rat_waves
+		and priest_waves < jester_waves, "Unforced wave generation produces distinct packs and rarer large and magical enemies")
 
 
 func _speed_map() -> WorldState:

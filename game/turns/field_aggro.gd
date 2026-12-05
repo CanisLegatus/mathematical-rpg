@@ -35,24 +35,59 @@ static func hostile(relations: Dictionary, source: StringName, target: StringNam
 	return source != target and target in relations.get(source, [])
 
 
+static func _target_tiles(target: Target) -> Array[Vector2i]:
+	if target.body is EnemyState:
+		return target.body.occupied_cells()
+	return [target.cell]
+
+
+static func can_contact(map: DungeonMap, origin: Vector2i, extent: int, target: Target, occupied: Dictionary) -> bool:
+	for tile in _target_tiles(target):
+		if EnemyFieldGeometry.contact_direction(map, origin, extent, tile, occupied) != Vector2i.ZERO:
+			return true
+	return false
+
+
 static func pick(world: WorldState, origin: Vector2i, faction: StringName, sight: int,
-		candidates: Array[Target], occupied: Dictionary, preferred := 0) -> Choice:
+		candidates: Array[Target], occupied: Dictionary, preferred := 0, extent := 1) -> Choice:
 	var sector := world.map
 	if not sector.is_floor(origin):
 		return null
 	var visible: Array[Target] = []
 	for candidate in candidates:
-		var delta := (candidate.cell - origin).abs()
-		if candidate.cell != origin and maxi(delta.x, delta.y) <= sight \
-				and hostile(sector.field_hostilities, faction, candidate.faction) \
-				and sector.is_floor(candidate.cell) and world._visible_from(origin, candidate.cell):
+		if not hostile(sector.field_hostilities, faction, candidate.faction):
+			continue
+		var detected := false
+		for aim in _target_tiles(candidate):
+			var source := aim.clamp(origin, origin + Vector2i.ONE * (extent - 1))
+			var delta := (aim - source).abs()
+			if aim != source and maxi(delta.x, delta.y) <= sight and sector.is_floor(aim) and world._visible_from(source, aim):
+				detected = true
+				break
+		if detected:
 			visible.append(candidate)
 	if visible.is_empty():
 		return null
 	var blockers := occupied.duplicate()
-	blockers.erase(origin)
+	for here in EnemyFieldGeometry.cells(origin, extent):
+		blockers.erase(here)
 	for candidate in visible:
-		blockers[candidate.cell] = true
+		for tile in _target_tiles(candidate):
+			blockers[tile] = true
+	var directions := DungeonMap.MOVE_DIRECTIONS
+	if extent > 1:
+		directions = directions.duplicate()
+		var aim := visible[0].cell
+		for candidate in visible:
+			if candidate.id == preferred:
+				aim = candidate.cell
+				break
+			if candidate.cell.distance_squared_to(origin) < aim.distance_squared_to(origin):
+				aim = candidate.cell
+		# Equal length routes prefer running towards the target instead of a
+		# sideways jog just because a cardinal direction was enumerated first.
+		var delta := (Vector2(aim - origin) - Vector2.ONE * (float(extent - 1) * 0.5)).normalized()
+		directions.sort_custom(func(a: Vector2i, b: Vector2i) -> bool: return Vector2(a).normalized().dot(delta) > Vector2(b).normalized().dot(delta))
 	# Breadth-first to the first reachable striking ring. Check every equal
 	# distance candidate before committing; keep the old focus on a tie.
 	var queue: Array[Vector2i] = [origin]
@@ -67,15 +102,16 @@ static func pick(world: WorldState, origin: Vector2i, faction: StringName, sight
 		if best != null and cost > best.distance:
 			break
 		for candidate in visible:
-			if not sector.can_step(tile, candidate.cell, blockers, true):
+			if not can_contact(sector, tile, extent, candidate, blockers):
 				continue
 			if best == null or candidate.id == preferred and best.target.id != preferred:
 				best = Choice.new(candidate, first[tile], cost)
 		if best != null or cost >= ROUTE_LIMIT:
 			continue
-		for delta in DungeonMap.MOVE_DIRECTIONS:
+		for delta in directions:
 			var next := tile + delta
-			if depth.has(next) or sector.portals.has(next) or next == sector.exit or not sector.can_step(tile, next, blockers):
+			if depth.has(next) or sector.portals.has(next) or next == sector.exit \
+					or not EnemyFieldGeometry.can_step(sector, tile, next, extent, blockers):
 				continue
 			depth[next] = cost + 1
 			first[next] = next if cost == 0 else first[tile]

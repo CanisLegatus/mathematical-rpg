@@ -1,0 +1,21 @@
+[gd_resource type="Resource" script_class="EnemyProfile" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://game/entities/enemy_profile.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+title = "Певчий праха"
+kind = 3
+level = 3
+health = 32
+damage = 6
+agility = 0.9
+armor = 1
+stamina = 21
+speed = 82
+detection = 8
+experience = 24
+spell_reserve = 16
+spell_damage = 11
+can_reflect_spells = true
+spell_impact = 1

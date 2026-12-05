@@ -7,6 +7,10 @@ const BLOCKADE_EVERY := 3
 const MAX_OPPONENTS := FieldEncounter.CAPACITY
 const PLAYER_SLOT := -1
 const BRACE_COST := 2
+const GRAB_ESCAPE_COST := OutpostMoves.GRAB_ESCAPE_COST
+const NO_ACTOR := BattleInitiative.NONE
+const PRIEST_HEAL_COST := 2
+const PRIEST_RAISE_COST := 3
 
 var enemy_state: EnemyState
 var _ordinary_since_charge := 0
@@ -29,6 +33,14 @@ var opening_player_stamina := 0
 var _initiative: BattleInitiative
 var _turn_actor_slot := PLAYER_SLOT
 var _turn_index := 0
+var _mud_skips: Dictionary[int, bool] = {}
+var _confused: Dictionary[int, bool] = {}
+var _grabs: Dictionary[int, int] = {}
+var _raise_plans: Dictionary[int, int] = {}
+var _raise_used: Dictionary[int, bool] = {}
+var _raised_bodies: Dictionary[int, bool] = {}
+var _spell_style := "force"
+var _status_rng := RandomNumberGenerator.new()
 
 
 func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int = 1,
@@ -39,6 +51,7 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 	wound_hp = player.wound_hp
 	player_hp = clampi(player.hp, 0, player.recoverable_hp())
 	_wound_rng.seed = seed ^ 0x71ac599
+	_status_rng.seed = seed ^ 0x4ab79d
 	# The training bonus does not carry into expedition encounters.
 	# Full cast pairs preserve the ordinary reserve in the default physical encounter.
 	player_calc_max = FORCE_COST * clampi(1 + floori((_intellect + _school_rank) * 0.5), 2, 9)
@@ -47,7 +60,8 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 	professor_hp = clampi(enemy.hp, 0, professor_hp_max)
 	professor_calc_max = enemy.spell_reserve()
 	professor_calc = professor_calc_max
-	last_message = "Щитоносец перехватывает меч."
+	_sync_enemy_reserves()
+	last_message = "Щитоносец перехватывает меч." if _shield_only_kind(enemy) else "%s преграждает проход." % enemy.profile.title
 	opponents.append(enemy)
 	for ally: EnemyState in allies:
 		if opponents.size() < MAX_OPPONENTS and ally != null and ally.hp > 0 and not opponents.has(ally):
@@ -59,11 +73,46 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 			friendly_actors.append(friendly)
 	opening_friendly_hp = friendly_hp_snapshot()
 	if is_group():
-		match opponents.size():
-			2: last_message = "Два щитоносца преграждают проход."
-			3: last_message = "Три щитоносца преграждают проход."
-			_: last_message = "Щитоносцы преграждают проход · %d врагов." % opponents.size()
+		if opponents.all(_shield_only_kind):
+			match opponents.size():
+				2: last_message = "Два щитоносца преграждают проход."
+				3: last_message = "Три щитоносца преграждают проход."
+				_: last_message = "Щитоносцы преграждают проход · %d врагов." % opponents.size()
+		else:
+			last_message = "Путь преграждают противники · %d" % opponents.size()
 	event_log.assign([last_message])
+
+
+static func _shield_only_kind(foe: EnemyState) -> bool:
+	return foe.profile.kind == EnemyProfile.Kind.SHIELD
+
+
+func _sync_enemy_reserves() -> void:
+	professor_stamina_max = enemy_state.field_stamina_max()
+	professor_stamina = professor_stamina_max if enemy_state.field_battle_stamina < 0 else enemy_state.field_battle_stamina
+
+
+func _slot_hp(slot: int) -> int:
+	if slot == PLAYER_SLOT:
+		return player_hp
+	if slot >= 0:
+		return hp_at(slot)
+	var index := BattleInitiative.friendly_index(slot)
+	return friendly_actors[index].hp if index >= 0 and index < friendly_actors.size() else 0
+
+
+func _set_enemy_hp(slot: int, hp: int) -> void:
+	if slot == _active_slot:
+		professor_hp = hp
+	else:
+		_slots[slot]["hp"] = hp
+
+
+func enemy_hp_snapshot() -> Array[int]:
+	var health: Array[int] = []
+	for slot in range(opponents.size()):
+		health.append(hp_at(slot))
+	return health
 
 
 func begin_initiative(mode: StringName, spent_stamina := 0) -> void:
@@ -117,6 +166,11 @@ func _run_until_player(notes: Array[String]) -> void:
 		_turn_index += 1
 		if next_slot == PLAYER_SLOT:
 			_load_living_target()
+			if _mud_skips.has(PLAYER_SLOT):
+				player_guarding = false
+				_consume_mud_skip(PLAYER_SLOT, notes)
+				round_number += 1
+				continue
 			phase = Phase.CHOOSE
 			return
 		if next_slot >= 0:
@@ -200,11 +254,14 @@ func _load_slot(slot: int) -> void:
 	_foe_turns = int(state["turns"])
 	professor_calc_max = enemy_state.spell_reserve()
 	professor_calc = int(state["calc"])
+	_sync_enemy_reserves()
 
 
 func _event(actor: String, kind: String, extra: Dictionary = {}) -> void:
 	extra = extra.duplicate()
 	extra["enemy_slot"] = _active_slot
+	if kind == "spell" and not extra.has("spell_style"):
+		extra["spell_style"] = _spell_style
 	var source := int(extra.get("source_slot", PLAYER_SLOT if actor == "player" else _active_slot))
 	var target := source
 	if kind in ["sword", "shield_bash", "ram", "strike", "book", "spell"]:
@@ -212,9 +269,11 @@ func _event(actor: String, kind: String, extra: Dictionary = {}) -> void:
 	target = int(extra.get("target_slot", target))
 	extra["source_slot"] = source
 	extra["target_slot"] = target
-	extra["target_alive"] = player_hp > 0 if target == PLAYER_SLOT else (
-		hp_at(target) > 0 if target >= 0 else friendly_actors[BattleInitiative.friendly_index(target)].hp > 0)
+	extra["target_alive"] = _slot_hp(target) > 0
 	extra["friendly_hp"] = friendly_hp_snapshot()
+	extra["enemy_hp"] = enemy_hp_snapshot()
+	_sync_enemy_reserves()
+	extra["professor_stamina_max"] = professor_stamina_max
 	if initiative_enabled:
 		extra["turn_actor_slot"] = _turn_actor_slot
 		extra["turn_index"] = _turn_index
@@ -260,23 +319,42 @@ func _enemy_turn(notes: Array[String]) -> void:
 
 func _perform_friendly_turn(index: int, notes: Array[String]) -> void:
 	var friendly := friendly_actors[index]
+	var slot := friendly_slot(index)
+	if _consume_mud_skip(slot, notes):
+		friendly.guarding = false
+		return
+	if _confused.erase(slot):
+		var victim := _same_side_target(slot)
+		if victim != NO_ACTOR:
+			_confused_attack(slot, victim, notes)
+			return
+	var holder := _grabber_of(slot)
+	if holder != NO_ACTOR and friendly.stamina >= GRAB_ESCAPE_COST:
+		_load_slot(holder)
+		friendly.stamina -= GRAB_ESCAPE_COST
+		_break_grab(holder, slot, "ally", notes)
+		return
+	var rescuer_target := _hostile_grab_target(slot)
+	if rescuer_target != NO_ACTOR and friendly.stamina >= BOOK_COST:
+		_load_slot(rescuer_target)
+		_friendly_book(friendly, slot, rescuer_target, friendly.charged, notes)
+		return
 	var best := -1
-	for slot in range(opponents.size()):
-		if hp_at(slot) <= 0:
+	for foe_slot in range(opponents.size()):
+		if hp_at(foe_slot) <= 0:
 			continue
-		var threat := professor_charged if slot == _active_slot else bool(_slots[slot]["charge"])
+		var threat := professor_charged if foe_slot == _active_slot else bool(_slots[foe_slot]["charge"])
 		if threat and friendly.spell_damage > 0 and friendly.calc >= FORCE_COST:
-			best = slot
+			best = foe_slot
 			break
-		var guards := professor_guarding if slot == _active_slot else bool(_slots[slot]["guard"])
+		var guards := professor_guarding if foe_slot == _active_slot else bool(_slots[foe_slot]["guard"])
 		var best_guards := best >= 0 and (professor_guarding if best == _active_slot else bool(_slots[best]["guard"]))
 		# Prefer an open target, then focus wounded opponents. No input from the player.
-		if best < 0 or (best_guards and not guards) or (guards == best_guards and hp_at(slot) < hp_at(best)):
-			best = slot
+		if best < 0 or (best_guards and not guards) or (guards == best_guards and hp_at(foe_slot) < hp_at(best)):
+			best = foe_slot
 	if best < 0:
 		return
 	_load_slot(best)
-	var slot := friendly_slot(index)
 	friendly.turns_taken += 1
 	friendly.guarding = false
 	# He saves calculation for a charged foe whenever one threatens; otherwise
@@ -336,11 +414,13 @@ func _friendly_book(friendly: BattleAlly, slot: int, target: int, heavy: bool, n
 	_event("ally", "book", {"source_slot": slot, "target_slot": target,
 		"damage": damage, "outcome": outcome, "charged": heavy})
 	if damage > 0:
-		notes.append("%s бьёт щитоносца: −%d здоровья." % [friendly.title, damage])
+		notes.append("%s наносит −%d здоровья." % [friendly.title, damage])
+		if _grabs.has(target) and int(_grabs[target]) != slot:
+			_break_grab(target, slot, "ally", notes)
 	elif outcome == "block":
 		notes.append("Щит остановил удар союзника.")
 	else:
-		notes.append("Щитоносец увернулся от союзника.")
+		notes.append("%s уворачивается от союзника." % enemy_state.profile.title)
 
 
 func _friendly_cast(friendly: BattleAlly, slot: int, target: int, notes: Array[String]) -> void:
@@ -348,22 +428,30 @@ func _friendly_cast(friendly: BattleAlly, slot: int, target: int, notes: Array[S
 	_resolve_npc_spell(slot, target, friendly.spell_damage, notes)
 
 
-func _enemy_cast(target: int, notes: Array[String]) -> void:
-	professor_calc -= FORCE_COST
+func _start_spell(source: String, power: int, weak: bool, notes: Array[String]) -> void:
+	if source == "player":
+		_spell_style = "force"
+	super(source, power, weak, notes)
+
+
+func _enemy_cast(target: int, notes: Array[String], style := "force", power := -1, cost := FORCE_COST) -> void:
+	professor_calc -= cost
+	power = enemy_state.spell_damage() if power < 0 else power
 	if target == PLAYER_SLOT:
-		var power := enemy_state.spell_damage()
+		_spell_style = style
 		if player_calc >= DEFENSE_COST:
-			_start_spell("professor", power, false, notes)
+			_start_spell("professor", power, cost == 0, notes)
 		else:
 			# No asynchronous player reaction; the caller will continue the
 			# same initiative pass. Do not recurse into the scheduler here.
 			_spell_id += 1
 			var damage := _damage(true, power)
-			_event("professor", "spell", {"damage": damage, "outcome": "hit", "weak": false,
+			var status := _apply_spell_status(style, PLAYER_SLOT, damage, notes)
+			_event("professor", "spell", {"damage": damage, "outcome": "hit", "weak": cost == 0, "status": status,
 				"spell_id": _spell_id, "hops": 0, "source_slot": _active_slot, "target_slot": PLAYER_SLOT, "target": "player"})
-			notes.append("%s применяет Исчисление: −%d здоровья." % [enemy_state.profile.title, damage])
+			notes.append("%s применяет магию: −%d здоровья." % [enemy_state.profile.title, damage])
 	else:
-		_resolve_npc_spell(_active_slot, target, enemy_state.spell_damage(), notes)
+		_resolve_npc_spell(_active_slot, target, power, notes, style)
 
 
 func _npc_spell_defense(slot: int) -> Action:
@@ -391,7 +479,7 @@ func _spend_npc_defense(slot: int) -> void:
 		friendly_actors[BattleInitiative.friendly_index(slot)].calc -= DEFENSE_COST
 
 
-func _resolve_npc_spell(source: int, target: int, power: int, notes: Array[String]) -> void:
+func _resolve_npc_spell(source: int, target: int, power: int, notes: Array[String], style := "force") -> void:
 	# Presentation sees every leg, but the initiative scheduler has consumed
 	# exactly one turn. Reserves strictly decrease after each successful
 	# reflection, so there is no arbitrary hop cap or possibility of a loop.
@@ -400,7 +488,7 @@ func _resolve_npc_spell(source: int, target: int, power: int, notes: Array[Strin
 	while true:
 		var extra := {"source_slot": source, "target_slot": target, "hops": hops, "spell_id": _spell_id,
 			"weak": false, "charged": false, "target": "ally" if target < PLAYER_SLOT else "professor",
-			"npc_rally": true}
+			"npc_rally": true, "spell_style": style}
 		var actor := "ally" if source < PLAYER_SLOT else "professor"
 		var defense := _npc_spell_defense(target)
 		if defense == Action.REFLECT or defense == Action.DISPEL:
@@ -439,13 +527,16 @@ func _resolve_npc_spell(source: int, target: int, power: int, notes: Array[Strin
 			friendly.charged = false
 			extra["damage"] = damage
 			extra["ally_withdrawn"] = friendly.hp == 0
+		extra["status"] = _apply_spell_status(style, target, int(extra["damage"]), notes)
 		_event(actor, "spell", extra)
 		notes.append("%s получает магический удар: −%d здоровья." % [_npc_title(target), int(extra["damage"])])
 		return
 
 
 func _npc_title(slot: int) -> String:
-	return enemy_state.profile.title if slot >= 0 else friendly_actors[BattleInitiative.friendly_index(slot)].title
+	if slot == PLAYER_SLOT:
+		return "Путник"
+	return opponents[slot].profile.title if slot >= 0 else friendly_actors[BattleInitiative.friendly_index(slot)].title
 
 
 func _enemy_target_slot() -> int:
@@ -491,11 +582,17 @@ func _attack_friendly(kind: String, target: int, energy: float, notes: Array[Str
 
 
 func _perform_enemy_turn(notes: Array[String]) -> void:
+	if _consume_mud_skip(_active_slot, notes):
+		return
 	_foe_turns += 1
 	if _reassembling:
 		_reassembling = false
 		_event("professor", "reassemble")
 		notes.append("Скелет собирается заново и теряет ответный ход.")
+	elif _confused.erase(_active_slot) and _same_side_target(_active_slot) != NO_ACTOR:
+		_confused_attack(_active_slot, _same_side_target(_active_slot), notes)
+	elif enemy_state.profile.kind != EnemyProfile.Kind.SHIELD:
+		_perform_outpost_turn(notes)
 	elif professor_charged:
 		professor_guarding = false
 		professor_charged = false
@@ -529,7 +626,7 @@ func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
 	var charged := kind == "ram"
 	var energy := _physical_energy(false)
 	if target != PLAYER_SLOT:
-		_spend_skeleton_stamina(charged)
+		_spend_foe_stamina(charged)
 		_attack_friendly(kind, target, energy, notes)
 		return
 	var outcome := "hit"
@@ -541,7 +638,7 @@ func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
 		if charged and player_stamina >= BRACE_COST:
 			braced = true
 			player_stamina -= BRACE_COST
-	_spend_skeleton_stamina(charged)
+	_spend_foe_stamina(charged)
 	var raw := 0
 	if outcome != "dodge":
 		raw = _roll_skeleton_damage(kind, energy, _armor, outcome == "block")
@@ -581,7 +678,7 @@ func _roll_skeleton_damage(kind: String, energy: float, armor: int, blocked: boo
 		armor, blocked, kind == "ram")
 
 
-func _spend_skeleton_stamina(charged: bool) -> void:
+func _spend_foe_stamina(charged: bool) -> void:
 	var current := enemy_state.field_stamina_max() if enemy_state.field_battle_stamina < 0 else enemy_state.field_battle_stamina
 	enemy_state.field_battle_stamina = maxi(0, current - (2 if charged else 1))
 
@@ -611,6 +708,8 @@ func _opponent_armor() -> int:
 
 
 func can_choose(action: int) -> bool:
+	if action == Action.BLOCK and phase == Phase.CHOOSE and player_grabbed():
+		return player_stamina >= GRAB_ESCAPE_COST
 	# A last-ditch brace must not take away the answer it just earned.
 	if action == Action.STRIKE and phase == Phase.CHOOSE and exposed_at(_active_slot) and not professor_guarding:
 		return true
@@ -632,13 +731,18 @@ func _physical_attack(player_attacks: bool, charged: bool, notes: Array[String])
 	var before := notes.size()
 	super(player_attacks, charged, notes)
 	for i in range(before, notes.size()):
-		notes[i] = notes[i].replace("Жульбэн увернулся", "Скелет увернулся").replace(
+		notes[i] = notes[i].replace("Жульбэн увернулся.", "%s уворачивается." % enemy_state.profile.title).replace(
 			"Щит Жульбэна", "Щит скелета")
 
 
 func _spell_hit(source: String, notes: Array[String], timed_out := false) -> void:
 	if source != "player":
-		super(source, notes, timed_out)
+		var player_damage := _damage(true, _spell_power)
+		var status := _apply_spell_status(_spell_style, PLAYER_SLOT, player_damage, notes)
+		_event(source, "spell", {"damage": player_damage, "outcome": "hit", "weak": _spell_weak,
+			"hops": rally_hops, "spell_id": _spell_id, "timed_out": timed_out, "target": "player", "status": status})
+		notes.append("%s наносит магический удар: −%d здоровья." % [enemy_state.profile.title, player_damage])
+		_finish_spell(notes)
 		return
 	var damage := _damage(false, _spell_power)
 	var interrupted := professor_charged and damage > 0
@@ -646,10 +750,12 @@ func _spell_hit(source: String, notes: Array[String], timed_out := false) -> voi
 	if interrupted:
 		professor_charged = false
 		professor_guarding = false
+	if interrupted or (shatter and not _shield_only_kind(enemy_state)):
 		_reassembling = shatter and professor_hp > 0
+	var status := _apply_spell_status(_spell_style, _active_slot, damage, notes)
 	_event(source, "spell", {"damage": damage, "outcome": "hit", "weak": _spell_weak,
 		"hops": rally_hops, "spell_id": _spell_id, "timed_out": timed_out, "target": "professor",
-		"interrupted": interrupted, "shatter": shatter, "target_alive": professor_hp > 0})
+		"interrupted": interrupted, "shatter": shatter, "target_alive": professor_hp > 0, "status": status})
 	notes.append("Ваше заклинание: −%d здоровья." % damage)
 	if interrupted:
 		notes.append("Блокада сорвана.")
@@ -682,24 +788,365 @@ func _check_finished(notes: Array[String]) -> bool:
 	if is_group():
 		if player_hp <= 0:
 			phase = Phase.DEFEAT
-			notes.append("Щитоносцы одержали победу.")
+			notes.append("Противники одержали победу.")
 		else:
 			for slot in range(opponents.size()):
 				if hp_at(slot) > 0:
 					return false
 			phase = Phase.VICTORY
-			notes.append("Все щитоносцы повержены.")
+			notes.append("Все противники повержены.")
 		player_guarding = false
 		return true
 	if professor_hp <= 0:
 		phase = Phase.VICTORY
-		notes.append("Кости щитоносца больше не собираются.")
+		notes.append("Кости щитоносца больше не собираются." if _shield_only_kind(enemy_state) else "%s повержен." % enemy_state.profile.title)
 	elif player_hp <= 0:
 		phase = Phase.DEFEAT
-		notes.append("Щитоносец одержал победу.")
+		notes.append("%s одержал победу." % enemy_state.profile.title)
 	else:
 		return false
 	player_guarding = false
 	professor_guarding = false
 	professor_charged = false
 	return true
+
+
+func _perform_outpost_turn(notes: Array[String]) -> void:
+	match enemy_state.profile.kind:
+		EnemyProfile.Kind.RAT:
+			_outpost_attack("bite", _enemy_target_slot(), notes)
+		EnemyProfile.Kind.JESTER:
+			var target := _enemy_target_slot()
+			if _foe_turns % 3 == 2 and professor_calc >= FORCE_COST:
+				_enemy_cast(target, notes, "mud")
+			else:
+				_outpost_attack("arm_throw", target, notes)
+				_event("professor", "arm_collect", {"source_slot": _active_slot, "target_slot": target})
+		EnemyProfile.Kind.PRIEST:
+			_priest_turn(notes)
+		EnemyProfile.Kind.DROWNED:
+			_drowned_turn(notes)
+
+
+func _priest_turn(notes: Array[String]) -> void:
+	var priest := _active_slot
+	if _raise_plans.has(priest):
+		var fallen := int(_raise_plans[priest])
+		_raise_plans.erase(priest)
+		if hp_at(fallen) == 0 and not _raised_bodies.has(fallen):
+			var full := opponents[fallen].max_hp
+			_set_enemy_hp(fallen, full)
+			_raised_bodies[fallen] = true
+			_mud_skips.erase(fallen)
+			_confused.erase(fallen)
+			_grabs.erase(fallen)
+			_raise_plans.erase(fallen)
+			_slots[fallen]["guard"] = false
+			_slots[fallen]["charge"] = false
+			_slots[fallen]["rebuild"] = false
+			_slots[fallen]["exposed_round"] = -1
+			if initiative_enabled:
+				_initiative.defer_revived(fallen)
+			_event("professor", "raise", {"source_slot": priest, "target_slot": fallen, "amount": full})
+			notes.append("%s возвращается из мёртвых с полным здоровьем." % _npc_title(fallen))
+		else:
+			_event("professor", "raise_cancel", {"source_slot": priest, "target_slot": fallen})
+			notes.append("Обряд воскрешения сорван.")
+		return
+	if professor_calc >= PRIEST_RAISE_COST and not _raise_used.has(priest):
+		for slot in range(opponents.size()):
+			if slot == priest or hp_at(slot) > 0 or _raised_bodies.has(slot) or _raise_plans.values().has(slot):
+				continue
+			# One rite per priest per encounter and at most one resurrection
+			# per body. Keep the roster index, XP and normal initiative identity.
+			_raise_used[priest] = true
+			_raise_plans[priest] = slot
+			professor_calc -= PRIEST_RAISE_COST
+			_event("professor", "raise_prepare", {"source_slot": priest, "target_slot": slot})
+			notes.append("%s начинает обряд воскрешения." % enemy_state.profile.title)
+			return
+	if professor_calc >= PRIEST_HEAL_COST and _foe_turns % 3 != 1:
+		var wounded := _priest_heal_target()
+		if wounded != NO_ACTOR:
+			var amount := mini(HEAL_AMOUNT, opponents[wounded].max_hp - hp_at(wounded))
+			_set_enemy_hp(wounded, hp_at(wounded) + amount)
+			professor_calc -= PRIEST_HEAL_COST
+			_event("professor", "dark_heal", {"source_slot": priest, "target_slot": wounded, "amount": amount})
+			notes.append("Тёмный свет: %s восстанавливает %d здоровья." % [_npc_title(wounded), amount])
+			return
+	var reserve := professor_calc >= FORCE_COST
+	var power := enemy_state.spell_damage()
+	if not reserve:
+		power = maxi(4, roundi(float(power) * 0.55))
+	_enemy_cast(_enemy_target_slot(), notes, "darkness", maxi(1, power), FORCE_COST if reserve else 0)
+
+
+func _priest_heal_target() -> int:
+	var wounded := NO_ACTOR
+	var best_ratio := 0.65
+	for slot in range(opponents.size()):
+		# This is a support move: the priest sacrifices damage to save another
+		# fighter rather than dragging out solo fights with self-healing.
+		if slot == _active_slot or hp_at(slot) <= 0:
+			continue
+		var ratio := float(hp_at(slot)) / float(maxi(1, opponents[slot].max_hp))
+		if ratio < best_ratio:
+			wounded = slot
+			best_ratio = ratio
+	return wounded
+
+
+func _drowned_turn(notes: Array[String]) -> void:
+	if _grabs.has(_active_slot):
+		var held := int(_grabs[_active_slot])
+		_grabs.erase(_active_slot)
+		if _slot_hp(held) > 0:
+			_outpost_attack("slam", held, notes)
+			return
+	var target := _enemy_target_slot()
+	match _foe_turns % 4:
+		2:
+			if _grabber_of(target) == NO_ACTOR:
+				_try_grab(target, notes)
+			else:
+				_outpost_attack("palm", target, notes)
+		0:
+			var second := _same_side_target(target)
+			_outpost_attack("sweep", target, notes, 0)
+			if second != NO_ACTOR and _slot_hp(second) > 0:
+				_outpost_attack("sweep", second, notes, 1)
+		_:
+			_outpost_attack("palm", target, notes)
+
+
+func _guarding(slot: int) -> bool:
+	if slot == PLAYER_SLOT:
+		return player_guarding
+	if slot >= 0:
+		return professor_guarding if slot == _active_slot else bool(_slots[slot]["guard"])
+	return friendly_actors[BattleInitiative.friendly_index(slot)].guarding
+
+
+func _stats_for(slot: int) -> Dictionary:
+	if slot == PLAYER_SLOT:
+		return {"strength": float(_strength), "level": _level, "agility": float(_agility), "armor": _armor,
+			"energy": _physical_energy(true)}
+	if slot >= 0:
+		var foe := opponents[slot]
+		var energy := 1.0 if foe.field_battle_stamina < 0 else (
+			PhysicalAttack.freshness(foe.field_battle_stamina, foe.field_stamina_max()))
+		return {"strength": foe.strength, "level": foe.level, "agility": foe.agility, "armor": foe.armor, "energy": energy}
+	var ally := friendly_actors[BattleInitiative.friendly_index(slot)]
+	return {"strength": ally.strength, "level": ally.level, "agility": ally.agility, "armor": ally.armor,
+		"energy": PhysicalAttack.freshness(ally.stamina, ally.stamina_max) if ally.use_fatigue else 1.0}
+
+
+func _damage_slot(slot: int, amount: int) -> int:
+	var applied := mini(_slot_hp(slot), maxi(amount, 0))
+	if slot == PLAYER_SLOT:
+		player_hp -= applied
+	elif slot >= 0:
+		_set_enemy_hp(slot, hp_at(slot) - applied)
+	else:
+		friendly_actors[BattleInitiative.friendly_index(slot)].hp -= applied
+	return applied
+
+
+func _same_side_target(source: int) -> int:
+	if source >= 0:
+		for slot in range(opponents.size()):
+			if slot != source and hp_at(slot) > 0:
+				return slot
+	elif source == PLAYER_SLOT:
+		for index in range(friendly_actors.size()):
+			if friendly_actors[index].hp > 0:
+				return friendly_slot(index)
+	elif player_hp > 0:
+		return PLAYER_SLOT
+	else:
+		for index in range(friendly_actors.size()):
+			var slot := friendly_slot(index)
+			if slot != source and friendly_actors[index].hp > 0:
+				return slot
+	return NO_ACTOR
+
+
+func _outpost_attack(kind: String, target: int, notes: Array[String], sweep_index := -1) -> void:
+	var source := _active_slot
+	var stats := _stats_for(source)
+	var defense := _stats_for(target)
+	var guarding := _guarding(target)
+	# A pinned target can't dodge the slam but can still absorb some damage
+	# with a previously established guard if this is an NPC defending itself.
+	var charged := kind == "slam"
+	var evaded := not charged and _physical_rng.randf() >= PhysicalAttack.hit_chance(
+		stats["agility"], defense["agility"], stats["energy"], defense["energy"], guarding)
+	var outcome := "dodge" if evaded else ("block" if guarding else "hit")
+	var amount := 0
+	if not evaded:
+		var window := OutpostMoves.bounds(kind, stats["strength"], stats["level"])
+		var raw := PhysicalAttack.damage_roll(window, stats["energy"], _physical_rng.randf())
+		amount = PhysicalAttack.mitigate(raw, defense["armor"], guarding, charged)
+	if sweep_index < 1:
+		_spend_foe_stamina(charged or kind == "sweep")
+	var damage := _damage_slot(target, amount)
+	var wound := 0
+	if target == PLAYER_SLOT and damage > 0 and kind != "bite":
+		wound = PlayerState.serious_wound(damage, player_hp_max, wound_hp, charged, _wound_rng.randi_range(0, 99))
+		wound_hp += wound
+	_event("professor", kind, {"source_slot": source, "target_slot": target, "damage": damage,
+		"outcome": outcome, "charged": charged, "sweep_index": sweep_index, "wound_added": wound, "wound_total": wound_hp,
+		"ally_withdrawn": target < PLAYER_SLOT and _slot_hp(target) <= 0})
+	var label := str(OutpostMoves.LABELS[kind])
+	notes.append("%s: −%d здоровья." % [label, damage] if damage > 0 else (
+		"%s: цель увернулась." % label if evaded else "%s остановлен защитой." % label))
+	if wound > 0:
+		notes.append("Тяжёлое ранение: −%d к пределу здоровья." % wound)
+
+
+func _try_grab(target: int, notes: Array[String]) -> void:
+	var stats := _stats_for(_active_slot)
+	var defense := _stats_for(target)
+	var guarding := _guarding(target)
+	var evaded := _physical_rng.randf() >= PhysicalAttack.hit_chance(
+		stats["agility"], defense["agility"], stats["energy"], defense["energy"], guarding)
+	var outcome := "dodge" if evaded else ("block" if guarding else "hit")
+	_spend_foe_stamina(true)
+	if outcome == "hit":
+		_grabs[_active_slot] = target
+		notes.append("Утопленник хватает цель. Следующим ходом он ударит её о пол.")
+	else:
+		notes.append("Хватка не удалась.")
+	_event("professor", "grab", {"source_slot": _active_slot, "target_slot": target, "outcome": outcome,
+		"escape_cost": GRAB_ESCAPE_COST})
+
+
+func _grabber_of(slot: int) -> int:
+	for holder in _grabs:
+		if _grabs[holder] == slot and hp_at(holder) > 0:
+			return holder
+	return NO_ACTOR
+
+
+func _hostile_grab_target(rescuer: int) -> int:
+	for holder in _grabs:
+		var victim := int(_grabs[holder])
+		if hp_at(holder) > 0 and victim != rescuer and _slot_hp(victim) > 0:
+			return holder
+	return NO_ACTOR
+
+
+func player_grabbed() -> bool:
+	return _grabber_of(PLAYER_SLOT) != NO_ACTOR
+
+
+func _break_grab(holder: int, rescuer: int, actor: String, notes: Array[String]) -> void:
+	var freed := int(_grabs[holder])
+	_grabs.erase(holder)
+	_event(actor, "break_grab", {"source_slot": rescuer, "target_slot": holder,
+		"freed_slot": freed, "cost": GRAB_ESCAPE_COST if freed == rescuer else 0})
+	notes.append("Путник вырывается из хватки." if freed == PLAYER_SLOT and rescuer == PLAYER_SLOT else "Хватка сорвана.")
+
+
+func _apply_spell_status(style: String, target: int, damage: int, notes: Array[String]) -> String:
+	if damage <= 0 or _slot_hp(target) <= 0:
+		return ""
+	if style == "mud":
+		_mud_skips[target] = true
+		notes.append("%s пропустит следующий ход." % _npc_title(target))
+		return "stagger"
+	if style == "darkness" and _same_side_target(target) != NO_ACTOR and _status_rng.randf() < OutpostMoves.CONFUSION_CHANCE:
+		_confused[target] = true
+		notes.append("%s сбит с толку. Следующий физический удар может попасть по союзнику." % _npc_title(target))
+		return "confused"
+	return ""
+
+
+func _consume_mud_skip(slot: int, notes: Array[String]) -> bool:
+	if not _mud_skips.erase(slot):
+		return false
+	_confused.erase(slot)
+	# The mud effect eats one action, not an extra action after reassembly.
+	var rebuilt := slot >= 0 and _reassembling
+	if rebuilt:
+		_reassembling = false
+	var actor := "player" if slot == PLAYER_SLOT else ("professor" if slot >= 0 else "ally")
+	_event(actor, "stagger", {"source_slot": slot, "target_slot": slot, "reassembled": rebuilt})
+	notes.append("%s теряет ход из-за грязи." % _npc_title(slot))
+	return true
+
+
+func _confused_attack(source: int, target: int, notes: Array[String]) -> void:
+	var stats := _stats_for(source)
+	var defense := _stats_for(target)
+	var guarding := _guarding(target)
+	var evaded := _physical_rng.randf() >= PhysicalAttack.hit_chance(
+		stats["agility"], defense["agility"], stats["energy"], defense["energy"], guarding)
+	var amount := 0
+	if not evaded:
+		var window := PhysicalAttack.bounds(stats["strength"], stats["level"], PhysicalAttack.Move.STRIKE)
+		var raw := PhysicalAttack.damage_roll(window, stats["energy"], _physical_rng.randf())
+		amount = PhysicalAttack.mitigate(raw, defense["armor"], guarding)
+	var actor := "player" if source == PLAYER_SLOT else ("professor" if source >= 0 else "ally")
+	if source == PLAYER_SLOT:
+		_spend_basic_strike()
+	elif source >= 0:
+		_spend_foe_stamina(false)
+	else:
+		var friendly := friendly_actors[BattleInitiative.friendly_index(source)]
+		if friendly.use_fatigue:
+			friendly.stamina = maxi(0, friendly.stamina - BOOK_COST)
+	var damage := _damage_slot(target, amount)
+	_event(actor, "confused", {"source_slot": source, "target_slot": target, "damage": damage,
+		"outcome": "dodge" if evaded else ("block" if guarding else "hit"),
+		"ally_withdrawn": target < PLAYER_SLOT and _slot_hp(target) <= 0})
+	notes.append("%s ошибается целью: %s (−%d здоровья)." % [_npc_title(source), _npc_title(target), damage])
+
+
+func choose(action: int) -> bool:
+	if not can_choose(action):
+		return false
+	var holder := _grabber_of(PLAYER_SLOT)
+	if action == Action.BLOCK and holder != NO_ACTOR:
+		last_exchange.clear()
+		player_guarding = false
+		player_stamina -= GRAB_ESCAPE_COST
+		_confused.erase(PLAYER_SLOT)
+		var notes: Array[String] = []
+		_break_grab(holder, PLAYER_SLOT, "player", notes)
+		_enemy_turn(notes)
+		_record(notes)
+		return true
+	if _confused.erase(PLAYER_SLOT) and action == Action.STRIKE:
+		var victim := _same_side_target(PLAYER_SLOT)
+		if victim != NO_ACTOR:
+			last_exchange.clear()
+			player_guarding = false
+			var notes: Array[String] = []
+			_confused_attack(PLAYER_SLOT, victim, notes)
+			_enemy_turn(notes)
+			_record(notes)
+			return true
+	return super(action)
+
+
+func expire_choice() -> bool:
+	if phase == Phase.CHOOSE:
+		_confused.erase(PLAYER_SLOT)
+	return super()
+
+
+func _finish_round(notes: Array[String]) -> void:
+	super(notes)
+	if not initiative_enabled and phase == Phase.CHOOSE and _consume_mud_skip(PLAYER_SLOT, notes):
+		_enemy_turn(notes)
+
+
+func _record(notes: Array[String]) -> void:
+	# The inherited arithmetic reaction protocol labels its sparring caster.
+	# In an expedition the actual caster may be any of several foes.
+	for i in range(notes.size()):
+		notes[i] = notes[i].replace("Вы вернули снаряд Жульбэну.", "Вы отразили снаряд.").replace(
+			"Жульбэн вернул снаряд.", "Противник отразил снаряд.").replace(
+			"Жульбэн погасил снаряд.", "Противник погасил снаряд.")
+	super(notes)

@@ -24,6 +24,13 @@ var side_names: Array[String] = ["Сторона Жульбэна", "Щитон�
 func _init(friends: Array[BattleAlly], foes: Array[EnemyState]) -> void:
 	allies = friends.duplicate()
 	opponents = foes.duplicate()
+	if not opponents.is_empty():
+		if opponents[0].profile.kind == EnemyProfile.Kind.RAT:
+			side_names[1] = "Сажные крысы"
+		elif opponents.size() == 1 and opponents[0].profile.kind == EnemyProfile.Kind.DROWNED:
+			side_names[1] = "Утонувший караульный"
+		elif opponents.any(func(actor: EnemyState) -> bool: return actor.profile.kind != EnemyProfile.Kind.SHIELD):
+			side_names[1] = "Нежить заставы"
 	_recalculate_duration()
 
 
@@ -89,7 +96,7 @@ func gather_reinforcements(world: WorldState, friendly_candidates: Array[BattleA
 		# Don't pull away a patrol already attacking or actively chasing the hero.
 		if foe.behavior in [EnemyState.Behavior.ALERT, EnemyState.Behavior.CHASE, EnemyState.Behavior.FIGHT]:
 			continue
-		if world.map.can_step(foe.cell, world.player.cell, occupied, true):
+		if EnemyFieldGeometry.contact_direction(world.map, foe.cell, foe.field_footprint(), world.player.cell, occupied) != Vector2i.ZERO:
 			continue
 		_add_candidate(hostile_candidates, foe, allied_anchor, hostile_ids.has(foe.patrol_id), world.map)
 	var ally_candidates: Array[Dictionary] = []
@@ -146,12 +153,14 @@ static func _nearest_candidate(a: Dictionary, b: Dictionary) -> bool:
 
 func _reserve_reinforcement(world: WorldState, candidate: Dictionary, focus: Vector2i, occupied: Dictionary, side: int) -> bool:
 	var actor: Variant = candidate["actor"]
-	var route_info := FieldEncounter.plan_approach(world, actor.cell, focus, occupied, candidate["reach"])
+	var extent := (actor as EnemyState).field_footprint() if actor is EnemyState else 1
+	var route_info := FieldEncounter.plan_approach(world, actor.cell, focus, occupied, candidate["reach"], extent)
 	if not route_info["joined"]:
 		return false
 	var route: Array[Vector2i] = route_info["path"]
 	if not route.is_empty():
-		occupied[route[-1]] = true
+		for tile in EnemyFieldGeometry.cells(route[-1], extent):
+			occupied[tile] = true
 		approaches.append({"actor": actor, "origin": actor.cell, "route": route, "side": side})
 	return true
 
@@ -253,7 +262,8 @@ func _friend_target(friends: Array[BattleAlly], foes: Array[EnemyState], turn: i
 func _foe_target(friends: Array[BattleAlly], foes: Array[EnemyState], turn: int) -> EnemyState:
 	var reference := friends[posmod(turn - 1, friends.size())]
 	var nearest := _engaged_foe(foes, reference)
-	var contact := foes.filter(func(foe: EnemyState) -> bool: return foe.cell.distance_squared_to(reference.cell) <= 2)
+	var contact := foes.filter(func(foe: EnemyState) -> bool:
+		return EnemyFieldGeometry.nearest_tile(foe, reference.cell).distance_squared_to(reference.cell) <= 2)
 	return nearest if contact.is_empty() else contact[posmod(turn - 1, contact.size())]
 
 func _engaged_friend(friends: Array[BattleAlly], foe: EnemyState) -> BattleAlly:

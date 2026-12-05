@@ -1,0 +1,18 @@
+[gd_resource type="Resource" script_class="EnemyProfile" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://game/entities/enemy_profile.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+title = "Сажная крыса"
+kind = 1
+field_faction = &"vermin"
+level = 1
+health = 7
+damage = 1
+agility = 1.48
+stamina = 11
+speed = 172
+detection = 6
+experience = 4
+spell_impact = 2

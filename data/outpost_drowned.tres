@@ -1,0 +1,18 @@
+[gd_resource type="Resource" script_class="EnemyProfile" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://game/entities/enemy_profile.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+title = "Утонувший караульный"
+kind = 4
+level = 5
+health = 156
+damage = 12
+agility = 0.83
+armor = 3
+stamina = 65
+speed = 68
+detection = 12
+experience = 72
+spell_impact = 2

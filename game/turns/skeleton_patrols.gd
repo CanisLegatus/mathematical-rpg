@@ -24,9 +24,11 @@ var pack_sight: Dictionary[int, bool] = {}
 var budgets: Dictionary[EnemyState, int] = {}
 var _budgeted := false
 var npc_contacts: Array[EnemyState] = []
+var field_impacts: Array[Dictionary] = []
 var _field_pursuers: Array[FieldAggro.Target] = []
 var occupied: Dictionary = {}
 var fields: Dictionary[Vector2i, PackedInt32Array] = {}
+var rat_fields: Dictionary[Vector2i, PackedInt32Array] = {}
 
 
 static func enabled(state: WorldState) -> bool:
@@ -81,6 +83,13 @@ func advance(attacked_by_player: EnemyState) -> EnemyState:
 		if actor.hp <= 0 or actor == attacked_by_player or _locked(actor) or npc_contacts.has(actor):
 			_refresh_occupancy_for_combat(actor)
 			continue
+		if actor.profile.kind == EnemyProfile.Kind.DROWNED:
+			var contact := _advance_drowned(actor)
+			if not field_impacts.is_empty():
+				return null  # authoritative impact ends this field action
+			if contact:
+				return actor
+			continue
 		var hero := world.player.cell
 		var focus := _resident_challenge(actor)
 		if focus != null:
@@ -132,6 +141,110 @@ func advance(attacked_by_player: EnemyState) -> EnemyState:
 	if npc_contacts.is_empty():
 		_advance_resident(attacked_by_player)
 	return null
+
+
+func _advance_drowned(actor: EnemyState) -> bool:
+	var available: int = budgets.get(actor, 0)
+	var steps := 0
+	# Crossing the threshold during this enemy action is presentation-only
+	# until the hero has had one decision with the threatened lane visible.
+	var readied_last_turn := actor.charge_ready()
+	while steps <= available:
+		var targets: Array[FieldAggro.Target] = [
+			FieldAggro.Target.new(HERO_ID, world.player.cell, FieldAggro.EXPLORERS),
+		]
+		if _resident_available() and not _in_disengagement(actor):
+			targets.append(FieldAggro.Target.new(RESIDENT_ID, world.map.mentor_cell, FieldAggro.EXPLORERS))
+		var choice := FieldAggro.pick(world, actor.cell, actor.profile.field_faction, actor.detection,
+			targets, occupied, actor.field_focus, actor.field_footprint())
+		if choice == null:
+			actor.reset_field_charge()
+			actor.field_focus = 0
+			actor.behavior = EnemyState.Behavior.IDLE
+			if steps < available:
+				_step(actor, _wander(actor))
+			return false
+		actor.field_focus = choice.target.id
+		actor.behavior = EnemyState.Behavior.CHASE
+		if choice.distance == 0:
+			var direction := EnemyFieldGeometry.contact_direction(world.map, actor.cell, actor.field_footprint(),
+				choice.target.cell, occupied)
+			if actor.charge_ready() and actor.charge_can_correct(direction) and EnemyFieldGeometry.can_step(
+					world.map, actor.cell, actor.cell + direction, actor.field_footprint(), occupied, choice.target.cell):
+				if not readied_last_turn:
+					return false
+				_drive_hit(actor, choice.target, direction)
+				return false
+			actor.reset_field_charge()
+			if choice.target.id == RESIDENT_ID:
+				_register_contact(actor)
+				return false
+			return true
+		if steps >= available:
+			return false
+		var direction := choice.step - actor.cell
+		if actor.start_charge_step(direction):
+			actor.field_step_remainder = 0
+			available = steps + 1
+		_step(actor, choice.step)
+		actor.gain_field_charge()
+		steps += 1
+	return false
+
+
+func _drive_hit(actor: EnemyState, victim: FieldAggro.Target, direction: Vector2i) -> void:
+	var sector := world.map
+	var path: Array[Vector2i] = []
+	var origin := victim.cell
+	var finish := origin
+	var impact := origin + direction
+	var wall := false
+	occupied.erase(origin)
+	# Straight flight cannot cross an edge, an occupied tile, a closed door,
+	# a corner, or a gate. Only a solid impact owns the 50% wall damage.
+	for _sample in range(sector.size.x + sector.size.y):
+		var next := finish + direction
+		impact = next
+		if sector.portals.has(next) or next == sector.exit or occupied.has(next):
+			break
+		if not sector.can_step(finish, next, occupied):
+			wall = _solid_field_barrier(sector, next)
+			if not wall and direction.x != 0 and direction.y != 0:
+				for flank in [finish + Vector2i(direction.x, 0), finish + Vector2i(0, direction.y)]:
+					if _solid_field_barrier(sector, flank):
+						wall = true
+						impact = flank
+						break
+			break
+		finish = next
+		path.append(finish)
+	occupied[finish] = true
+	var player_hit := victim.id == HERO_ID
+	var hp_before := world.player.hp if player_hit else FieldEncounter.mentor_snapshot(sector).hp
+	@warning_ignore("integer_division")
+	var damage := hp_before / 2 if wall else 0
+	var hp_after := hp_before - damage
+	if player_hit:
+		world.player.hp = hp_after
+		world.player.cell = finish
+		world.reveal_from_player()
+	else:
+		sector.mentor_battle_hp = hp_after
+		sector.mentor_cell = finish
+		sector.mentor_step_origin = origin
+		sector.mentor_step_path.assign(path)
+	actor.reset_field_charge()
+	actor.field_step_remainder = 0
+	field_impacts.append({
+		"source": actor, "source_cell": actor.cell, "victim": &"player" if player_hit else &"mentor",
+		"origin": origin, "path": path, "finish": finish, "direction": direction, "impact": impact,
+		"wall": wall, "damage": damage, "hp_before": hp_before, "hp_after": hp_after,
+	})
+
+
+func _solid_field_barrier(sector: DungeonMap, tile: Vector2i) -> bool:
+	var door := sector.door_at(tile)
+	return not sector.is_surface(tile) or (door != null and not door.passable())
 
 
 func _hostile_to_hero(actor: EnemyState) -> bool:
@@ -251,11 +364,14 @@ func refresh_after_combat() -> void:
 			occupied[gate] = true
 	occupied[world.player.cell] = true
 	fields.clear()
+	rat_fields.clear()
 
 
 func _refresh_occupancy_for_combat(actor: EnemyState) -> void:
-	if actor.hp == 0 and occupied.has(actor.cell) and world.enemy_at(actor.cell) == null 			and actor.cell != world.player.cell and not world.map.portals.has(actor.cell):
-		occupied.erase(actor.cell)
+	if actor.hp == 0:
+		for tile in actor.occupied_cells():
+			if occupied.has(tile) and world.enemy_at(tile) == null and tile != world.player.cell and not world.map.portals.has(tile):
+				occupied.erase(tile)
 
 
 func _sees_hero(actor: EnemyState) -> bool:
@@ -266,10 +382,12 @@ func _sees_hero(actor: EnemyState) -> bool:
 func _step(actor: EnemyState, destination: Vector2i) -> void:
 	if destination == actor.cell:
 		return
-	occupied.erase(actor.cell)
+	for tile in actor.occupied_cells():
+		occupied.erase(tile)
 	actor.patrol_heading = destination - actor.cell
 	actor.move_on_field(destination)
-	occupied[destination] = true
+	for tile in actor.occupied_cells():
+		occupied[tile] = true
 
 
 func _wander(actor: EnemyState) -> Vector2i:
@@ -290,7 +408,7 @@ func _wander(actor: EnemyState) -> Vector2i:
 	rng.seed = world.seed_value ^ (world.map.patrol_turns * 2113) ^ (world.map.index(actor.cell) * 157)
 	for d: Vector2i in DungeonMap.MOVE_DIRECTIONS:
 		var next := actor.cell + d
-		if not world.map.can_step(actor.cell, next, occupied):
+		if not EnemyFieldGeometry.can_step(world.map, actor.cell, next, actor.field_footprint(), occupied):
 			continue
 		var score := rng.randf_range(-0.2, 0.9)
 		if follows:
@@ -317,7 +435,7 @@ func _wander(actor: EnemyState) -> Vector2i:
 	if best == actor.cell and actor.patrol_leader and actor.patrol_id != 0:
 		_yield_dead_end(actor)
 		for d: Vector2i in DungeonMap.DIRECTIONS:
-			if world.map.can_step(actor.cell, actor.cell + d, occupied):
+			if EnemyFieldGeometry.can_step(world.map, actor.cell, actor.cell + d, actor.field_footprint(), occupied):
 				return actor.cell + d
 	return best
 
@@ -380,9 +498,11 @@ func _chase(actor: EnemyState) -> Vector2i:
 	var target := actor.patrol_target
 	if target == actor.cell or not world.map.is_floor(target):
 		return actor.cell
-	if not fields.has(target):
-		fields[target] = _pursuit_distances(target)
-	var distances := fields[target]
+	var bash := actor.profile.kind != EnemyProfile.Kind.RAT
+	var lookup := fields if bash else rat_fields
+	if not lookup.has(target):
+		lookup[target] = _pursuit_distances(target, bash)
+	var distances: PackedInt32Array = lookup[target]
 	var current := distances[world.map.index(actor.cell)]
 	if current <= 0:
 		return actor.cell
@@ -393,18 +513,19 @@ func _chase(actor: EnemyState) -> Vector2i:
 		if world.map.can_step(actor.cell, next, occupied):
 			return next
 		var door := world.map.door_at(next)
-		if door != null and not door.passable() and DungeonMap.DIRECTIONS.has(d):
+		if bash and door != null and not door.passable() and DungeonMap.DIRECTIONS.has(d):
 			door.state = DungeonDoor.State.BROKEN
 			door.foe_break_direction = d
 			world.reveal_from_player(world.sight_radius)
 			# Breaking costs this step, and restores the route for a later
 			# step or other actors rather than crossing without paying.
 			fields.clear()
+			rat_fields.clear()
 			return actor.cell
 	return _follow_corner(actor.cell, target)
 
 
-func _pursuit_distances(origin: Vector2i) -> PackedInt32Array:
+func _pursuit_distances(origin: Vector2i, bash := true) -> PackedInt32Array:
 	var sector := world.map
 	var result := PackedInt32Array()
 	result.resize(sector.tiles.size())
@@ -423,7 +544,7 @@ func _pursuit_distances(origin: Vector2i) -> PackedInt32Array:
 			if not sector.contains(next) or sector.portals.has(next) or next == sector.mentor_cell 					or result[sector.index(next)] >= 0:
 				continue
 			if DungeonMap.DIRECTIONS.has(d):
-				if not sector.is_floor(next) and sector.door_at(next) == null:
+				if not sector.is_floor(next) and (not bash or sector.door_at(next) == null):
 					continue
 			elif not sector.is_floor(here) or not sector.can_step(here, next):
 				continue
@@ -454,24 +575,47 @@ func _replenish() -> void:
 		world.enemies.remove_at(dead)
 
 
-func _spawn_batch(budget: int, stream: int, ensure_group := false) -> int:
+func _spawn_batch(budget: int, stream: int, ensure_group := false, forced_kind := -1) -> int:
 	var sector := world.map
 	var rng := RandomNumberGenerator.new()
 	rng.seed = world.seed_value ^ (sector.patrol_turns * 713) ^ (stream * 18269) ^ hash(world.coordinates)
+	# Roll composition on its own stream; do not make a changed roster also
+	# reshuffle every deterministic route and doorway encounter.
+	var flavors := RandomNumberGenerator.new()
+	flavors.seed = rng.seed ^ 0x7f21ad6551
+	var kind := forced_kind
+	if kind < 0:
+		kind = EnemyProfile.Kind.SHIELD
+		var flavor := flavors.randf()
+		if not ensure_group and flavor < 0.22 and budget >= 5:
+			kind = EnemyProfile.Kind.RAT
+		elif not ensure_group and flavor < 0.28 and not world.enemies.any(func(enemy: EnemyState) -> bool:
+				return enemy.hp > 0 and enemy.profile.kind == EnemyProfile.Kind.DROWNED):
+			kind = EnemyProfile.Kind.DROWNED
 	var roll := rng.randf()
 	var wanted := 1
-	if roll < 0.035:
-		wanted = rng.randi_range(10, MAX_GROUP)
-	elif roll < 0.17:
-		wanted = rng.randi_range(4, 9)
-	elif roll < 0.72 or ensure_group:
-		wanted = rng.randi_range(2, 3)
+	if kind == EnemyProfile.Kind.RAT:
+		wanted = flavors.randi_range(5, 11)
+	elif kind != EnemyProfile.Kind.DROWNED:
+		if roll < 0.035:
+			wanted = rng.randi_range(10, MAX_GROUP)
+		elif roll < 0.17:
+			wanted = rng.randi_range(4, 9)
+		elif roll < 0.72 or ensure_group:
+			wanted = rng.randi_range(2, 3)
 	wanted = mini(wanted, budget)
+	if wanted <= 0:
+		return 0
 	var taken := world.traversal_occupancy()
 	var spots: Array[Vector2i] = []
 	for n in range(120):
 		var anchor := Vector2i(rng.randi_range(1, maxi(1, sector.size.x - 2)), rng.randi_range(1, maxi(1, sector.size.y - 2)))
 		if not _safe_spawn(anchor, taken):
+			continue
+		if kind == EnemyProfile.Kind.DROWNED:
+			if _drowned_site(anchor, taken):
+				spots.append(anchor)
+				break
 			continue
 		spots = _spawn_group_cells(anchor, wanted, taken)
 		if spots.size() == wanted:
@@ -481,16 +625,49 @@ func _spawn_batch(budget: int, stream: int, ensure_group := false) -> int:
 		return 0
 	# Reusing an anchor at a later time must not merge two patrols.
 	var group_id := (sector.patrol_turns * 8 + stream + 1) if wanted > 1 else 0
+	var role := flavors.randf()
 	for i in range(spots.size()):
 		var elite := world.floor_number >= 2 and wanted >= 4 and i == 0 and rng.randf() < 0.38
 		var profile := world.elite_profile if elite else world.regular_profile
+		if kind == EnemyProfile.Kind.RAT or kind == EnemyProfile.Kind.DROWNED:
+			profile = OutpostRoster.typed_profile(kind)
+			elite = false
+		elif kind == EnemyProfile.Kind.JESTER or kind == EnemyProfile.Kind.PRIEST:
+			# Test/showcase composition can force a specialist into the last rank.
+			if i == spots.size() - 1:
+				profile = OutpostRoster.typed_profile(kind)
+				elite = false
+		elif i == spots.size() - 1 and spots.size() >= 2:
+			if role < 0.13:
+				profile = OutpostRoster.JESTER
+			elif role < 0.165:
+				profile = OutpostRoster.PRIEST
 		var actor := EnemyState.new(profile, spots[i], world.floor_number, elite, world.balance)
-		actor.apply_birth_variation(hash([world.seed_value, world.coordinates, sector.patrol_turns, stream, i, spots[i]]), true)
+		actor.apply_birth_variation(hash([world.seed_value, world.coordinates, sector.patrol_turns, stream, i, spots[i]]),
+			profile.kind == EnemyProfile.Kind.SHIELD)
 		actor.patrol_id = group_id
 		actor.patrol_leader = group_id > 0 and i == 0
 		actor.patrol_heading = DungeonMap.DIRECTIONS[rng.randi_range(0, DungeonMap.DIRECTIONS.size() - 1)]
 		world.enemies.append(actor)
 	return spots.size()
+
+
+func _drowned_site(anchor: Vector2i, taken: Dictionary) -> bool:
+	for tile in EnemyFieldGeometry.cells(anchor, 2):
+		if not _safe_spawn(tile, taken):
+			return false
+	# Spawn only in halls or a corridor wide enough to start an actual run.
+	for direction in DungeonMap.MOVE_DIRECTIONS:
+		var spot := anchor
+		var clear := 0
+		for _step_index in range(4):
+			if not EnemyFieldGeometry.can_step(world.map, spot, spot + direction, 2, taken):
+				break
+			spot += direction
+			clear += 1
+		if clear >= 4:
+			return true
+	return false
 
 
 func _safe_spawn(cell: Vector2i, taken: Dictionary) -> bool:

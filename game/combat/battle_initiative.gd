@@ -17,6 +17,7 @@ var _due := PackedInt32Array()
 var _service := PackedInt32Array()
 var _forced: Array[int] = []
 var _service_id := 0
+var _clock := 0
 
 
 static func friendly_slot(index: int) -> int:
@@ -62,9 +63,20 @@ func consume(alive: Array[bool]) -> int:
 	if index < 0:
 		return NONE
 	_service_id += 1
+	_clock = maxi(_clock, _due[index])
 	_due[index] += _intervals[index]
 	_service[index] = _service_id
 	return _slots[index]
+
+
+func defer_revived(slot: int) -> void:
+	# A dead actor's due date froze while it was absent. Restoring it should
+	# not let it immediately replay all the turns it missed while dead.
+	var index := _slots.find(slot)
+	if index < 0:
+		return
+	_forced.erase(slot)
+	_due[index] = maxi(_due[index], _clock + _intervals[index])
 
 
 func peek(alive: Array[bool], limit: int = 7) -> Array[int]:

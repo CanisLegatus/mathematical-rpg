@@ -117,6 +117,7 @@ var _slot_hp: Array[int] = []
 var _slot_charge: Array[bool] = []
 var _slot_guard: Array[bool] = []
 var _skeleton_mode := false
+var _fallen_arms: Dictionary[int, OutpostArmProp] = {}
 var _ram_motion: Tween
 var _hero: WoodcutHeroAnimator
 var _hero_home: Vector2
@@ -388,7 +389,7 @@ void fragment() {
 
 
 func _add_rig(slot: int) -> void:
-	var rig := ShieldSkeletonAnimator.new()
+	var rig := OutpostFoeAnimator.new()
 	rig.mouse_filter = MOUSE_FILTER_IGNORE
 	rig.hide()
 	_scene.add_child(rig)
@@ -503,6 +504,24 @@ func _crowd_home(slot: int, fanned: bool) -> Vector2:
 	var offset := float(member) - float(all.size() - 1) * 0.5
 	var anchor_x := canvas.x * (_stack_anchor(stack) + offset * 0.043)
 	var anchor_y := canvas.y * (0.845 - float(stack % 2) * 0.18 + offset * 0.070)
+	if _slot_hp.size() == 4 and _fan_stack < 0:
+		# A mixed test-size encounter can show all four heads without making
+		# the giant hide the priest. Large crowds still use the ranked stacks.
+		var giants := 0
+		var smaller_index := 0
+		for i in range(_slot_hp.size()):
+			if _foe_kind(i) == EnemyProfile.Kind.DROWNED:
+				giants += 1
+			elif i < slot:
+				smaller_index += 1
+		if giants == 1:
+			if _foe_kind(slot) == EnemyProfile.Kind.DROWNED:
+				anchor_x = canvas.x * 0.84
+				anchor_y = canvas.y * 0.885
+			else:
+				var lane := [Vector2(0.40, 0.88), Vector2(0.57, 0.89), Vector2(0.64, 0.70)]
+				anchor_x = canvas.x * lane[mini(2, smaller_index)].x
+				anchor_y = canvas.y * lane[mini(2, smaller_index)].y
 	if fanned and _fan_stack >= 0:
 		if stack == _fan_stack and _slot_hp[slot] > 0:
 			var live := _stack_members(stack)
@@ -559,7 +578,11 @@ func _set_fan(stack: int, animate := true) -> void:
 
 
 func _set_turn_horizon(slots: Array) -> void:
-	_turn_rail.show_horizon(slots)
+	var kinds: Array[int] = []
+	if _skeleton_mode:
+		for foe in (_duel as ShieldSkeletonDuel).opponents:
+			kinds.append(foe.profile.kind)
+	_turn_rail.show_horizon(slots, kinds)
 
 
 func _sync_turn_horizon() -> void:
@@ -655,7 +678,13 @@ func _layout_stage() -> void:
 	_professor.book_advance = maxf(0.0, professor_x - target.x - 247.0 * _professor.pose_unit())
 	for slot in range(_rigs.size()):
 		var rig := _rigs[slot]
-		rig.size = skeleton_size
+		match _foe_kind(slot):
+			EnemyProfile.Kind.RAT:
+				rig.size = Vector2(minf(w * 0.195, skeleton_height * 0.86), skeleton_height * 0.51)
+			EnemyProfile.Kind.DROWNED:
+				rig.size = Vector2(minf(w * 0.34, skeleton_height * 1.17), skeleton_height * (1.42 if group else 1.58))
+			_:
+				rig.size = skeleton_size
 		var active_mass_slot := _is_massive() and slot < _slot_hp.size()
 		var anchor: float = w * opponent_columns[mini(slot, 2)] if group else professor_x
 		var row_shift: float = h * [0.015, -0.10, -0.016][mini(slot, 2)] if group else 0.0
@@ -666,6 +695,20 @@ func _layout_stage() -> void:
 		rig.position = _crowd_home(slot, true) if active_mass_slot else _rig_homes[slot]
 		rig.pivot_offset = Vector2(rig.size.x * 0.57, rig.size.y * 0.965)
 		rig.book_advance = maxf(0.0, anchor - target.x - 36.0)
+
+
+func _foe_kind(slot: int) -> int:
+	if not _skeleton_mode or slot < 0:
+		return EnemyProfile.Kind.SHIELD
+	var duel := _duel as ShieldSkeletonDuel
+	return duel.opponents[slot].profile.kind if slot < duel.opponents.size() else EnemyProfile.Kind.SHIELD
+
+
+func _foe_name(slot: int) -> String:
+	if not _skeleton_mode:
+		return "Жульбэн"
+	var duel := _duel as ShieldSkeletonDuel
+	return duel.opponents[slot].profile.title if slot >= 0 and slot < duel.opponents.size() else "Противник"
 
 
 func _hero_contact() -> Vector2:
@@ -879,10 +922,13 @@ func _show_slot(slot: int) -> void:
 	_display_slot = slot
 	_skeleton = _rigs[slot]
 	if _is_group():
-		(_right["name"] as Label).text = "Щитоносец %d" % (slot + 1)
+		var title := _foe_name(slot)
+		# Preserve the familiar numbering for an all-shield patrol.
+		(_right["name"] as Label).text = "%s %d" % ["Щитоносец" if _foe_kind(slot) == EnemyProfile.Kind.SHIELD else title, slot + 1]
 		var hp := _slot_hp[slot]
 		var maximum := (_duel as ShieldSkeletonDuel).opponents[slot].max_hp
 		_set_meter(_right["hp"], hp, maximum)
+		(_right["calc"]["row"] as Control).visible = (_duel as ShieldSkeletonDuel).opponents[slot].spell_reserve() > 0
 
 
 func _refresh_targets() -> void:
@@ -942,12 +988,14 @@ func present(duel: ProfessorDuel, backdrop := SkeletonBackdrop.CRYPT) -> void:
 	while _rigs.size() < mini(MAX_CROWD, _slot_hp.size()):
 		_add_rig(_rigs.size())
 	for slot in range(_rigs.size()):
+		var skin := _rigs[slot] as OutpostFoeAnimator
+		skin.configure(_foe_kind(slot))
 		_rigs[slot].visible = _skeleton_mode and (slot == 0 or slot < _slot_hp.size())
 	_professor.visible = not _skeleton_mode
 	_venue.text = "ПОДЗЕМЕЛЬЕ" if _skeleton_mode else "СТАРАЯ ЗАСТАВА"
 	_nameplate.text = "БОЙ" if _skeleton_mode else "СПАРРИНГ"
 	(_right["name"] as Label).text = (duel as ShieldSkeletonDuel).enemy_state.profile.title if _skeleton_mode else "Профессор Жульбэн"
-	(_right["calc"]["row"] as Control).visible = not _skeleton_mode
+	(_right["calc"]["row"] as Control).visible = not _skeleton_mode or duel.professor_calc_max > 0
 	_layout_stage()
 	_answer.clear()
 	_clear_feedback()
@@ -1014,7 +1062,13 @@ func _update() -> void:
 	_exit.text = ("Продолжить" if ended else "") if _skeleton_mode else ("Вернуться к заставе" if ended else "Остановить спарринг")
 	_exit.disabled = _playing
 	_exit.visible = not composing and (ended or not _skeleton_mode)
-	if choosing:
+	var defense := _buttons[ProfessorDuel.Action.BLOCK] as Button
+	defense.text = "Защита"
+	if _skeleton_mode and (_duel as ShieldSkeletonDuel).player_grabbed():
+		defense.text = "Вырваться"
+		if choosing:
+			_result.text = "В хватке! Вырваться за %d выносливости или дождаться удара союзника." % ShieldSkeletonDuel.GRAB_ESCAPE_COST
+	if choosing and not (_skeleton_mode and (_duel as ShieldSkeletonDuel).player_grabbed()):
 		if _skeleton_mode:
 			var duel := _duel as ShieldSkeletonDuel
 			var threats := _slot_charge.count(true) if _is_group() else int(_duel.professor_charged)
@@ -1052,7 +1106,7 @@ func _event_hud(entry: Dictionary) -> void:
 	_set_stance(bool(entry.get("player_guarding", false)), bool(entry.get("professor_guarding", false)), bool(entry.get("professor_charged", false)))
 	_set_meter(_left["stamina"], int(entry.get("player_stamina", _duel.player_stamina)), _duel.player_stamina_max)
 	_set_meter(_left["calc"], int(entry.get("player_calc", _duel.player_calc)), _duel.player_calc_max)
-	_set_meter(_right["stamina"], int(entry.get("professor_stamina", _duel.professor_stamina)), _duel.professor_stamina_max)
+	_set_meter(_right["stamina"], int(entry.get("professor_stamina", _duel.professor_stamina)), int(entry.get("professor_stamina_max", _duel.professor_stamina_max)))
 	_set_meter(_right["calc"], int(entry.get("professor_calc", _duel.professor_calc)), _duel.professor_calc_max)
 
 
@@ -1096,7 +1150,10 @@ func _status_text() -> String:
 	if _playing:
 		return _hud_phase if not _hud_phase.is_empty() else "ОБМЕН ПРИЁМАМИ"
 	match _duel.phase:
-		ProfessorDuel.Phase.VICTORY: return ("ЩИТОНОСЦЫ ПОВЕРЖЕНЫ" if _is_group() else "ЩИТОНОСЕЦ ПОВЕРЖЕН") if _skeleton_mode else "Спарринг выигран"
+		ProfessorDuel.Phase.VICTORY:
+			if not _skeleton_mode:
+				return "Спарринг выигран"
+			return "ПРОТИВНИКИ ПОВЕРЖЕНЫ" if _is_group() else "ПРОТИВНИК ПОВЕРЖЁН"
 		ProfessorDuel.Phase.DEFEAT: return "ПУТНИК ПАЛ" if _skeleton_mode else "Профессор остановил бой"
 		ProfessorDuel.Phase.REACTION: return "ОТРАЖЕНИЕ"
 		ProfessorDuel.Phase.QUESTION: return "ИСЧИСЛЕНИЕ"
@@ -1284,7 +1341,7 @@ func _present_exchange() -> void:
 			_refresh_targets()
 		elif friendly >= 0 or _friendly_focus >= 0:
 			_set_crowd_focus(-1, friendly)
-		_hud_phase = ("ХОД ЩИТОНОСЦА %d" % (_display_slot + 1) if _is_group() else ("ХОД СКЕЛЕТА" if _skeleton_mode else "ХОД ЖУЛЬБЭНА")) if actor == "professor" else "ВАШ ХОД"
+		_hud_phase = ("%s · ХОД" % _foe_name(_display_slot).to_upper()) if actor == "professor" else "ВАШ ХОД"
 		if actor == "ally" and friendly >= 0 and friendly < _friendly_hp.size():
 			_hud_phase = "ХОД СОЮЗНИКА"
 		_status.text = _hud_phase
@@ -1300,6 +1357,10 @@ func _present_exchange() -> void:
 					await _play_physical(entry)
 			"sword", "shield_bash", "ram":
 				await _play_skeleton_strike(entry)
+			"bite", "arm_throw", "arm_collect", "palm", "sweep", "grab", "slam":
+				await _play_outpost_attack(entry)
+			"break_grab", "dark_heal", "raise_prepare", "raise", "raise_cancel", "stagger", "confused":
+				await _play_outpost_support(entry)
 			"blockade":
 				await _play_blockade()
 			"reassemble":
@@ -1403,6 +1464,8 @@ func _on_friendly_book(kind: StringName) -> void:
 
 
 func _play_npc_spell(entry: Dictionary) -> void:
+	var style := str(entry.get("spell_style", "force"))
+	_projectile.set_style(style)
 	var source := BattleInitiative.friendly_index(int(entry["source_slot"]))
 	var defender := BattleInitiative.friendly_index(int(entry["target_slot"]))
 	var hops := int(entry.get("hops", 0))
@@ -1422,7 +1485,7 @@ func _play_npc_spell(entry: Dictionary) -> void:
 			await rig.force_released
 			origin = rig.get_transform() * (rig.release_origin() - rig.position)
 		else:
-			_skeleton.play(&"brace")
+			_skeleton.play(&"cast" if _foe_kind(_display_slot) != EnemyProfile.Kind.SHIELD else &"brace")
 			origin = _professor_contact() + Vector2(-14.0, -11.0)
 			_focus(origin, 0.38)
 			await get_tree().create_timer(0.20).timeout
@@ -1463,7 +1526,7 @@ func _play_npc_spell(entry: Dictionary) -> void:
 	var damage := int(entry.get("damage", 0))
 	_status.text = "БЛОКАДА СОРВАНА" if bool(entry.get("interrupted", false)) else "ИСЧИСЛЕНИЕ · ПОПАДАНИЕ"
 	_projectile.burst(target, false)
-	_accent(target, direction, &"force", 1.10)
+	_accent(target, direction, &"darkness" if style == "darkness" else (&"mud" if style == "mud" else &"force"), 1.10)
 	if defender >= 0:
 		_friendly_hit(defender, entry)
 		await get_tree().create_timer(0.26).timeout
@@ -1485,6 +1548,175 @@ func _play_npc_spell(entry: Dictionary) -> void:
 		else:
 			await get_tree().create_timer(0.22).timeout
 	await _ease_focus(_stage.size * 0.5, 0.0, 0.21)
+
+func _outpost_contact(entry: Dictionary) -> Vector2:
+	var target := int(entry.get("target_slot", BattleInitiative.PLAYER))
+	var friendly := BattleInitiative.friendly_index(target)
+	if friendly >= 0 and friendly < _friendly_hp.size():
+		return _friendly_point(friendly)
+	if target >= 0 and target < _rigs.size():
+		return _rigs[target].position + _rigs[target].body_contact()
+	return _hero_contact()
+
+
+func _play_outpost_attack(entry: Dictionary) -> void:
+	var slot := int(entry.get("source_slot", _display_slot))
+	if slot < 0 or slot >= _rigs.size():
+		return
+	var kind := str(entry["kind"])
+	var rig := _rigs[slot]
+	var home := rig.position
+	var contact := _outpost_contact(entry)
+	var from := rig.position + rig.body_contact()
+	var target_ally := BattleInitiative.friendly_index(int(entry.get("target_slot", -1)))
+	var label := {"bite": "УКУС", "arm_throw": "ЛОВИ РУКУ!", "arm_collect": "ЗАБИРАЕТ РУКУ",
+		"palm": "ТЯЖЁЛАЯ ЛАДОНЬ", "sweep": "ШИРОКИЙ ВЗМАХ", "grab": "ХВАТКА", "slam": "УДАР О ПОЛ"}
+	_status.text = str(label[kind])
+	_focus(from.lerp(contact, 0.36), 0.45 if _foe_kind(slot) == EnemyProfile.Kind.DROWNED else 0.25)
+	if kind == "arm_collect":
+		var fallen: OutpostArmProp = _fallen_arms.get(slot)
+		if is_instance_valid(fallen):
+			var advance := create_tween().set_trans(Tween.TRANS_SINE)
+			advance.tween_property(rig, "position", home + (fallen.position - from) * 0.82, 0.24)
+			await advance.finished
+			rig.play(&"arm_collect")
+			await get_tree().create_timer(0.24).timeout
+			_fallen_arms.erase(slot)
+			fallen.queue_free()
+			var back := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+			back.tween_property(rig, "position", home, 0.26)
+			await back.finished
+		else:
+			rig.play(&"arm_collect")
+			await rig.finished
+		return
+	var secondary := kind == "sweep" and int(entry.get("sweep_index", 0)) > 0
+	if not secondary:
+		rig.play(StringName(kind))
+		if kind == "arm_throw":
+			await rig.force_released
+			var arm := OutpostArmProp.new()
+			arm.z_index = 9
+			_scene.add_child(arm)
+			arm.position = from
+			if _fallen_arms.has(slot) and is_instance_valid(_fallen_arms[slot]):
+				_fallen_arms[slot].queue_free()
+			_fallen_arms[slot] = arm
+			var pitch := create_tween()
+			pitch.tween_method(func(t: float) -> void:
+				arm.position = from.lerp(contact, t) + Vector2.UP * sin(PI * t) * 25.0
+				arm.rotation = t * TAU * 1.4
+			, 0.0, 1.0, 0.29)
+			await pitch.finished
+			var settle := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+			settle.tween_property(arm, "position", Vector2(contact.x, _shadow_home.y - 5.0), 0.19)
+			settle.parallel().tween_property(arm, "rotation", TAU * 1.7, 0.19)
+		else:
+			var shift := (contact - from) * (0.82 if kind == "bite" else 0.62)
+			var tween := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+			tween.tween_property(rig, "position", home + shift,
+				0.10 if kind == "bite" else (0.24 if kind == "slam" else 0.20))
+			await tween.finished
+			if kind not in ["bite", "palm"]:
+				await get_tree().create_timer(0.075 if kind != "slam" else 0.10).timeout
+			rig.hold_contact(0.055 if kind == "slam" else (0.015 if kind == "bite" else 0.03))
+	var amount := int(entry.get("damage", 0))
+	if kind == "grab":
+		if amount > 0 or entry.get("outcome", "") in ["hit", "grab"]:
+			_accent(contact, Vector2.LEFT, &"palm", 0.86)
+			_float_feedback("В хватке", _stage_uv(contact).x, GOLD, contact)
+	else:
+		var heavy := kind in ["slam", "sweep"]
+		if heavy:
+			_accent(contact + Vector2.DOWN * 10.0, Vector2.LEFT, &"dust", 1.35)
+			if amount > 0:
+				_accent(contact, Vector2.LEFT, &"blood", 1.18)
+		if target_ally >= 0 and target_ally < _friendly_hp.size():
+			_friendly_hit(target_ally, entry)
+		else:
+			_physical_contact(entry)
+		if kind == "slam" and amount > 0:
+			_kick(Vector2(-0.4, 1.0), 1.07, 0.84 if target_ally < 0 else 0.0)
+	if not secondary and kind != "arm_throw":
+		var retract := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+		retract.tween_property(rig, "position", home, 0.12 if kind == "bite" else 0.23)
+		await retract.finished
+
+
+func _play_outpost_support(entry: Dictionary) -> void:
+	var kind := str(entry["kind"])
+	var source := int(entry.get("source_slot", _display_slot))
+	var target := int(entry.get("target_slot", source))
+	var focus := _outpost_contact(entry)
+	var words := {"break_grab": "ВЫРВАЛСЯ", "dark_heal": "ТЁМНОЕ ЛЕЧЕНИЕ",
+		"raise_prepare": "ГОТОВИТ ВОСКРЕШЕНИЕ", "raise": "ВОСКРЕШЕНИЕ", "raise_cancel": "ОБРЯД СОРВАН",
+		"stagger": "ПРОПУСК ХОДА", "confused": "ПОМРАЧЕНИЕ"}
+	_status.text = str(words[kind])
+	if source >= 0 and source < _rigs.size():
+		_rigs[source].play(StringName(kind) if kind != "confused" else &"stagger")
+	if kind == "break_grab":
+		var freed := int(entry.get("freed_slot", BattleInitiative.PLAYER))
+		var freed_ally := BattleInitiative.friendly_index(freed)
+		var point := _hero_contact()
+		if freed_ally >= 0 and freed_ally < _friendly_rigs.size():
+			_friendly_rigs[freed_ally].play(&"dodge")
+			point = _friendly_point(freed_ally)
+		else:
+			_hero.play_pose(&"dodge", 0.30)
+		_accent(point, Vector2.UP, &"counter")
+		_float_feedback("Хватка сорвана", _stage_uv(point).x, GOLD, point)
+	elif kind == "raise_cancel":
+		_accent(focus, Vector2.UP, &"fizzle", 0.92)
+		_float_feedback("Обряд сорван", _stage_uv(focus).x, GOLD, focus)
+	elif kind in ["dark_heal", "raise_prepare", "raise"]:
+		var power := 1.25 if kind == "raise" else 0.9
+		_focus(focus, 0.43)
+		_accent(focus, Vector2.UP, &"darkness", power)
+		if kind != "raise_prepare" and target >= 0 and target < _rigs.size():
+			var hp_after: Array = entry.get("enemy_hp", [])
+			var amount := int(entry.get("amount", 0))
+			var foe := (_duel as ShieldSkeletonDuel).opponents[target]
+			var hp := int(hp_after[target]) if target < hp_after.size() else foe.hp
+			if _is_group() and target < _slot_hp.size():
+				_slot_hp[target] = hp
+			if kind == "raise":
+				var revived := _rigs[target]
+				revived.reset()
+				revived.show()
+				revived.modulate.a = 0.12
+				var restore := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+				restore.tween_property(revived, "modulate:a", 1.0, 0.38)
+				_accent(focus, Vector2.UP, &"bone", 1.35)
+			_float_feedback("В строю" if kind == "raise" else "+%d HP" % amount, _stage_uv(focus).x, BLUE, focus)
+			if _display_slot == target:
+				_set_meter(_right["hp"], hp, foe.max_hp)
+			_refresh_targets()
+	else:
+		_float_feedback("Пропускает ход" if kind == "stagger" else "Бьёт своего!", _stage_uv(focus).x, GOLD, focus)
+		if kind == "confused" and int(entry.get("damage", 0)) > 0:
+			var friendly := BattleInitiative.friendly_index(target)
+			if source == BattleInitiative.PLAYER:
+				_hero.play_pose(&"strike", 0.39)
+			elif source <= -3 and BattleInitiative.friendly_index(source) < _friendly_rigs.size():
+				_friendly_rigs[BattleInitiative.friendly_index(source)].play(&"book")
+			await get_tree().create_timer(0.17).timeout
+			if friendly >= 0 and friendly < _friendly_hp.size():
+				_friendly_hit(friendly, entry)
+			elif target == BattleInitiative.PLAYER:
+				_hero.play_pose(&"hit", 0.32)
+				_change_visible_hp("player", -int(entry["damage"]))
+				_accent(focus, Vector2.LEFT, &"blood", 0.85)
+				_kick(Vector2.LEFT, 0.58, 0.58)
+			elif target >= 0 and target < _rigs.size():
+				var values: Array = entry.get("enemy_hp", [])
+				if _is_group() and target < values.size():
+					_slot_hp[target] = int(values[target])
+					_refresh_targets()
+				_rigs[target].play(&"hurt" if bool(entry.get("target_alive", true)) else &"down")
+				_accent(focus, Vector2.LEFT, &"bone", 0.85)
+				_kick(Vector2.LEFT, 0.48)
+	await get_tree().create_timer(0.46 if kind in ["raise_prepare", "raise"] else 0.24).timeout
+
 
 func _play_friendly_support(entry: Dictionary) -> void:
 	var index := BattleInitiative.friendly_index(int(entry["source_slot"]))
@@ -1694,8 +1926,9 @@ func _physical_contact(entry: Dictionary) -> void:
 		if blocked:
 			var feet := _professor_home + _professor.pivot_offset if from_player else _shadow_home
 			_accent(feet, direction, &"dust", 0.90 if charged else 0.72)
-	_kick(direction, 0.10 if missed else (0.78 if charged else (0.39 if blocked else 0.53)),
-		(0.28 if blocked else (0.91 if charged else 0.71)) if not from_player and damage > 0 else 0.0)
+	var small_bite_scale := 0.47 if entry.get("kind", "") == "bite" else 1.0
+	_kick(direction, (0.10 if missed else (0.78 if charged else (0.39 if blocked else 0.53))) * small_bite_scale,
+		(0.28 if blocked else (0.91 if charged else 0.71)) * small_bite_scale if not from_player and damage > 0 else 0.0)
 	var caption := "Уворот" if missed else ("Блок · −%d" % damage if blocked and damage > 0 else ("Блок" if blocked else "−%d" % damage))
 	if bool(entry.get("counter", false)):
 		caption = "Контрудар · −%d" % damage
@@ -1844,6 +2077,8 @@ func _play_fizzle() -> void:
 
 
 func _play_spell(entry: Dictionary) -> void:
+	var style := str(entry.get("spell_style", "force"))
+	_projectile.set_style(style)
 	var actor := str(entry["actor"])
 	var defender := "professor" if actor == "player" else "player"
 	var outcome := str(entry.get("outcome", "hit"))
@@ -1857,7 +2092,7 @@ func _play_spell(entry: Dictionary) -> void:
 		if actor == "player":
 			_hero.play_pose(&"release", 0.44)
 		elif _skeleton_mode:
-			_skeleton.play(&"brace")
+			_skeleton.play(&"cast" if _foe_kind(_display_slot) != EnemyProfile.Kind.SHIELD else &"brace")
 			_focus(_launch(actor), 0.49)
 			await get_tree().create_timer(0.20).timeout
 		else:
@@ -1881,7 +2116,7 @@ func _play_spell(entry: Dictionary) -> void:
 		_accent(from, direction, &"launch", strength)
 		_body_recoil(actor, -direction, &"release", strength)
 		_kick(-direction, 0.36 if weak else 0.52)
-		_status.text = "СНАРЯД В ПОЛЁТЕ"
+		_status.text = "КОМОК ГРЯЗИ" if style == "mud" else ("ЛУЧ ТЬМЫ" if style == "darkness" else "СНАРЯД В ПОЛЁТЕ")
 	var speed := (0.19 if hops >= 1 else 0.32) if not same_leg else (0.105 if outcome == "hit" else 0.085)
 	var start_tension := _focus_strength
 	var travel := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT if initial_release else Tween.EASE_IN_OUT)
@@ -1904,7 +2139,10 @@ func _play_spell(entry: Dictionary) -> void:
 			if defender == "player":
 				_hero.play_pose(&"reflect", 0.32)
 			else:
-				_professor.play(&"reflect")
+				if _skeleton_mode:
+					_skeleton.play(&"reflect")
+				else:
+					_professor.play(&"reflect")
 			_status.text = "ОТРАЖЕНО · %d" % (hops + 1)
 			_projectile.redirect(end, -direction, hops + 1)
 			_redirect_point = end
@@ -1918,7 +2156,10 @@ func _play_spell(entry: Dictionary) -> void:
 			if defender == "player":
 				_hero.play_pose(&"absorb", 0.39)
 			else:
-				_professor.play(&"absorb")
+				if _skeleton_mode:
+					_skeleton.play(&"absorb")
+				else:
+					_professor.play(&"absorb")
 			_status.text = "ПОГЛОЩЕНО"
 			_projectile.clear()
 			_accent(end, direction, &"absorb")
@@ -1932,7 +2173,7 @@ func _play_spell(entry: Dictionary) -> void:
 			var damage := int(entry.get("damage", 0))
 			_status.text = "ПОПАДАНИЕ"
 			_projectile.burst(end, false)
-			_accent(end, direction, &"force", strength)
+			_accent(end, direction, &"darkness" if style == "darkness" else (&"mud" if style == "mud" else &"force"), strength)
 			var bone_rig := _skeleton_mode and defender == "professor" and bool(entry.get("shatter", true))
 			if bone_rig:
 				_skeleton.shatter(direction, bool(entry.get("target_alive", true)))
@@ -1946,7 +2187,10 @@ func _play_spell(entry: Dictionary) -> void:
 			_change_visible_hp(defender, -damage)
 			_float_feedback("−%d" % damage, anchor, color_fall(defender))
 			if defender == "professor" and not bone_rig:
-				_professor.play(&"hurt")
+				if _skeleton_mode:
+					_skeleton.play(&"hurt" if bool(entry.get("target_alive", true)) else &"down")
+				else:
+					_professor.play(&"hurt")
 			_focus(target.lerp(target + direction * 23.0, 0.65), 0.80 if damage >= 9 else 0.67)
 			await get_tree().create_timer(0.038).timeout
 			_kick(direction, 0.96, 1.0 if defender == "player" and damage > 0 else 0.0)
@@ -2029,6 +2273,10 @@ func _apply_camera(delta: float) -> void:
 
 
 func _reset_visuals() -> void:
+	for arm in _fallen_arms.values():
+		if is_instance_valid(arm):
+			arm.queue_free()
+	_fallen_arms.clear()
 	_deadline_ms = -1
 	if _fan_motion != null and _fan_motion.is_valid():
 		_fan_motion.kill()

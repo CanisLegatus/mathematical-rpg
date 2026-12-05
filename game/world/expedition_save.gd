@@ -96,6 +96,10 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 	for enemy in enemies:
 		var data := {"cell": enemy.cell, "elite": enemy.elite, "field_step_remainder": enemy.field_step_remainder,
 			"field_battle_stamina": enemy.field_battle_stamina, "traits": enemy.encode_traits()}
+		if enemy.profile.kind != EnemyProfile.Kind.SHIELD:
+			data["kind"] = int(enemy.profile.kind)
+		if enemy.profile.kind == EnemyProfile.Kind.DROWNED and enemy.charge_heading != Vector2i.ZERO:
+			data["charge"] = [enemy.charge_heading, enemy.charge_speed_bonus]
 		if enemy.patrol_id > 0 or enemy.patrol_heading != Vector2i.ZERO or enemy.patrol_memory > 0:
 			data["patrol"] = [enemy.patrol_id, enemy.patrol_leader, enemy.patrol_heading,
 				enemy.patrol_target, enemy.patrol_memory]
@@ -216,11 +220,14 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 	if not _array_of(kits, TYPE_VECTOR2I) or kits.size() > map.tiles.size():
 		return {}
 	for cell: Vector2i in kits:
-		if not map.is_floor(cell) or map.portals.has(cell) or map.doors.has(cell) or cell == map.mentor_cell:
+		if not map.is_floor(cell) or map.portals.has(cell) or map.doors.has(cell):
 			return {}
 		map.medkits[cell] = true
 	map.medkits_generated = bool(data.get("medkits_generated", false))
 	var enemies: Array[EnemyState] = []
+	var living_tiles := {}
+	if map.is_floor(map.mentor_cell):
+		living_tiles[map.mentor_cell] = 1
 	for foe: Dictionary in data["enemies"]:
 		if not foe.get("cell") is Vector2i or not map.is_surface(foe["cell"]) or map.object_at(foe["cell"]) != null or not foe.get("elite") is bool:
 			return {}
@@ -232,7 +239,29 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 		# A corpse doesn't stop the player from closing a door over its cell.
 		if foe["hp"] > 0 and not map.is_floor(foe["cell"]):
 			return {}
-		var enemy := EnemyState.new(elite if foe["elite"] else regular, foe["cell"], 1, foe["elite"], balance)
+		var kind: Variant = foe.get("kind", EnemyProfile.Kind.SHIELD)
+		if not kind is int:
+			return {}
+		var profile := (elite if foe["elite"] else regular) if kind == EnemyProfile.Kind.SHIELD else OutpostRoster.typed_profile(kind)
+		if profile == null:
+			return {}
+		var enemy := EnemyState.new(profile, foe["cell"], 1, foe["elite"], balance)
+		if enemy.field_footprint() > 1:
+			for tile in enemy.occupied_cells():
+				if not map.is_surface(tile) or map.object_at(tile) != null or map.portals.has(tile) \
+						or (foe["hp"] > 0 and (not map.is_floor(tile) or living_tiles.has(tile))):
+					return {}
+			var charge: Variant = foe.get("charge")
+			if charge is Array and charge.size() == 2 and charge[0] is Vector2i and charge[1] is int \
+					and DungeonMap.MOVE_DIRECTIONS.has(charge[0]):
+				enemy.charge_heading = charge[0]
+				enemy.charge_speed_bonus = clampi(charge[1], 0, EnemyState.CHARGE_MAX)
+		if foe["hp"] > 0:
+			for tile in enemy.occupied_cells():
+				# Legacy single-cell records preserve historical overlap behaviour.
+				if living_tiles.get(tile, 0) == 2:
+					return {}
+				living_tiles[tile] = enemy.field_footprint()
 		for field in ENEMY_FIELDS:
 			enemy.set(field, foe[field])
 		enemy.restore_traits(foe.get("traits"))

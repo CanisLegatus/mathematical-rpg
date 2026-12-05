@@ -27,6 +27,7 @@ var _active := false
 var _charging := false
 var _charge_amount := 0.0
 var _rally_depth := 0
+var _style := "force"
 var _redirect_age := REDIRECT_BEAT
 var _redirect_at := Vector2.ZERO
 var _redirect_in := Vector2.ZERO
@@ -117,7 +118,15 @@ func redirect(at: Vector2, outgoing: Vector2, hops: int) -> void:
 	set_process(true)
 
 
+func set_style(style: String) -> void:
+	_style = style
+
+
 func _flight_tint() -> Color:
+	if _style == "mud":
+		return Color("#ba874b").lerp(RALLY_JADE, minf(0.52, float(_rally_depth) * 0.12))
+	if _style == "darkness":
+		return Color("#ba89ec").lerp(RALLY_VIOLET, minf(0.55, float(_rally_depth) * 0.13))
 	if _rally_depth == 0:
 		return SKY
 	return RALLY_JADE.lerp(RALLY_VIOLET, clampf(float(_rally_depth - 1) / 3.0, 0.0, 1.0))
@@ -255,8 +264,14 @@ func _draw_redirect(u: float) -> void:
 func _draw_flight(u: float) -> void:
 	var side := _forward.orthogonal()
 	var tint := _flight_tint()
+	if _style == "mud":
+		_draw_mud(u, tint)
+		return
 	var pulse_tint := COBALT.lerp(tint, 0.42) if _rally_depth > 0 else COBALT
 	var bright := FROST.lerp(tint, 0.32) if _rally_depth > 0 else FROST
+	if _style != "force":
+		pulse_tint = tint.darkened(0.45)
+		bright = tint.lightened(0.32)
 	var beat := 0.94 + 0.06 * sin(_clock * 8.0)
 	var tail := minf(111.0 * u, _bolt.distance_to(_source) + 10.0 * u)
 	_draw_glow(_bolt - _forward * 7.0 * u, Vector2(55, 53) * u, pulse_tint, 0.73)
@@ -318,13 +333,29 @@ func _draw_flight(u: float) -> void:
 			draw_circle(edge, 1.8 * u, Color(bright, 0.91), true, -1.0, true)
 
 
+func _draw_mud(u: float, tint: Color) -> void:
+	var shape := PackedVector2Array()
+	for i in range(9):
+		var angle := TAU * float(i) / 9.0 + _clock * 8.0
+		var radius := (9.5 + float(posmod(i * 5, 6))) * u * _strength
+		shape.append(_bolt + Vector2.from_angle(angle) * radius)
+	draw_colored_polygon(shape, Color("#794d35"))
+	var edge := shape.duplicate()
+	edge.append(shape[0])
+	draw_polyline(edge, tint, 1.8 * u, true)
+	for i in range(5):
+		var f := fposmod(_clock * 7.0 + float(i) * 0.29, 1.0)
+		var point := _bolt - _forward * (9.0 + f * 26.0) * u + _forward.orthogonal() * sin(float(i) * 4.2 + f) * 8.0 * u
+		draw_circle(point, (1.0 - f) * 4.0 * u, Color(tint, 0.84 * (1.0 - f)), true, -1.0, true)
+
+
 func _draw_burst(u: float) -> void:
 	var t := clampf(_burst_age / _burst_length(), 0.0, 1.0)
 	var fade := pow(1.0 - t, 1.4)
 	var rush := 1.0 - pow(1.0 - t, 2.3)
 	var radius := (9.0 + (65.0 if _intercepted else 97.0) * rush) * u
-	var cold := MINT if _intercepted else COBALT
-	var highlight := FROST if _intercepted else GOLD
+	var cold := MINT if _intercepted else (COBALT if _style == "force" else _flight_tint().darkened(0.27))
+	var highlight := FROST if _intercepted else (GOLD if _style == "force" else _flight_tint().lightened(0.24))
 	var center_intensity := clampf(1.0 - t * 2.8, 0.0, 1.0)
 	var light_span := (42.0 + radius * 0.37) * u
 	_draw_glow(_bolt, Vector2(light_span, light_span), cold, fade * 0.85)

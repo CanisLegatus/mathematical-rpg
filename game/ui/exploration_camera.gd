@@ -102,6 +102,16 @@ func track_player(player_world: Vector2) -> void:
 		_following = true
 
 
+func follow_knockback(spot: Vector2, response: float) -> void:
+	# Ride the flight while respecting both the map bounds and the manual
+	# zoom. Regular dead-zone following resumes after the cinematic.
+	_last_player = spot
+	_following = false
+	_follow_velocity = Vector2.ZERO
+	_manual_until_ms = 0
+	_set_center(global_position.lerp(spot, clampf(response, 0.0, 1.0)))
+
+
 func begin_standoff(spot: Vector2) -> void:
 	cancel_pointer()
 	_following = false
