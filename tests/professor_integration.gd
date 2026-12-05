@@ -91,6 +91,10 @@ func _run() -> void:
 	await _until(func() -> bool: return arena._shot == ProfessorArena.Shot.RECOVER)
 	_check(&"cast" in _strikes and duel.player_hp == hp_before_counter and arena._shot_progress < 1.0,
 		"A correct answer visibly shatters the projectile before contact with no HP loss")
+	await _until(func() -> bool: return arena._shot_age >= 0.09)
+	_check(arena._shot == ProfessorArena.Shot.RECOVER and arena._focus_strength >= 0.99
+		and arena._projectile._burst_age < arena._shot_age * 0.8,
+		"Successful counter holds the closeup and slows its shards before pulling back")
 	await _save_frame("06-razbito.png")
 	await _until(func() -> bool: return not arena._playing)
 	_check(not arena._vision.visible, "Successful interception does not distort the hero's vision")

@@ -21,6 +21,7 @@ const URGENT := Color("#ff775c")
 const FAST_FLIGHT := 0.19
 const SLOW_IN := 0.16
 const ZOOM_OUT := 0.39
+const SHATTER_HOLD := 0.22
 const DAMAGE_LENS: Shader = preload("res://game/ui/professor_damage_lens.gdshader")
 enum Shot { NONE, WINDUP, SLOW, FINISH, RECOVER }
 enum Beat { NONE, CHARGE, TRAVEL, HIT, FIZZLE, EVADE }
@@ -684,15 +685,18 @@ func _process(delta: float) -> void:
 				_arrival = true
 				_professor.manual_impact()
 				_arrival = false
-				_projectile.burst(_muzzle().lerp(_hero_contact(), _shot_progress), _shot_result)
+				_projectile.burst(_muzzle().lerp(_hero_contact(), _shot_progress), _shot_result, SHATTER_HOLD if _shot_result else 0.0)
 				_shot_age = 0.0
 				_shot = Shot.RECOVER
 				_status.text = "ФОРМУЛА РАЗБИТА" if _shot_result else "СНАРЯД ПОПАЛ"
 				_status.add_theme_color_override("font_color", BLUE if _shot_result else URGENT)
 		Shot.RECOVER:
-			var decay := 1.0 - smoothstep(0.0, 1.0, _shot_age / ZOOM_OUT)
+			var hold := SHATTER_HOLD if _shot_result else 0.0
+			# Keep the point of interception close until the first shards are readable.
+			var pull_back := maxf(0.0, _shot_age - hold)
+			var decay := 1.0 - smoothstep(0.0, 1.0, pull_back / ZOOM_OUT)
 			_render_shot(decay, false)
-			if _shot_age >= ZOOM_OUT:
+			if pull_back >= ZOOM_OUT:
 				_reset_shot(false)
 				_playing = false
 				_held = &""

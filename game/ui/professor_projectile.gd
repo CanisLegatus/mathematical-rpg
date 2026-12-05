@@ -18,6 +18,7 @@ var _forward := Vector2.LEFT
 var _strength := 1.0
 var _clock := 0.0
 var _burst_age := -1.0
+var _burst_slow_left := 0.0
 var _intercepted := false
 var _active := false
 var _charging := false
@@ -74,12 +75,13 @@ func appear(source: Vector2, position: Vector2, strength: float = 1.0) -> void:
 	queue_redraw()
 
 
-func burst(at: Vector2, intercepted: bool) -> void:
+func burst(at: Vector2, intercepted: bool, slow_beat: float = 0.0) -> void:
 	_active = false
 	_charging = false
 	_bolt = at
 	_intercepted = intercepted
 	_burst_age = 0.0
+	_burst_slow_left = maxf(0.0, slow_beat)
 	set_process(true)
 	queue_redraw()
 
@@ -89,6 +91,7 @@ func clear() -> void:
 	_charging = false
 	_burst_age = -1.0
 	_forward = Vector2.LEFT
+	_burst_slow_left = 0.0
 	set_process(false)
 	queue_redraw()
 
@@ -97,7 +100,10 @@ func _process(delta: float) -> void:
 	if _active:
 		_clock += delta
 	elif _burst_age >= 0.0:
-		_burst_age += delta
+		# Only shard flight slows; the arena, inputs, and deadlines retain real time.
+		var slow_delta := minf(delta, _burst_slow_left)
+		_burst_slow_left -= slow_delta
+		_burst_age += delta - slow_delta * 0.58
 		if _burst_age >= _burst_length():
 			clear()
 	queue_redraw()
