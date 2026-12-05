@@ -9,8 +9,8 @@ enum Action { STRIKE, BLOCK, DODGE, REST, CAST, COUNTER }
 enum Intent { BOOK, FORCE, WEAK_FORCE, REST }
 enum Phase { CHOOSE, QUESTION, VICTORY, DEFEAT }
 
-const QUESTION_MS := 8000
-const EMERGENCY_QUESTION_MS := 12000
+const QUESTION_MS := 10000
+const EMERGENCY_QUESTION_MS := 13000
 const FORCE_COST := 2
 const STRIKE_COST := 2
 const DODGE_COST := 3
@@ -291,38 +291,72 @@ func _next_intent() -> Intent:
 func _make_question() -> void:
 	question_options.clear()
 	question_duration_ms = EMERGENCY_QUESTION_MS if _pending_weak else QUESTION_MS
-	var boost := mini(_question_rank - 1, 5)
 	if _pending_weak:
-		# Work backwards through three operations. Construct the right-hand
-		# side from the solution so every equation has a unique integer root.
-		var offset := _quiz_rng.randi_range(3, 10 + boost)
-		var factor := _quiz_rng.randi_range(3, 8)
-		var adjustment := _quiz_rng.randi_range(5, 23 + boost)
-		_answer_value = _quiz_rng.randi_range(3, 15 + boost)
-		var rhs := (_answer_value + offset) * factor - adjustment
-		question_prompt = "(x + %d) × %d − %d = %d" % [offset, factor, adjustment, rhs]
-		return
+		_make_emergency_question()
+	elif _question_rank <= 3:
+		_make_basic_question()
+	else:
+		_make_advanced_question()
+	question_prompt += " = ?"
 
+
+func _make_basic_question() -> void:
+	# The starter sparring match tests recognition under pressure, not
+	# multi-step working memory. Keep the numbers small enough for mental math.
+	var left := _quiz_rng.randi_range(10, 23 + 4 * _question_rank)
+	var right := _quiz_rng.randi_range(2, 9)
+	match _quiz_rng.randi_range(0, 2):
+		0:
+			question_prompt = "%d + %d" % [left, right]
+			_answer_value = left + right
+		1:
+			question_prompt = "%d − %d" % [left, right]
+			_answer_value = left - right
+		_:
+			var a := _quiz_rng.randi_range(2, 4 + _question_rank)
+			var b := _quiz_rng.randi_range(2, 6 + _question_rank)
+			question_prompt = "%d × %d" % [a, b]
+			_answer_value = a * b
+
+
+func _make_emergency_question() -> void:
+	# A last cast without energy costs an extra operation, never algebra.
+	var boost := mini(maxi(_question_rank - 3, 0), 5)
+	var a := _quiz_rng.randi_range(3, 7 + boost)
+	var b := _quiz_rng.randi_range(2, 6 + boost)
+	var c := _quiz_rng.randi_range(2, 4 + boost)
+	if _quiz_rng.randi_range(0, 1) == 0:
+		question_prompt = "(%d + %d) × %d" % [a, b, c]
+		_answer_value = (a + b) * c
+	else:
+		question_prompt = "%d × %d + %d" % [a, c, b]
+		_answer_value = a * c + b
+
+
+func _make_advanced_question() -> void:
+	var boost := mini(_question_rank - 1, 5)
 	var a := _quiz_rng.randi_range(5, 13 + boost)
 	var b := _quiz_rng.randi_range(3, 8 + boost)
 	var c := _quiz_rng.randi_range(4, 9)
 	var d := _quiz_rng.randi_range(3, 8)
-	var expression: String
-	match _quiz_rng.randi_range(0, 3 if _question_rank >= 5 else 2):
+	if _question_rank == 4:
+		question_prompt = "%d × %d + %d" % [a, b, c]
+		_answer_value = a * b + c
+		return
+	match _quiz_rng.randi_range(0, 3):
 		0:
-			expression = "%d × %d + %d × %d" % [a, b, c, d]
+			question_prompt = "%d × %d + %d × %d" % [a, b, c, d]
 			_answer_value = a * b + c * d
 		1:
 			var reduction := _quiz_rng.randi_range(7, 26 + boost)
-			expression = "(%d + %d) × %d − %d" % [a, b, c, reduction]
+			question_prompt = "(%d + %d) × %d − %d" % [a, b, c, reduction]
 			_answer_value = (a + b) * c - reduction
 		2:
-			expression = "%d ÷ %d + %d × %d" % [a * b, b, c, d]
+			question_prompt = "%d ÷ %d + %d × %d" % [a * b, b, c, d]
 			_answer_value = a + c * d
 		_:
-			expression = "%d − (%d + %d) × %d" % [a, b, c, d]
+			question_prompt = "%d − (%d + %d) × %d" % [a, b, c, d]
 			_answer_value = a - (b + c) * d
-	question_prompt = expression + " = ?"
 
 
 func _damage_professor(amount: int) -> int:

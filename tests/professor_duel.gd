@@ -39,7 +39,7 @@ func _review() -> void:
 		and not duel.can_choose(ProfessorDuel.Action.BLOCK), "Full magic telegraph offers only desperate conventional evasion")
 	var hp := duel.player_hp
 	_check(duel.choose(ProfessorDuel.Action.COUNTER) and duel.phase == ProfessorDuel.Phase.QUESTION
-		and duel.question_options.is_empty() and duel.question_duration_ms == 8000
+		and duel.question_options.is_empty() and duel.question_duration_ms == 10000
 		and not duel.can_choose(ProfessorDuel.Action.STRIKE),
 		"Counter starts a timed open-answer question and locks the other actions")
 	_check(not duel.answer("  ") and not duel.answer("text") and duel.player_hp == hp and duel.player_calc == mana,
@@ -69,7 +69,7 @@ func _review() -> void:
 	var normal := spell.question_prompt
 	var correct := spell._answer_value
 	_check(spell.player_calc == mana and not normal.is_empty() and spell.question_options.is_empty()
-		and spell.question_duration_ms == 8000,
+		and spell.question_duration_ms == 10000,
 		"Spell does not spend charge before answer and never shows the solution among choices")
 	spell.answer(str(correct))
 	var full_damage: int = spell.last_exchange[0]["damage"]
@@ -82,9 +82,9 @@ func _review() -> void:
 	_check(spell.player_calc == 0 and spell.professor_hp == hp
 		and spell.last_message.contains(str(correct)), "Wrong math still costs the charge, discloses correct answer, and deals no damage")
 	spell.choose(ProfessorDuel.Action.CAST)
-	_check(spell.question_prompt.contains("(x +") and spell.question_prompt.contains("×")
-		and spell.question_duration_ms == 12000,
-		"Emergency cast requires an equation and gives twelve seconds")
+	_check(_operation_count(spell.question_prompt) == 2 and not spell.question_prompt.contains("x")
+		and spell.question_duration_ms == 13000,
+		"Emergency cast requires two simple operations and gives thirteen seconds")
 	spell.answer(str(spell._answer_value))
 	_check(spell.weak_cast_used and spell.last_exchange[0]["kind"] == "weak_force"
 		and int(spell.last_exchange[0]["damage"]) < full_damage
@@ -177,32 +177,69 @@ func _question_deadlines() -> void:
 
 func _question_math() -> void:
 	var negative_count := 0
-	var seen: Dictionary = {}
-	for rank in [2, 8]:
-		for seed in range(64):
-			var duel := ProfessorDuel.new(PlayerState.new(BALANCE), seed, 1, rank)
+	var starter_formulas: Dictionary = {}
+	var starter_operations: Dictionary = {}
+	var hero := PlayerState.new(BALANCE)
+	for seed in range(1024):
+		var duel := ProfessorDuel.new(hero, seed)
+		# Alternate real entry points; casting and countering share the starter difficulty.
+		var action := ProfessorDuel.Action.CAST
+		if seed % 2:
+			duel.choose(ProfessorDuel.Action.BLOCK)
+			action = ProfessorDuel.Action.COUNTER
+		_check(duel.choose(action), "Starter question is reachable by its actual duel action")
+		var formula := duel.question_prompt.trim_suffix(" = ?")
+		var fields := formula.split(" ")
+		var expected := _evaluate(formula)
+		_check(fields.size() == 3 and _operation_count(formula) == 1
+			and expected >= 0 and expected <= 48 and expected == duel._answer_value
+			and duel.question_duration_ms == 10000 and duel.question_options.is_empty(),
+			"Starter math is one short open-answer operation verified by an independent evaluator")
+		if fields.size() == 3:
+			var op := fields[1]
+			var a := fields[0].to_int()
+			var b := fields[2].to_int()
+			starter_operations[op] = true
+			_check((a >= 2 and a <= 6 and b >= 2 and b <= 8) if op == "×"
+				else (a >= 10 and a <= 31 and b >= 2 and b <= 9),
+				"Starter operands are times tables or two-digit plus/minus one-digit")
+		starter_formulas[formula] = true
+		_check(duel.answer("  %d  " % expected) and _player_solved_last(duel, action),
+			"The generated answer is accepted as typed input")
+		var emergency := ProfessorDuel.new(hero, seed)
+		emergency.player_calc = 0
+		emergency.choose(ProfessorDuel.Action.CAST)
+		var harder := emergency.question_prompt.trim_suffix(" = ?")
+		_check(_operation_count(harder) == 2 and not harder.contains("x")
+			and emergency.question_duration_ms == 13000 and emergency.question_options.is_empty()
+			and _evaluate(harder) == emergency._answer_value
+			and emergency._answer_value >= 0 and emergency._answer_value <= 52,
+			"Emergency starter cast is still bounded and needs exactly one extra operation")
+	for rank in [1, 3, 4, 5, 8, 12]:
+		for seed in range(96):
+			var duel := ProfessorDuel.new(hero, seed, 1, rank)
 			duel.choose(ProfessorDuel.Action.CAST)
 			var formula := duel.question_prompt.trim_suffix(" = ?")
-			var operations := formula.count("+") + formula.count("−") + formula.count("×") + formula.count("÷")
-			_check(operations >= 3 and duel._answer_value == _evaluate(formula),
-				"Generated mental arithmetic requires multiple steps and its answer matches an independent evaluator")
-			seen[formula] = true
+			var expected_steps := 1 if rank <= 3 else 2 if rank == 4 else 3
+			_check(_operation_count(formula) == expected_steps and duel._answer_value == _evaluate(formula),
+				"Explicit ranks follow the difficulty ramp and preserve correct solutions")
 			if duel._answer_value < 0:
 				negative_count += 1
 				var minus := str(duel._answer_value).replace("-", "−")
 				_check(duel.answer(minus) and duel.last_exchange[0]["correct"],
-					"Unicode minus from the keypad is accepted")
-			else:
-				duel.answer(str(duel._answer_value))
-			var emergency := ProfessorDuel.new(PlayerState.new(BALANCE), seed, 1, rank)
-			emergency.player_calc = 0
-			emergency.choose(ProfessorDuel.Action.CAST)
-			var parts := emergency.question_prompt.split(" = ")
-			var expected := emergency._answer_value
-			_check(parts.size() == 2 and _evaluate(parts[0].replace("x", str(expected))) == parts[1].to_int()
-				and _evaluate(parts[0].replace("x", str(expected + 1))) != parts[1].to_int(),
-				"The emergency equation has the stated root and rejects a neighbor")
-	_check(negative_count > 0 and seen.size() > 90, "Advanced questions include negatives and the generator has variety")
+					"Unicode minus from the keypad is accepted at advanced ranks")
+	_check(negative_count > 0 and starter_formulas.size() > 200 and starter_operations.size() == 3,
+		"Advanced questions include negatives and starter questions vary across all simple operations")
+
+
+func _player_solved_last(duel: ProfessorDuel, action: ProfessorDuel.Action) -> bool:
+	if action == ProfessorDuel.Action.CAST:
+		return duel.last_exchange[0]["correct"]
+	return duel.last_exchange[0]["countered"]
+
+
+func _operation_count(formula: String) -> int:
+	return formula.count("+") + formula.count("−") + formula.count("×") + formula.count("÷")
 
 
 func _evaluate(formula: String) -> int:

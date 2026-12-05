@@ -20,6 +20,8 @@ var _clock := 0.0
 var _burst_age := -1.0
 var _intercepted := false
 var _active := false
+var _charging := false
+var _charge_amount := 0.0
 
 
 func _ready() -> void:
@@ -43,8 +45,22 @@ func _ready() -> void:
 	set_process(_active or _burst_age >= 0.0)
 
 
+func gather(at: Vector2, amount: float) -> void:
+	if not _charging:
+		_clock = 0.0
+	_charging = true
+	_active = true
+	_burst_age = -1.0
+	_bolt = at
+	_charge_amount = clampf(amount, 0.0, 1.0)
+	_strength = 0.86
+	set_process(true)
+	queue_redraw()
+
+
 func appear(source: Vector2, position: Vector2, strength: float = 1.0) -> void:
-	var travel := position - (_bolt if _active else source)
+	var travel := position - (_bolt if _active and not _charging else source)
+	_charging = false
 	_source = source
 	_bolt = position
 	_strength = clampf(strength, 0.60, 1.35)
@@ -60,6 +76,7 @@ func appear(source: Vector2, position: Vector2, strength: float = 1.0) -> void:
 
 func burst(at: Vector2, intercepted: bool) -> void:
 	_active = false
+	_charging = false
 	_bolt = at
 	_intercepted = intercepted
 	_burst_age = 0.0
@@ -69,6 +86,7 @@ func burst(at: Vector2, intercepted: bool) -> void:
 
 func clear() -> void:
 	_active = false
+	_charging = false
 	_burst_age = -1.0
 	_forward = Vector2.LEFT
 	set_process(false)
@@ -93,7 +111,9 @@ func _draw() -> void:
 	if not _active and _burst_age < 0.0:
 		return
 	var unit := clampf(minf(size.x, size.y) / 370.0, 0.73, 1.43) * _strength
-	if _active:
+	if _charging:
+		_draw_charge(unit)
+	elif _active:
 		_draw_flight(unit)
 	else:
 		_draw_burst(unit)
@@ -102,6 +122,26 @@ func _draw() -> void:
 func _draw_glow(at: Vector2, radii: Vector2, tint: Color, opacity: float) -> void:
 	if _glow != null:
 		draw_texture_rect(_glow, Rect2(at - radii, radii * 2.0), false, Color(tint, opacity))
+
+
+func _draw_charge(u: float) -> void:
+	var a := smoothstep(0.0, 0.22, _charge_amount)
+	var span := lerpf(8.0, 27.0, _charge_amount) * u
+	var pulse := 0.92 + 0.08 * sin(_clock * 8.0)
+	_draw_glow(_bolt, Vector2.ONE * (span + 16.0 * u), COBALT, 0.78 * a)
+	_draw_glow(_bolt, Vector2.ONE * (span * 0.53), FROST, 0.88 * a)
+	var core := PackedVector2Array()
+	for i in range(4):
+		core.append(_bolt + Vector2.from_angle(PI * (float(i) * 0.5 + 0.25) + _clock * 0.9) * span * 0.35 * pulse)
+	draw_colored_polygon(core, Color(WHITE, a))
+	for i in range(3):
+		var angle := _clock * (1.7 if i != 1 else -2.05) + float(i) * TAU / 3.0
+		draw_arc(_bolt, span * (0.72 + 0.15 * i), angle, angle + 1.22, 18, Color(SKY if i != 1 else FROST, 0.8 * a), 1.6 * u, true)
+	for i in range(9):
+		var progress := fposmod(_clock * 0.82 + i * 0.117, 1.0)
+		var heading := Vector2.from_angle(float(i) * 2.4 + _clock * 0.42)
+		var point := _bolt + heading * lerpf(2.0 * span, 0.28 * span, progress)
+		draw_line(point, point + heading * 4.0 * u, Color(FROST, sin(progress * PI) * a), maxf(1.0, 1.25 * u), true)
 
 
 func _draw_flight(u: float) -> void:

@@ -23,6 +23,9 @@ const SLOW_IN := 0.16
 const ZOOM_OUT := 0.39
 const DAMAGE_LENS: Shader = preload("res://game/ui/professor_damage_lens.gdshader")
 enum Shot { NONE, WINDUP, SLOW, FINISH, RECOVER }
+enum Beat { NONE, CHARGE, TRAVEL, HIT, FIZZLE, EVADE }
+const BOLT_TRAVEL := 0.33
+const EVADE_BEAT := 0.39
 
 var _duel: ProfessorDuel
 var _root: VBoxContainer
@@ -39,6 +42,12 @@ var _vision_age := 10.0
 var _vision_power := 0.0
 var _vision_direction := Vector2.LEFT
 var _focus_strength := 0.0
+var _beat := Beat.NONE
+var _beat_age := 0.0
+var _beat_progress := 0.0
+var _beat_weak := false
+var _beat_hit_strength := 0.50
+var _evade_from := Vector2.ZERO
 var _focus_point := Vector2.ZERO
 var _shot := Shot.NONE
 var _shot_age := 0.0
@@ -452,7 +461,8 @@ func _update() -> void:
 	var choosing := _duel.phase == ProfessorDuel.Phase.CHOOSE and not _playing
 	var question := _duel.phase == ProfessorDuel.Phase.QUESTION and not _playing
 	var ended := _is_finished() and not _playing
-	var composing := question or _shot in [Shot.FINISH, Shot.RECOVER]
+	var winding := _playing and _beat in [Beat.CHARGE, Beat.TRAVEL, Beat.HIT, Beat.FIZZLE]
+	var composing := question or _shot in [Shot.FINISH, Shot.RECOVER] or winding
 	var accepting := question and _deadline_ms >= 0
 	if not _playing:
 		_round.text = "ХОД %02d" % _duel.round_number
@@ -548,6 +558,9 @@ func _action(action: int) -> void:
 		else:
 			_professor.play(&"cast")
 	else:
+		_beat = Beat.CHARGE
+		_beat_age = 0.0
+		_beat_weak = _duel.player_calc <= 0
 		_begin_deadline()
 	_update()
 	_focus_answer()
@@ -685,7 +698,59 @@ func _process(delta: float) -> void:
 				_held = &""
 				_update()
 				_telegraph()
+	_update_beat(delta)
 	_apply_camera(delta)
+
+
+func _update_beat(delta: float) -> void:
+	if _beat == Beat.NONE:
+		return
+	_beat_age += delta
+	var hero := _hero_contact()
+	var target := _professor_contact()
+	var tension := 0.0
+	var focus := hero
+	var professor_opacity := 1.0
+	match _beat:
+		Beat.CHARGE:
+			tension = smoothstep(0.0, 0.27, _beat_age) * 0.77
+			professor_opacity = 1.0 - smoothstep(0.05, 0.65, tension)
+			_projectile.gather(hero, 0.35 + smoothstep(0.0, 0.84, _beat_age) * 0.65)
+		Beat.TRAVEL:
+			var bolt := hero.lerp(target, _beat_progress)
+			focus = hero.lerp(target, smoothstep(0.0, 0.91, _beat_progress))
+			tension = lerpf(0.77, 0.50, smoothstep(0.0, 1.0, _beat_progress))
+			professor_opacity = smoothstep(0.04, 0.44, _beat_progress)
+			_projectile.appear(hero, bolt, 0.71 if _beat_weak else 1.0)
+		Beat.HIT:
+			focus = target
+			tension = lerpf(0.50, _beat_hit_strength, smoothstep(0.0, 0.10, _beat_age))
+			tension *= 1.0 - smoothstep(0.14, 0.43, _beat_age)
+			if _beat_age >= 0.43:
+				_beat = Beat.NONE
+		Beat.FIZZLE:
+			tension = 0.70 * (1.0 - smoothstep(0.0, 0.30, _beat_age))
+			professor_opacity = smoothstep(0.03, 0.30, _beat_age)
+			if _beat_age >= 0.30:
+				_beat = Beat.NONE
+		Beat.EVADE:
+			var progress := clampf(_beat_age / EVADE_BEAT, 0.0, 1.0)
+			var origin := _muzzle()
+			var end := hero + Vector2(-72.0, -6.0)
+			var bolt := _evade_from.lerp(end, 1.0 - (1.0 - progress) * (1.0 - progress))
+			focus = hero.lerp(bolt, 0.26)
+			tension = 0.39 * sin(PI * progress)
+			if progress >= 1.0:
+				_projectile.clear()
+				_beat = Beat.NONE
+			else:
+				_projectile.appear(origin, bolt)
+	if _shot == Shot.NONE:
+		_focus_strength = tension
+		_focus_point = focus
+		_professor.modulate.a = professor_opacity
+		var veil := _zoom_veil.material as ShaderMaterial
+		veil.set_shader_parameter("tension", tension * 0.72)
 
 
 func _render_shot(tension: float, show_projectile := true) -> void:
@@ -742,6 +807,9 @@ func _reset_impact() -> void:
 	_vision_power = 0.0
 	_vision_age = 10.0
 	_vision.hide()
+	_beat = Beat.NONE
+	_beat_age = 0.0
+	_beat_progress = 0.0
 	_accents.clear()
 	_apply_camera(0.0)
 
@@ -835,9 +903,17 @@ func _professor_impact(state: StringName) -> void:
 	var shift := -19.0 if response["force"] else -12.0
 	var outcome: String = response["outcome"]
 	var target := _hero_contact()
+	var rare_evade := state == &"cast" and outcome == "Уворот"
 	if state != &"book" and not _arrival:
 		_normal_flight = -1.0
-		_projectile.burst(target + Vector2(-4.0, 22.0) if outcome == "Уворот" else target, false)
+		if rare_evade:
+			_beat = Beat.EVADE
+			_beat_age = 0.0
+			_evade_from = target + Vector2(6.0, 0.0)
+		elif outcome == "Уворот":
+			_projectile.clear()
+		else:
+			_projectile.burst(target, false)
 	match outcome:
 		"Разложено":
 			_accent(_muzzle().lerp(target, _shot_progress), Vector2.LEFT, &"counter")
@@ -854,15 +930,20 @@ func _professor_impact(state: StringName) -> void:
 			_accent(target, Vector2.LEFT, &"force" if magic else &"book")
 			_kick(Vector2(-1, 0.24), 1.0 if magic else 0.82, 1.0 if magic else 0.78)
 
+	if rare_evade:
+		outcome = "Уворот · 2,5%"
 	var detail := "−%d" % damage if damage > 0 else ""
 	var caption := " · ".join(PackedStringArray([outcome, detail])) if not outcome.is_empty() and not detail.is_empty() else outcome + detail
 	_float_feedback(caption, PLAYER_X, GOLD if outcome == "Блок" else (Color("#f3af8c") if damage > 0 else BLUE))
 	_set_meter(_left["hp"], _duel.player_hp, _duel.player_hp_max)
 	_sync_resources(false)
-	if damage > 0 or outcome == "Уворот":
+	if damage > 0 or outcome == "Уворот" or rare_evade:
 		var motion := create_tween().set_trans(Tween.TRANS_QUAD)
-		motion.tween_property(_hero, "position:x", _hero_home.x + shift, 0.075).set_ease(Tween.EASE_OUT)
-		motion.tween_property(_hero, "position:x", _hero_home.x, 0.18).set_ease(Tween.EASE_IN_OUT)
+		var dodge_offset := Vector2(-14.0, 47.0) if rare_evade else Vector2(shift, 0.0)
+		motion.tween_property(_hero, "position", _hero_home + dodge_offset, 0.075).set_ease(Tween.EASE_OUT)
+		if rare_evade:
+			motion.tween_interval(0.15)
+		motion.tween_property(_hero, "position", _hero_home, 0.18).set_ease(Tween.EASE_IN_OUT)
 
 
 func _player_motion(kind: String, event: Dictionary) -> Tween:
@@ -879,12 +960,20 @@ func _player_motion(kind: String, event: Dictionary) -> Tween:
 	else:
 		_hero.modulate = Color("#aee7ff")
 		motion.tween_callback(func() -> void:
+			_beat = Beat.TRAVEL if correct else Beat.FIZZLE
+			_status.text = "СНАРЯД В ПОЛЁТЕ" if correct else "ЗАРЯД РАССЕЯЛСЯ"
+			_beat_age = 0.0
+			_beat_progress = 0.0
 			_accent(launch, Vector2.RIGHT, &"cast" if correct else &"fizzle", 0.83)
 			_kick(Vector2.RIGHT if correct else Vector2.UP, 0.31)
-			if correct:
-				_combat_fx.fire(&"weak" if kind == "weak_force" else &"force", _stage_uv(launch), _stage_uv(target))
+			if not correct:
+				_projectile.clear()
 		)
-		motion.tween_interval(0.18)
+		if correct:
+			motion.tween_method(func(t: float) -> void: _beat_progress = t, 0.0, 1.0, BOLT_TRAVEL).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+		else:
+			motion.tween_interval(0.30)
+
 	motion.tween_callback(func() -> void:
 		if melee:
 			var contact := _stage_uv(target)
@@ -893,6 +982,15 @@ func _player_motion(kind: String, event: Dictionary) -> Tween:
 			var flavor := (&"blade" if melee else &"force") if damage > 0 else &"miss"
 			_accent(target, Vector2.RIGHT, flavor, 0.85 if damage > 0 else 0.65)
 			_kick(Vector2.RIGHT, (0.68 if melee else 0.83) if damage > 0 else 0.28)
+		if not melee and correct:
+			if damage > 0:
+				_projectile.burst(target, false)
+			else:
+				_projectile.clear()
+			_beat = Beat.HIT
+			_beat_hit_strength = 0.82 if damage >= 9 else 0.26
+			_beat_age = 0.0
+			_status.text = "ПОПАДАНИЕ" if damage > 0 else "МИМО"
 		if damage > 0:
 			_set_meter(_right["hp"], _duel.professor_hp, _duel.professor_hp_max)
 			_professor.play(&"hurt")
@@ -900,7 +998,7 @@ func _player_motion(kind: String, event: Dictionary) -> Tween:
 		var caption := "−%d" % damage if damage > 0 else ("Рассеялось" if not correct else "Мимо")
 		_float_feedback(caption, PROFESSOR_X if correct else PLAYER_X, GOLD if melee else BLUE)
 	)
-	motion.tween_property(_hero, "position:x", _hero_home.x, 0.20).set_ease(Tween.EASE_OUT)
+	motion.tween_property(_hero, "position:x", _hero_home.x, 0.46 if not melee and correct else 0.20).set_ease(Tween.EASE_OUT)
 	motion.tween_callback(func() -> void: _hero.modulate = old_modulate)
 	return motion
 
