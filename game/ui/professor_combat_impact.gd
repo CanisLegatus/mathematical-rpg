@@ -20,6 +20,7 @@ const SOUNDS := {
 	&"book": preload("res://assets/sfx/professor-book.wav"),
 	&"blade": preload("res://assets/sfx/professor-blade.wav"),
 	&"block": preload("res://assets/sfx/professor-block.wav"),
+	&"steel_bash": preload("res://assets/sfx/professor-book.wav"),
 	&"force": preload("res://assets/sfx/professor-force.wav"),
 	&"absorb": preload("res://assets/sfx/professor-absorb.wav"),
 	&"reflect": preload("res://assets/sfx/professor-reflect.wav"),
@@ -103,7 +104,8 @@ func _draw() -> void:
 
 func _lifetime(kind: StringName) -> float:
 	match kind:
-		&"book", &"blade", &"block": return 0.38
+		&"book", &"blade", &"block", &"steel_bash": return 0.38
+		&"bone": return 0.49
 		&"dodge", &"miss": return 0.26
 		&"force", &"counter": return 0.54
 		&"absorb": return 0.38
@@ -125,6 +127,8 @@ func _spawn_motes(c: Contact) -> void:
 		&"book": count = 15
 		&"blade": count = 12
 		&"block": count = 12
+		&"steel_bash": count = 16
+		&"bone": count = 8
 		&"force": count = 24
 		&"absorb": count = 16
 		&"reflect": count = 13
@@ -172,6 +176,13 @@ func _spawn_motes(c: Contact) -> void:
 				m.tint = BLOOD_LIGHT if i == 0 or i == 3 else BLOOD
 				m.shard = false
 				fast = _rng.randf_range(235.0, 370.0)
+			&"bone":
+				m.tint = IVORY if i % 3 == 0 else Color("#bcaa91")
+				m.shard = true
+				fast = _rng.randf_range(105.0, 220.0)
+			&"steel_bash":
+				m.tint = SILVER if i % 3 == 0 else AMBER
+				fast *= 1.25
 			&"dust":
 				heading = -c.forward
 				angle = _rng.randf_range(-0.2, 0.2)
@@ -223,6 +234,9 @@ func _draw_contact(c: Contact) -> void:
 			_bloom(p, (10.0 + speed * 14.0) * u, BRASS, alpha * 0.80)
 			_ribbon(p + f * 3.0 * u, f, u * (1.0 + speed * 0.26), alpha, AMBER, false)
 			_ellipse(p, f, (6.0 + speed * 28.0) * u, 0.82, BRASS, alpha * 0.62, 1.2 * u)
+		&"steel_bash":
+			_bloom(p, (12.0 + speed * 14.0) * u, SILVER, alpha * 0.73)
+			_ellipse(p, f, (6.0 + speed * 35.0) * u, 0.56, AMBER, alpha * 0.8, 2.0 * u)
 		&"blade":
 			_bloom(p, (10.0 + speed * 10.0) * u, IVORY, alpha * 0.52)
 			_ribbon(p, f, u * (1.0 + speed * 0.30), alpha, IVORY, true)

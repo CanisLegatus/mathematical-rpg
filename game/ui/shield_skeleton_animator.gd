@@ -1,0 +1,391 @@
+class_name ShieldSkeletonAnimator
+extends Control
+## Painted parts rig. Contact timing, bone impacts and snap-back are visual;
+## turn resolution and world position stay with the combat controller.
+signal impact(state: StringName)
+signal force_released(state: StringName)
+signal finished(state: StringName)
+signal shatter_finished
+
+const PARTS := "res://assets/skeleton_combat/parts.webp"
+const COLUMNS := 4
+const ROWS := 5
+const JAW := 16
+const STEP := 1.0 / 120.0
+const FALL_TIME := 0.90
+const RETURN_TIME := 0.64
+const GRAVITY := 1630.0
+const DURATION := {&"sword": 0.72, &"shield_bash": 0.66, &"blockade": 0.42, &"ram": 0.92, &"hurt": 0.42}
+const CONTACT := {&"sword": 0.35, &"shield_bash": 0.29, &"ram": 0.47}
+# Painter order: cape/behind limbs, pelvis, torso, skull, front arm, held items.
+const ORDER := [3, 10, 11, 6, 7, 8, 9, 2, 1, 0, JAW, 4, 5, 12, 13]
+const HOME := [
+	Vector3(6, -324, -0.07), Vector3(9, -246, -0.12), Vector3(19, -168, 0.06), Vector3(51, -221, -0.03),
+	Vector3(-29, -243, 0.30), Vector3(-56, -208, 0.77), Vector3(42, -239, -0.11), Vector3(37, -202, 0.65),
+	Vector3(-9, -123, -0.07), Vector3(-19, -45, 0.08), Vector3(39, -112, -0.15), Vector3(55, -34, -0.22),
+	Vector3(-100, -244, -0.25), Vector3(-1, -190, -0.13),
+	Vector3(1, -242, 0.13), Vector3(33, -147, -0.11), Vector3(0, -324, -0.07),
+]
+const HEIGHTS := [82.0, 117.0, 83.0, 204.0, 63.0, 78.0, 72.0, 76.0, 100.0, 89.0, 99.0, 86.0,
+	134.0, 113.0, 23.0, 24.0, 20.1]
+const WIDTH_CAP := [80.0, 119.0, 92.0, 144.0, 45.0, 50.0, 57.0, 49.0, 51.0, 65.0, 51.0, 58.0,
+	96.0, 111.0, 39.0, 36.0, 27.0]
+const BONE_GLOW := Color("#b4dbff")
+
+class Fragment:
+	var pos: Vector2
+	var vel: Vector2
+	var angle: float
+	var spin: float
+	var floor_y: float
+	var edge_radius: float
+
+var book_advance := 0.0
+var manual_force_impact := false
+var _sheet: Texture2D
+var _regions: Array[Rect2] = []
+var _sprite_sizes: Array[Vector2] = []
+var _fragments: Array[Fragment] = []
+var _rng := RandomNumberGenerator.new()
+var _state: StringName = &"idle"
+var _time := 0.0
+var _clock := 0.0
+var _pause := 0.0
+var _blocked := false
+var _sent := false
+var _alive := true
+var _breaking := false
+var _returns := true
+var _scatter_sign := 1.0
+var _fracture_time := 0.0
+var _carry := 0.0
+
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_rng.randomize()
+	_sheet = load(PARTS) as Texture2D if ResourceLoader.exists(PARTS) else null
+	if _sheet == null:
+		return
+	var source := _sheet.get_image()
+	var box := source.get_size() / Vector2i(COLUMNS, ROWS)
+	for i in range(HOME.size()):
+		var region := Rect2i(Vector2i(i % COLUMNS, i / COLUMNS) * box, box)
+		var used := source.get_region(region).get_used_rect()
+		if used.has_area():
+			used.position += region.position
+		_regions.append(Rect2(used))
+		var h: float = HEIGHTS[i]
+		var w := h * float(used.size.x) / maxf(1.0, float(used.size.y))
+		if w > WIDTH_CAP[i]:
+			h *= WIDTH_CAP[i] / w
+			w = WIDTH_CAP[i]
+		_sprite_sizes.append(Vector2(w, h))
+
+
+func reset() -> void:
+	_alive = true
+	_breaking = false
+	_fracture_time = 0.0
+	_carry = 0.0
+	_fragments.clear()
+	play(&"idle")
+
+
+func play(state: StringName, hold_at_windup: bool = false) -> void:
+	if state == &"down":
+		_begin_shatter(Vector2.RIGHT, false, 0.20)
+		return
+	_state = state if DURATION.has(state) or state == &"brace" else &"idle"
+	_time = 0.0
+	_pause = 0.0
+	_sent = false
+	_blocked = hold_at_windup
+	queue_redraw()
+
+
+func resume() -> void:
+	_blocked = false
+
+
+func hold_contact(seconds: float) -> void:
+	_pause = maxf(_pause, seconds)
+
+
+func pose_unit() -> float:
+	return maxf(0.01, minf(size.y / 392.0, size.x / 227.0))
+
+
+func pose_origin() -> Vector2:
+	return Vector2(size.x * 0.57, size.y * 0.965)
+
+
+func body_contact() -> Vector2:
+	return pose_origin() + Vector2(0, -235) * pose_unit()
+
+
+func book_displacement() -> float:
+	return -_root_pose().x * pose_unit()
+
+
+func shatter(direction: Vector2, survives: bool) -> void:
+	_begin_shatter(direction, survives, 1.0)
+
+
+func _begin_shatter(direction: Vector2, survives: bool, impulse: float) -> void:
+	if not _alive or _breaking:
+		return
+	_breaking = true
+	_returns = survives
+	_fracture_time = 0.0
+	_carry = 0.0
+	_fragments.clear()
+	_scatter_sign = -1.0 if direction.x < 0.0 else 1.0
+	for i in range(HOME.size()):
+		var p := _part_pose(i)
+		var f := Fragment.new()
+		f.pos = Vector2(p.x, p.y)
+		f.angle = p.z
+		var sway := _rng.randf_range(-75.0, 75.0)
+		var lift := _rng.randf_range(-265.0, -65.0) if i < 8 or i > 11 else _rng.randf_range(-182.0, -108.0)
+		var speed := _rng.randf_range(70.0, 244.0)
+		if i in [12, 13]:
+			speed *= 0.64
+		f.vel = Vector2((_scatter_sign * speed + sway) * impulse, lift * impulse)
+		if impulse < 0.5:
+			f.vel.x += _rng.randf_range(-18.0, 25.0)
+		f.spin = _rng.randf_range(-12.0, 12.0) * lerpf(0.62, 1.0, impulse)
+		f.edge_radius = clampf(_sprite_size(i).x * 0.30, 7.0, 29.0)
+		f.floor_y = -maxf(5.0, minf(26.0, _sprite_size(i).length() * 0.16)) + _rng.randf_range(-4.0, 10.0)
+		_fragments.append(f)
+	play(&"idle")
+
+
+func _simulate_fragments(dt: float) -> void:
+	var scene := get_parent() as Control
+	var unit := pose_unit()
+	var origin_x := position.x + pose_origin().x
+	# Keep the spray in the arena. Bones that reach the side of the scene
+	# ricochet; they do not get teleported back at the start of reassembly.
+	var left_edge := -origin_x / unit if scene != null else -600.0
+	var right_edge := (scene.size.x - origin_x) / unit if scene != null else 600.0
+	for f in _fragments:
+		f.vel.y += GRAVITY * dt
+		f.pos += f.vel * dt
+		f.angle += f.spin * dt
+		f.vel.x *= exp(-1.6 * dt)
+		f.spin *= exp(-1.2 * dt)
+		var lower := left_edge + f.edge_radius
+		var upper := right_edge - f.edge_radius
+		if f.pos.x > upper and f.vel.x > 0.0:
+			f.pos.x = upper
+			f.vel.x *= -0.43
+			f.spin *= -0.58
+		elif f.pos.x < lower and f.vel.x < 0.0:
+			f.pos.x = lower
+			f.vel.x *= -0.43
+			f.spin *= -0.58
+		if f.pos.y >= f.floor_y and f.vel.y > 0.0:
+			f.pos.y = f.floor_y
+			if f.vel.y > 32.0:
+				f.vel.y *= -0.37
+				f.vel.x *= 0.72
+				f.spin *= -0.46
+			else:
+				f.vel.y = 0.0
+				f.vel.x *= exp(-13.0 * dt)
+				f.spin *= exp(-12.0 * dt)
+
+
+func _process(delta: float) -> void:
+	if not is_visible_in_tree() or not _alive:
+		return
+	_clock = fposmod(_clock + delta, 40.0)
+	if _breaking:
+		_fracture_time += delta
+		if _fracture_time < FALL_TIME or not _returns:
+			_carry += minf(0.08, delta)
+			while _carry >= STEP:
+				_simulate_fragments(STEP)
+				_carry -= STEP
+		if _fracture_time >= FALL_TIME + RETURN_TIME:
+			_alive = _returns
+			_breaking = false
+			if _returns:
+				_fragments.clear()
+			shatter_finished.emit()
+		queue_redraw()
+		return
+	if DURATION.has(_state):
+		var effective := maxf(0.0, delta - _pause)
+		_pause = maxf(0.0, _pause - delta)
+		if not (_blocked and _time >= 0.18):
+			_time += effective
+		if not _sent and CONTACT.has(_state) and _time >= CONTACT[_state]:
+			_sent = true
+			impact.emit(_state)
+		if _time >= DURATION[_state]:
+			var previous := _state
+			_state = &"brace" if previous == &"blockade" else &"idle"
+			_time = 0.0
+			finished.emit(previous)
+	queue_redraw()
+
+
+static func _smooth(at: float, left: float, right: float) -> float:
+	return smoothstep(left, right, at)
+
+
+func _root_pose() -> Vector3:
+	var t := _time
+	var advance := clampf(book_advance / pose_unit(), 0.0, 750.0)
+	match _state:
+		&"sword":
+			var load_up := _smooth(t, 0, 0.20) * (1.0 - _smooth(t, 0.23, 0.35))
+			var release := _smooth(t, 0.23, 0.35) * (1.0 - _smooth(t, 0.40, 0.72))
+			return Vector3(23 * load_up - (52.0 + advance * 0.28) * release, 12 * load_up - 23 * release, 0.13 * load_up - 0.17 * release)
+		&"shield_bash":
+			var load_up := _smooth(t, 0, 0.14) * (1.0 - _smooth(t, 0.16, 0.29))
+			var release := _smooth(t, 0.17, 0.29) * (1.0 - _smooth(t, 0.36, 0.66))
+			return Vector3(14 * load_up - (73.0 + advance * 0.35) * release, 23 * load_up - 12 * release, 0.14 * load_up - 0.20 * release)
+		&"blockade", &"brace":
+			var raise := _smooth(t, 0, 0.42) if _state == &"blockade" else 1.0
+			return Vector3(-15 * raise, 22 * raise, -0.16 * raise)
+		&"ram":
+			var wind := 1.0 - _smooth(t, 0.09, 0.21)
+			var surge := _smooth(t, 0.14, 0.47) * (1.0 - _smooth(t, 0.61, 0.92))
+			return Vector3(25 * wind - (104.0 + advance * 0.87) * surge, 22 * wind - 12 * surge, -0.14 * wind - 0.31 * surge)
+		&"hurt":
+			var flinch := _smooth(t, 0, 0.09) * (1.0 - _smooth(t, 0.10, 0.42))
+			return Vector3(25 * flinch, -5 * flinch, 0.21 * flinch)
+	return Vector3.ZERO
+
+
+func _part_pose(i: int) -> Vector3:
+	if i == JAW:
+		var head := _part_pose(0)
+		var jaw := Vector2(head.x, head.y) + Vector2(-5.3, 0.1).rotated(head.z)
+		return Vector3(jaw.x, jaw.y, head.z)
+	var base: Vector3 = HOME[i]
+	var p := Vector2(base.x, base.y)
+	var angle := base.z
+	var root := _root_pose()
+	var amplitude := 1.0 if _state == &"idle" else (0.37 if _state in [&"brace", &"blockade"] else 0.0)
+	var breath := sin(_clock * 2.43) * amplitude
+	var sway := sin(_clock * 1.82) * 2.3 * amplitude
+	if i <= 7 or i >= 12:
+		p += Vector2(sway, breath * 2.4)
+		angle += (0.008 if i == 1 else 0.018) * breath
+	if i in [4, 5, 6, 7, 12, 13]:
+		var blade_arm := i in [4, 5, 12]
+		var shoulder := (Vector2(-28, -267) if blade_arm else Vector2(44, -267)) + Vector2(sway, breath * 2.4)
+		var upper_angle := 0.30 if blade_arm else -0.07
+		var lower_angle := 0.62 if blade_arm else 0.83
+		var blade_angle := -1.13
+		var shield_angle := -0.14
+		if _state == &"sword" and blade_arm:
+			var wind := _smooth(_time, 0.00, 0.20) * (1.0 - _smooth(_time, 0.22, 0.35))
+			var swing := _smooth(_time, 0.21, 0.35) * (1.0 - _smooth(_time, 0.39, 0.72))
+			upper_angle += -2.43 * wind + 0.99 * swing
+			lower_angle += -2.23 * wind + 1.03 * swing
+			blade_angle += 1.38 * wind - 1.30 * swing
+		if _state in [&"shield_bash", &"blockade", &"brace", &"ram"] and not blade_arm:
+			var raised := 1.0
+			if _state == &"shield_bash":
+				raised = _smooth(_time, 0.00, 0.12) * (1.0 - _smooth(_time, 0.38, 0.66))
+			elif _state == &"blockade":
+				raised = _smooth(_time, 0.00, 0.36)
+			elif _state == &"ram":
+				raised = 1.0 - _smooth(_time, 0.62, 0.92)
+			upper_angle += 0.83 * raised
+			lower_angle += 1.27 * raised
+			shield_angle -= 0.27 * raised
+		var elbow := shoulder + Vector2.DOWN.rotated(upper_angle) * 52.0
+		var wrist := elbow + Vector2.DOWN.rotated(lower_angle) * 57.0
+		if i in [4, 6]:
+			p = shoulder.lerp(elbow, 0.48)
+			angle = upper_angle
+		elif i in [5, 7]:
+			p = elbow.lerp(wrist, 0.50)
+			angle = lower_angle
+		elif i == 12:
+			var blade := _sprite_size(12)
+			var grip := Vector2(-blade.x * 0.34, blade.y * 0.35)
+			p = wrist - grip.rotated(blade_angle)
+			angle = blade_angle
+		else:
+			p = wrist + Vector2(16.0, -4.0)
+			angle = shield_angle
+	elif i in [8, 9, 10, 11]:
+		var near := i in [8, 9]
+		var hip := Vector2(-6, -159) if near else Vector2(38, -153)
+		var stride := sin(_time * (28.0 if _state == &"ram" else 14.0)) * clampf(absf(root.x) / 58.0, 0.0, 1.0) * (1.0 if near else -1.0)
+		var thigh := (0.14 if near else -0.11) + 0.34 * stride
+		var calf := (0.02 if near else -0.12) - 0.43 * stride
+		var knee := hip + Vector2.DOWN.rotated(thigh) * 77.0
+		var ankle := knee + Vector2.DOWN.rotated(calf) * (79.0 if near else 74.0)
+		if i in [8, 10]:
+			p = hip.lerp(knee, 0.48)
+			angle = thigh
+		else:
+			p = knee.lerp(ankle, 0.49)
+			angle = calf
+	if i == 3:
+		angle += absf(root.x) * 0.0015
+		p.x += absf(root.x) * 0.085
+	var pivot := Vector2(11, -122)
+	p = pivot + (p - pivot).rotated(root.z) + Vector2(root.x, root.y)
+	return Vector3(p.x, p.y, angle + root.z)
+
+func _sprite_size(i: int) -> Vector2:
+	return _sprite_sizes[i] if i < _sprite_sizes.size() else Vector2(30, 60)
+
+
+func _draw_piece(i: int, p: Vector2, angle: float, alpha := 1.0) -> void:
+	if _sheet == null or i >= _regions.size() or not _regions[i].has_area() or alpha <= 0.01:
+		return
+	var unit := pose_unit()
+	var extent := _sprite_size(i) * unit
+	draw_set_transform(pose_origin() + p * unit, angle)
+	draw_texture_rect_region(_sheet, Rect2(-extent * 0.5, extent), _regions[i], Color(1, 1, 1, alpha))
+
+
+func _draw() -> void:
+	if not _alive:
+		for i in ORDER + [14, 15]:
+			if i < _fragments.size():
+				var settled: Fragment = _fragments[i]
+				_draw_piece(i, settled.pos, settled.angle)
+		draw_set_transform(Vector2.ZERO)
+		return
+	if _breaking:
+		var r := _smooth(_fracture_time, FALL_TIME, FALL_TIME + RETURN_TIME) if _returns else 0.0
+		draw_set_transform(Vector2.ZERO)
+		var u := pose_unit()
+		for i in ORDER + [14, 15]:
+			if i >= _fragments.size():
+				continue
+			var f: Fragment = _fragments[i]
+			var home := _part_pose(i)
+			var to := Vector2(home.x, home.y)
+			var at := f.pos.lerp(to, r)
+			if _returns and r > 0.0:
+				at.y -= sin(r * PI) * (22.0 + float(i % 5) * 6.0)
+				var tail := f.pos.lerp(to, maxf(0.0, r - 0.15))
+				draw_set_transform(Vector2.ZERO)
+				draw_line(pose_origin() + tail * u, pose_origin() + at * u,
+					Color(BONE_GLOW, 0.21 * sin(r * PI)), maxf(1.0, 2.1 * u), true)
+			var alpha := 1.0 - _smooth(r, 0.60, 1.0) if i in [14, 15] else 1.0
+			_draw_piece(i, at, lerp_angle(f.angle, home.z, r), alpha)
+	else:
+		var u := pose_unit()
+		var base := pose_origin() + Vector2(_root_pose().x * 0.86 * u, -3.0 * u)
+		var points := PackedVector2Array()
+		for index in range(24):
+			var a := TAU * float(index) / 24.0
+			points.append(base + Vector2(cos(a) * 71.0, sin(a) * 13.0) * u)
+		draw_colored_polygon(points, Color(0.008, 0.012, 0.018, 0.36))
+		for i in ORDER:
+			var p := _part_pose(i)
+			_draw_piece(i, Vector2(p.x, p.y), p.z)
+	draw_set_transform(Vector2.ZERO)

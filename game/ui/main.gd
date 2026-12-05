@@ -536,7 +536,7 @@ func _finish_door_strike() -> void:
 	if not _door_strike_pending:
 		return
 	_door_strike_pending = false
-	if _turns != null and _turns.phase == TurnSystem.Phase.COMBAT and _turns.combat.quick \
+	if _turns != null and _turns.phase == TurnSystem.Phase.COMBAT and _turns.combat != null and _turns.combat.quick \
 			and _turns.combat.trial != null:
 		# The timer must not count the charge while the keypad is hidden.
 		_turns.combat.trial.started_ms = Time.get_ticks_msec()
@@ -613,6 +613,13 @@ func _close_professor_overlay() -> void:
 func _professor_return() -> void:
 	_professor_arena.hide()
 	_professor_dialogue.hide()
+	if _turns != null and _turns.skeleton_duel != null:
+		var gained := _turns.finish_skeleton_duel(Time.get_ticks_msec())
+		_feedback = "Скелет повержен · +%d опыта" % gained if gained > 0 else ""
+		_refresh()
+		_show_toast(_feedback)
+		_queue_save()
+		return
 	_refresh()
 
 
@@ -831,7 +838,7 @@ func _begin_world(world: WorldState, count: int) -> void:
 	_preview_biome = -1
 	_seed_input.release_focus()
 	_seed_input.text = ""
-	_turns = TurnSystem.new(world, ARITHMETIC)
+	_turns = TurnSystem.new(world, ARITHMETIC, true)
 	_turns.turn_count = count
 	_feedback = ""
 	_menu.hide()
@@ -896,7 +903,7 @@ func _move(direction: Vector2i) -> void:
 
 
 func _choose(action: CombatSystem.Action) -> void:
-	if _turns != null and _turns.phase == TurnSystem.Phase.COMBAT and _turns.combat.choose(action, Time.get_ticks_msec()):
+	if _turns != null and _turns.phase == TurnSystem.Phase.COMBAT and _turns.combat != null and _turns.combat.choose(action, Time.get_ticks_msec()):
 		var labels: PackedStringArray = ["Обычная атака", "Мощная атака", "Защита"]
 		_battle.present(_turns.combat, _turns.world.player, labels[action])
 
@@ -968,6 +975,14 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 			world.floor_number, player.level, _turns.turn_count, world.seed_value
 		]
 		_menu.show()
+		return
+	if _turns.skeleton_duel != null:
+		_battle.dismiss()
+		if not _door_strike_pending:
+			_reset_route_motion()
+			_dungeon_view.set_input_enabled(false)
+			_game.hide()
+			_professor_arena.present(_turns.skeleton_duel)
 		return
 	var full_combat: bool = not _door_strike_pending and _turns.phase == TurnSystem.Phase.COMBAT and not _turns.combat.quick
 	_game.visible = not full_combat
@@ -1104,7 +1119,7 @@ func _combat_key(key: InputEventKey) -> void:
 	elif key.keycode >= KEY_KP_0 and key.keycode <= KEY_KP_9:
 		digit = key.keycode - KEY_KP_0
 	if digit >= 0:
-		if _turns.combat.trial != null:
+		if _turns.combat != null and _turns.combat.trial != null:
 			_battle.append_digit(str(digit))
 		elif digit in [1, 2, 3]:
 			_choose(BattleView.ACTIONS[digit - 1])

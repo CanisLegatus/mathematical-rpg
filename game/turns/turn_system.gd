@@ -7,14 +7,17 @@ var world: WorldState
 var phase: Phase = Phase.PLAYER
 var turn_count: int = 0
 var combat: CombatSystem
+var skeleton_duel: ShieldSkeletonDuel
+var _cinematic_encounters := false
 var _math: MathEngine
 var _enemy_cursor: int = 0
 var _attacked_by_player: EnemyState
 var _using_stairs: bool = false
 
 
-func _init(state: WorldState, arithmetic: MathSettings) -> void:
+func _init(state: WorldState, arithmetic: MathSettings, cinematic_encounters := false) -> void:
 	world = state
+	_cinematic_encounters = cinematic_encounters
 	_math = MathEngine.new(world.seed_value ^ 0x34d2f619, arithmetic)
 
 
@@ -108,7 +111,7 @@ func _spend_action_turn(now_ms: int) -> void:
 
 
 func answer(input: String, now_ms: int) -> CombatSystem.Round:
-	if phase != Phase.COMBAT:
+	if phase != Phase.COMBAT or combat == null:
 		return null
 	var round_result: CombatSystem.Round = combat.resolve(input, now_ms)
 	match combat.status:
@@ -122,9 +125,44 @@ func answer(input: String, now_ms: int) -> CombatSystem.Round:
 
 func _begin_combat(enemy: EnemyState, now_ms: int) -> void:
 	phase = Phase.COMBAT
+	# Other biomes retain their existing opponents; the first cinematic enemy
+	# belongs to the classic dungeon, not every faction sharing base stats.
+	if _cinematic_encounters and world.map.biome == RoomCatalog.Biome.STARTER \
+			and enemy.profile in [world.regular_profile, world.elite_profile]:
+		combat = null
+		enemy.behavior = EnemyState.Behavior.FIGHT
+		# Old saves may still contain the original nine-HP skeleton. Preserve
+		# the health fraction while giving the shielded archetype room to act.
+		var minimum_hp := 30 + 3 * maxi(enemy.level - 1, 0)
+		if enemy.max_hp < minimum_hp:
+			enemy.hp = maxi(1, roundi(float(enemy.hp) / maxi(1, enemy.max_hp) * minimum_hp))
+			enemy.max_hp = minimum_hp
+		var seed_value := world.seed_value ^ (turn_count * 0x31a72) ^ (enemy.cell.x * 139 + enemy.cell.y * 2197)
+		skeleton_duel = ShieldSkeletonDuel.new(world.player, enemy, seed_value)
+		return
+	skeleton_duel = null
 	combat = CombatSystem.new(world.player, enemy, world.balance, _math)
 	if combat.quick:
 		combat.choose(CombatSystem.Action.ATTACK, now_ms)
+
+
+func finish_skeleton_duel(now_ms: int) -> int:
+	if skeleton_duel == null or phase != Phase.COMBAT:
+		return -1
+	var duel := skeleton_duel
+	if duel.phase not in [ProfessorDuel.Phase.VICTORY, ProfessorDuel.Phase.DEFEAT]:
+		return -1
+	var enemy := duel.enemy_state
+	world.player.hp = duel.player_hp
+	enemy.hp = duel.professor_hp
+	skeleton_duel = null
+	if duel.phase == ProfessorDuel.Phase.DEFEAT:
+		phase = Phase.FINISHED
+		return 0
+	enemy.behavior = EnemyState.Behavior.DEAD
+	ProgressionSystem.award(world.player, enemy.experience, world.balance)
+	_advance_enemies(now_ms)
+	return enemy.experience
 
 
 func _advance_enemies(now_ms: int) -> void:
