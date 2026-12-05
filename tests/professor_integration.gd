@@ -20,7 +20,7 @@ func _run() -> void:
 	if not args.is_empty() and DisplayServer.get_name() != "headless":
 		_out = args[0]
 		DirAccess.make_dir_recursive_absolute(_out)
-	root.size = Vector2i(444, 888)
+	root.size = Vector2i(888, 444) if args.has("landscape") else Vector2i(444, 888)
 	var game := (load("res://game/ui/main.tscn") as PackedScene).instantiate()
 	game._save_path = "user://professor-integration-%d.save" % Time.get_ticks_usec()
 	root.add_child(game)
@@ -67,13 +67,45 @@ func _run() -> void:
 	await create_timer(0.55).timeout
 	await _save_frame("04-zaklinanie.png")
 	arena._buttons[ProfessorDuel.Action.COUNTER].pressed.emit()
-	_check(duel.phase == ProfessorDuel.Phase.QUESTION and arena._question_box.is_visible_in_tree(),
-		"Mathematical defence opens a separate question, no timer")
+	_check(duel.phase == ProfessorDuel.Phase.QUESTION and arena._deadline_ms < 0,
+		"The timer does not run during the release animation")
+	await _until(func() -> bool: return arena._deadline_ms >= 0)
+	_check(arena._question_box.is_visible_in_tree() and arena._shot == ProfessorArena.Shot.SLOW,
+		"Question appears only after the actual projectile is launched")
+	var start_position := arena._shot_progress
+	await create_timer(0.35).timeout
+	_check(arena._shot_progress > start_position and arena._shot_progress < 0.6
+		and arena._scene.scale.x >= 1.45 and arena._clock_bar.value < 1.0,
+		"The projectile moves in slow motion and the real clock counts down inside the camera move")
+	_check(is_equal_approx(Engine.time_scale, 1.0), "Screen effects do not slow the real clock")
 	await _save_frame("05-kontrpriem.png")
 	var hp_before_counter := duel.player_hp
-	arena._send_answer(str(duel._answer_value))
+	var keypad := arena._question_box.get_child(-1) as GridContainer
+	for digit: String in str(duel._answer_value):
+		for child: Button in keypad.get_children():
+			if child.text == ("−" if digit == "-" else digit):
+				child.pressed.emit()
+				break
+	_check(arena._answer.text == str(duel._answer_value), "Phone keypad enters the integer with no OS keyboard")
+	arena._send.pressed.emit()
+	await _until(func() -> bool: return arena._shot == ProfessorArena.Shot.RECOVER)
+	_check(&"cast" in _strikes and duel.player_hp == hp_before_counter and arena._shot_progress < 1.0,
+		"A correct answer visibly shatters the projectile before contact with no HP loss")
+	await _save_frame("06-razbito.png")
 	await _until(func() -> bool: return not arena._playing)
-	_check(&"cast" in _strikes and duel.player_hp == hp_before_counter, "A right answer counters the animated mathematical attack")
+	_check(arena._scene.scale.is_equal_approx(Vector2.ONE), "Camera returns to wide view after the impact")
+	arena._buttons[ProfessorDuel.Action.BLOCK].pressed.emit()
+	await _until(func() -> bool: return not arena._playing)
+	arena._buttons[ProfessorDuel.Action.COUNTER].pressed.emit()
+	await _until(func() -> bool: return arena._deadline_ms >= 0)
+	var timeout_before := duel.player_hp
+	# Keep this integration fast: rules cover the full budget and this advances to the real deadline boundary.
+	arena._deadline_ms = Time.get_ticks_msec() + 220
+	await _until(func() -> bool: return arena._shot == ProfessorArena.Shot.RECOVER)
+	_check(duel.player_hp < timeout_before and arena._shot_progress == 1.0 and duel.last_message.contains("Время"),
+		"An actual UI timeout hits the hero and gives the answer feedback")
+	await _save_frame("07-udar.png")
+	await _until(func() -> bool: return not arena._playing)
 	arena._exit.pressed.emit()
 	_check(not arena.visible and game._game.visible and game._dungeon_view._input_enabled,
 		"Leaving sparring restores field controls")

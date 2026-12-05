@@ -39,8 +39,9 @@ func _review() -> void:
 		and not duel.can_choose(ProfessorDuel.Action.BLOCK), "Full magic telegraph offers only desperate conventional evasion")
 	var hp := duel.player_hp
 	_check(duel.choose(ProfessorDuel.Action.COUNTER) and duel.phase == ProfessorDuel.Phase.QUESTION
-		and duel.question_options.size() == 4 and not duel.can_choose(ProfessorDuel.Action.STRIKE),
-		"Counter starts one question and locks the other actions")
+		and duel.question_options.is_empty() and duel.question_duration_ms == 8000
+		and not duel.can_choose(ProfessorDuel.Action.STRIKE),
+		"Counter starts a timed open-answer question and locks the other actions")
 	_check(not duel.answer("  ") and not duel.answer("text") and duel.player_hp == hp and duel.player_calc == mana,
 		"Non-numeric input does not commit the answer")
 	_check(duel.answer(str(duel._answer_value)) and duel.player_hp == hp and duel.player_calc == mana
@@ -67,8 +68,9 @@ func _review() -> void:
 	spell.choose(ProfessorDuel.Action.CAST)
 	var normal := spell.question_prompt
 	var correct := spell._answer_value
-	_check(spell.player_calc == mana and not normal.is_empty() and spell.question_options.has(str(correct)),
-		"Spell does not spend charge before answer, and presents the correct option")
+	_check(spell.player_calc == mana and not normal.is_empty() and spell.question_options.is_empty()
+		and spell.question_duration_ms == 8000,
+		"Spell does not spend charge before answer and never shows the solution among choices")
 	spell.answer(str(correct))
 	var full_damage: int = spell.last_exchange[0]["damage"]
 	_check(full_damage >= 10 and spell.player_calc == mana - 2 and spell.last_exchange[0]["knockback"],
@@ -80,8 +82,9 @@ func _review() -> void:
 	_check(spell.player_calc == 0 and spell.professor_hp == hp
 		and spell.last_message.contains(str(correct)), "Wrong math still costs the charge, discloses correct answer, and deals no damage")
 	spell.choose(ProfessorDuel.Action.CAST)
-	_check(spell.question_prompt.contains("(") and spell.question_prompt.contains("×"),
-		"Emergency cast is a genuinely two-step expression")
+	_check(spell.question_prompt.contains("(x +") and spell.question_prompt.contains("×")
+		and spell.question_duration_ms == 12000,
+		"Emergency cast requires an equation and gives twelve seconds")
 	spell.answer(str(spell._answer_value))
 	_check(spell.weak_cast_used and spell.last_exchange[0]["kind"] == "weak_force"
 		and int(spell.last_exchange[0]["damage"]) < full_damage
@@ -119,7 +122,7 @@ func _review() -> void:
 		var replay := _new(seed)
 		_check(first.choose(ProfessorDuel.Action.CAST) and replay.choose(ProfessorDuel.Action.CAST)
 			and first.question_prompt == replay.question_prompt
-			and first.question_options == replay.question_options, "Question generation replays fixed seeds")
+			and first.question_duration_ms == replay.question_duration_ms, "Question generation replays fixed seeds")
 		first.answer(str(first._answer_value))
 		replay.answer(str(replay._answer_value))
 		_check(first.last_exchange == replay.last_exchange and first.last_message == replay.last_message, "Exchanges replay fixed seeds")
@@ -131,3 +134,81 @@ func _review() -> void:
 	adept.choose(ProfessorDuel.Action.CAST)
 	_check(adept.player_calc_max > standard.player_calc_max and adept.player_stamina_max > standard.player_stamina_max
 		and adept.question_prompt == standard.question_prompt, "Resource stats do not raise educational difficulty")
+
+
+	_question_deadlines()
+	_question_math()
+
+
+func _question_deadlines() -> void:
+	var late_cast := _new()
+	var start_calc := late_cast.player_calc
+	var enemy_hp := late_cast.professor_hp
+	_check(not late_cast.expire_question(), "Cannot expire when there is no question")
+	late_cast.choose(ProfessorDuel.Action.CAST)
+	var solution := late_cast._answer_value
+	_check(late_cast.expire_question() and late_cast.player_calc == start_calc - ProfessorDuel.FORCE_COST
+		and late_cast.professor_hp == enemy_hp and late_cast.last_exchange[0]["timed_out"],
+		"Expired cast spends one charge, does no damage and records timeout")
+	_check(late_cast.last_message.contains("Время вышло") and late_cast.last_message.contains(str(solution)),
+		"Timeout explains both the cause and the solution")
+	_check(late_cast.question_duration_ms == 0 and late_cast.question_prompt.is_empty()
+		and not late_cast.answer(str(solution)) and not late_cast.expire_question(),
+		"Answer rejected after expiry and duplicate expiry has no effect")
+
+	for timeout in [false, true]:
+		var failed := _new()
+		failed.choose(ProfessorDuel.Action.BLOCK)
+		failed.choose(ProfessorDuel.Action.COUNTER)
+		var hp := failed.player_hp
+		var mana := failed.player_calc
+		var applied := failed.expire_question() if timeout else failed.answer(str(failed._answer_value + 1))
+		_check(applied and failed.last_exchange[1]["timed_out"] == timeout and failed.last_exchange[0]["damage"] == 13
+			and failed.player_hp == hp - 13 and failed.player_calc == mana and failed.professor_calc == 2,
+			"Both a wrong counter and an expired counter let one full hit through without costing player mana")
+
+	var emergency := _new()
+	emergency.player_calc = 0
+	emergency.choose(ProfessorDuel.Action.CAST)
+	_check(emergency.expire_question() and emergency.weak_cast_used and emergency.player_calc == 0
+		and not emergency.can_choose(ProfessorDuel.Action.CAST),
+		"Timed-out emergency cast still consumes the single desperate attempt")
+
+
+func _question_math() -> void:
+	var negative_count := 0
+	var seen: Dictionary = {}
+	for rank in [2, 8]:
+		for seed in range(64):
+			var duel := ProfessorDuel.new(PlayerState.new(BALANCE), seed, 1, rank)
+			duel.choose(ProfessorDuel.Action.CAST)
+			var formula := duel.question_prompt.trim_suffix(" = ?")
+			var operations := formula.count("+") + formula.count("−") + formula.count("×") + formula.count("÷")
+			_check(operations >= 3 and duel._answer_value == _evaluate(formula),
+				"Generated mental arithmetic requires multiple steps and its answer matches an independent evaluator")
+			seen[formula] = true
+			if duel._answer_value < 0:
+				negative_count += 1
+				var minus := str(duel._answer_value).replace("-", "−")
+				_check(duel.answer(minus) and duel.last_exchange[0]["correct"],
+					"Unicode minus from the keypad is accepted")
+			else:
+				duel.answer(str(duel._answer_value))
+			var emergency := ProfessorDuel.new(PlayerState.new(BALANCE), seed, 1, rank)
+			emergency.player_calc = 0
+			emergency.choose(ProfessorDuel.Action.CAST)
+			var parts := emergency.question_prompt.split(" = ")
+			var expected := emergency._answer_value
+			_check(parts.size() == 2 and _evaluate(parts[0].replace("x", str(expected))) == parts[1].to_int()
+				and _evaluate(parts[0].replace("x", str(expected + 1))) != parts[1].to_int(),
+				"The emergency equation has the stated root and rejects a neighbor")
+	_check(negative_count > 0 and seen.size() > 90, "Advanced questions include negatives and the generator has variety")
+
+
+func _evaluate(formula: String) -> int:
+	var evaluation := Expression.new()
+	var ascii := formula.replace("×", "*").replace("−", "-").replace("÷", "/")
+	if evaluation.parse(ascii) != OK:
+		return -99999
+	var result: Variant = evaluation.execute([], null, false)
+	return -99999 if evaluation.has_execute_failed() else int(result)

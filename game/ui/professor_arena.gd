@@ -17,10 +17,34 @@ const PROFESSOR_X := 0.815
 const FEEDBACK_LIFETIME := 1.75
 const STAMINA_COLOR := Color("#b5ce83")
 const MAGIC_COLOR := Color("#78bdf5")
+const URGENT := Color("#ff775c")
+const FAST_FLIGHT := 0.19
+const SLOW_IN := 0.16
+const ZOOM_OUT := 0.33
+enum Shot { NONE, WINDUP, SLOW, FINISH, RECOVER }
 
 var _duel: ProfessorDuel
 var _root: VBoxContainer
 var _stage: Control
+var _scene: Control
+var _projectile: ProfessorProjectile
+var _zoom_veil: ColorRect
+var _shot := Shot.NONE
+var _shot_age := 0.0
+var _shot_progress := 0.0
+var _shot_result := false
+var _shot_start := 0.0
+var _shot_end := 1.0
+var _arrival := false
+var _normal_flight := -1.0
+var _normal_strength := 1.0
+var _question_action := -1
+var _deadline_ms := -1
+var _clock_bar: ProgressBar
+var _clock_readout: Label
+var _clock_fill: StyleBoxFlat
+var _send: Button
+var _keypad_grid: GridContainer
 var _artwork: TextureRect
 var _combat_fx: ProfessorArenaFX
 var _actions_panel: PanelContainer
@@ -32,7 +56,6 @@ var _buttons: Dictionary = {}
 var _action_grid: GridContainer
 var _question_box: VBoxContainer
 var _question: Label
-var _answer_options: GridContainer
 var _answer: LineEdit
 var _result: Label
 var _exit: Button
@@ -136,25 +159,47 @@ func _ready() -> void:
 	_question.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_question.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_question_box.add_child(_question)
-	_answer_options = GridContainer.new()
-	_answer_options.columns = 4
-	_answer_options.add_theme_constant_override("h_separation", 5)
-	_answer_options.add_theme_constant_override("v_separation", 5)
-	_question_box.add_child(_answer_options)
+	var clock_row := HBoxContainer.new()
+	clock_row.add_theme_constant_override("separation", 9)
+	_question_box.add_child(clock_row)
+	_clock_bar = DungeonStyle.bar(MAGIC_COLOR, 9)
+	_clock_bar.max_value = 1.0
+	_clock_bar.step = 0.0
+	_clock_bar.size_flags_horizontal = SIZE_EXPAND_FILL
+	_clock_bar.size_flags_vertical = SIZE_SHRINK_CENTER
+	_clock_fill = _clock_bar.get_theme_stylebox("fill") as StyleBoxFlat
+	clock_row.add_child(_clock_bar)
+	_clock_readout = DungeonStyle.label("", 15, MAGIC_COLOR, true)
+	_clock_readout.custom_minimum_size.x = 50
+	_clock_readout.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	clock_row.add_child(_clock_readout)
+
 	var input_row := HBoxContainer.new()
 	input_row.add_theme_constant_override("separation", 6)
 	_question_box.add_child(input_row)
 	_answer = LineEdit.new()
-	_answer.placeholder_text = "Введи ответ"
-	_answer.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
+	_answer.placeholder_text = "Ответ"
+	_answer.virtual_keyboard_enabled = false
 	_answer.size_flags_horizontal = SIZE_EXPAND_FILL
-	_answer.custom_minimum_size.y = 43
-	_answer.max_length = 12
+	_answer.custom_minimum_size.y = 42
+	_answer.max_length = 9
+	_answer.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_answer.text_submitted.connect(_send_answer)
 	input_row.add_child(_answer)
-	var send := _button("Ответить", BLUE)
-	send.pressed.connect(func() -> void: _send_answer(_answer.text))
-	input_row.add_child(send)
+	_send = _button("Ответить", BLUE)
+	_send.pressed.connect(func() -> void: _send_answer(_answer.text))
+	input_row.add_child(_send)
+	_keypad_grid = GridContainer.new()
+	_keypad_grid.columns = 4
+	_keypad_grid.add_theme_constant_override("h_separation", 5)
+	_keypad_grid.add_theme_constant_override("v_separation", 5)
+	_question_box.add_child(_keypad_grid)
+	for mark in ["1", "2", "3", "⌫", "4", "5", "6", "−", "7", "8", "9", "0"]:
+		var key := _button(mark, BLUE if mark.is_valid_int() else MUTED)
+		key.focus_mode = FOCUS_NONE
+		key.size_flags_horizontal = SIZE_EXPAND_FILL
+		key.pressed.connect(_keypad.bind(mark))
+		_keypad_grid.add_child(key)
 	_exit = _button("Остановить спарринг", GOLD)
 	_exit.pressed.connect(_leave)
 	controls.add_child(_exit)
@@ -163,27 +208,51 @@ func _ready() -> void:
 
 
 func _build_stage() -> void:
+	_scene = Control.new()
+	_scene.mouse_filter = MOUSE_FILTER_IGNORE
+	_stage.add_child(_scene)
 	_artwork = DungeonStyle.image_rect(_load_art(BG, "res://assets/backdrop.png"), false)
 	_artwork.stretch_mode = TextureRect.STRETCH_SCALE
-	_stage.add_child(_artwork)
+	_scene.add_child(_artwork)
 	var shade := DungeonStyle.shade(Color(0.06, 0.09, 0.12, 0.14))
-	_stage.add_child(shade)
+	_scene.add_child(shade)
 	shade.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_player_shadow = _shadow()
-	_stage.add_child(_player_shadow)
+	_scene.add_child(_player_shadow)
 	_hero = DungeonStyle.image_rect(_load_art(HERO, "res://assets/hero.png"), false)
-	_stage.add_child(_hero)
+	_scene.add_child(_hero)
 	_professor = ProfessorAnimator.new()
 	_professor.mouse_filter = MOUSE_FILTER_IGNORE
-	_stage.add_child(_professor)
+	_scene.add_child(_professor)
 	_professor.impact.connect(_professor_impact)
+	_professor.force_released.connect(_force_released)
 	_combat_fx = ProfessorArenaFX.new()
-	_stage.add_child(_combat_fx)
+	_scene.add_child(_combat_fx)
 	_combat_fx.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_projectile = ProfessorProjectile.new()
+	_scene.add_child(_projectile)
+	_projectile.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_feedback = Control.new()
 	_feedback.mouse_filter = MOUSE_FILTER_IGNORE
-	_stage.add_child(_feedback)
+	_scene.add_child(_feedback)
 	_feedback.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_zoom_veil = DungeonStyle.shade(Color.WHITE)
+	_stage.add_child(_zoom_veil)
+	_zoom_veil.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	var veil_shader := Shader.new()
+	veil_shader.code = """
+shader_type canvas_item;
+uniform float tension : hint_range(0.0, 1.0) = 0.0;
+void fragment() {
+	vec2 p = (UV - vec2(0.48, 0.52)) * vec2(1.0, 0.84);
+	float edge = smoothstep(0.28, 0.68, length(p));
+	float bars = max(1.0 - smoothstep(0.014, 0.043, UV.y), smoothstep(0.957, 0.986, UV.y));
+	COLOR = vec4(vec3(0.027, 0.048, 0.082), max(edge * 0.87, bars * 0.62) * tension);
+}
+"""
+	var veil_material := ShaderMaterial.new()
+	veil_material.shader = veil_shader
+	_zoom_veil.material = veil_material
 	_stage.resized.connect(_layout_stage)
 	_layout_stage()
 
@@ -226,6 +295,7 @@ func _layout_stage() -> void:
 		return
 	var w := _stage.size.x
 	var h := _stage.size.y
+	_scene.size = _stage.size
 	var floor_y := h * 0.88
 	var art_size := _artwork.texture.get_size()
 	_artwork.size = art_size * maxf(w / art_size.x, h / art_size.y)
@@ -244,7 +314,6 @@ func _layout_stage() -> void:
 	_player_shadow.position = Vector2(player_x, floor_y)
 	var target := _hero_contact()
 	_professor.book_advance = maxf(0.0, professor_x - target.x - 247.0 * _professor.pose_unit())
-	_professor.force_target = target - _professor.position
 
 
 func _hero_contact() -> Vector2:
@@ -350,6 +419,7 @@ func present(duel: ProfessorDuel) -> void:
 	_duel = duel
 	_answer.clear()
 	_clear_feedback()
+	_reset_shot()
 	_held = &""
 	show()
 	_update()
@@ -360,6 +430,8 @@ func _update() -> void:
 	var choosing := _duel.phase == ProfessorDuel.Phase.CHOOSE and not _playing
 	var question := _duel.phase == ProfessorDuel.Phase.QUESTION and not _playing
 	var ended := _is_finished() and not _playing
+	var composing := question or _shot in [Shot.FINISH, Shot.RECOVER]
+	var accepting := question and _deadline_ms >= 0
 	if not _playing:
 		_round.text = "ХОД %02d" % _duel.round_number
 		_set_meter(_left["hp"], _duel.player_hp, _duel.player_hp_max)
@@ -369,7 +441,7 @@ func _update() -> void:
 		_result.text = OPENING if _duel.round_number == 1 and _duel.phase == ProfessorDuel.Phase.CHOOSE else _duel.last_message
 	_status.text = _status_text()
 	_status.add_theme_color_override("font_color", BLUE if question or _duel.intent in [ProfessorDuel.Intent.FORCE, ProfessorDuel.Intent.WEAK_FORCE] and not ended else GOLD)
-	_action_grid.visible = not question and not ended
+	_action_grid.visible = not composing and not ended
 	for action: int in _buttons:
 		_buttons[action].disabled = not choosing or not _duel.can_choose(action)
 	var cast: Button = _buttons[ProfessorDuel.Action.CAST]
@@ -377,21 +449,18 @@ func _update() -> void:
 	var dodge: Button = _buttons[ProfessorDuel.Action.DODGE]
 	dodge.text = "Уворот 2,5%" if _duel.intent == ProfessorDuel.Intent.FORCE and not _playing else "Уворот"
 	dodge.tooltip_text = "Текущий шанс уворота: %.1f%%" % (_duel.dodge_chance() * 100.0)
-	_question_box.visible = question
+	_question_box.visible = composing
+	_question_box.modulate.a = 0.0 if _shot == Shot.WINDUP else 1.0
+	_answer.editable = accepting
+	_send.disabled = not accepting
+	for key: Button in _keypad_grid.get_children():
+		key.disabled = not accepting
+	_result.visible = not composing
 	if question:
 		_question.text = _duel.question_prompt
-		for option in _answer_options.get_children():
-			_answer_options.remove_child(option)
-			option.queue_free()
-		for value: String in _duel.question_options:
-			var option := _button(value, BLUE)
-			option.size_flags_horizontal = SIZE_EXPAND_FILL
-			option.pressed.connect(_send_answer.bind(value))
-			_answer_options.add_child(option)
-			_scale_chrome(option, _chrome_scale)
-		_answer_options.visible = not _duel.question_options.is_empty()
 	_exit.text = "Вернуться к заставе" if ended else "Остановить спарринг"
 	_exit.disabled = _playing
+	_exit.visible = not composing
 
 
 func _sync_resources(player: bool) -> void:
@@ -419,7 +488,9 @@ func _status_text() -> String:
 	if _duel.phase == ProfessorDuel.Phase.DEFEAT:
 		return "Профессор остановил бой"
 	if _duel.phase == ProfessorDuel.Phase.QUESTION:
-		return "Математика · выбери или введи ответ"
+		if _question_action == ProfessorDuel.Action.COUNTER:
+			return "Формула летит" if _shot == Shot.WINDUP else "КОНТРПРИЁМ"
+		return "ИСЧИСЛЕНИЕ"
 	match _duel.intent:
 		ProfessorDuel.Intent.BOOK:
 			return "Поднимает книгу · физический удар"
@@ -438,21 +509,184 @@ func _is_finished() -> bool:
 func _action(action: int) -> void:
 	if _duel == null or _playing or not _duel.choose(action):
 		return
-	if _duel.phase == ProfessorDuel.Phase.QUESTION:
-		_answer.clear()
-		_update()
-	else:
+	if _duel.phase != ProfessorDuel.Phase.QUESTION:
 		_play_exchange()
+		return
+	_question_action = action
+	_answer.clear()
+	if action == ProfessorDuel.Action.COUNTER:
+		_shot = Shot.WINDUP
+		_shot_age = 0.0
+		_professor.manual_force_impact = true
+		if _held == &"cast":
+			_professor.resume()
+		else:
+			_professor.play(&"cast")
+	else:
+		_begin_deadline()
+	_update()
+	_focus_answer()
+
+
+func _focus_answer() -> void:
+	if _deadline_ms >= 0 and not OS.has_feature("mobile"):
+		_answer.grab_focus()
+
+
+func _keypad(mark: String) -> void:
+	if _deadline_ms < 0:
+		return
+	if mark == "⌫":
+		_answer.text = _answer.text.left(_answer.text.length() - 1) if not _answer.text.is_empty() else ""
+	elif mark == "−":
+		if _answer.text.begins_with("-") or _answer.text.begins_with("−"):
+			_answer.text = _answer.text.substr(1)
+		else:
+			_answer.text = "-" + _answer.text
+	elif _answer.text.length() < _answer.max_length:
+		_answer.text += mark
+	_answer.caret_column = _answer.text.length()
+	_answer.remove_theme_color_override("font_color")
+
+
+func _begin_deadline() -> void:
+	_deadline_ms = Time.get_ticks_msec() + _duel.question_duration_ms
+	_answer.remove_theme_color_override("font_color")
+	_update_clock(_duel.question_duration_ms)
+
+
+func _update_clock(remaining_ms: int) -> void:
+	var ratio := clampf(float(remaining_ms) / maxf(1.0, _duel.question_duration_ms), 0.0, 1.0)
+	var tone := MAGIC_COLOR.lerp(URGENT, smoothstep(0.0, 0.83, 1.0 - ratio))
+	_clock_bar.value = ratio
+	_clock_fill.bg_color = tone
+	_clock_readout.text = "%.1f с" % (ceilf(float(maxi(0, remaining_ms)) / 100.0) / 10.0)
+	_clock_readout.add_theme_color_override("font_color", tone)
 
 
 func _send_answer(value: String) -> void:
-	if _duel == null or _playing or _duel.phase != ProfessorDuel.Phase.QUESTION:
+	if _duel == null or _playing or _duel.phase != ProfessorDuel.Phase.QUESTION or _deadline_ms < 0:
+		return
+	if Time.get_ticks_msec() >= _deadline_ms:
+		if _duel.expire_question():
+			_finish_question()
 		return
 	if not _duel.answer(value):
-		_result.text = "Введи целое число."
+		_answer.add_theme_color_override("font_color", URGENT)
 		return
+	_finish_question()
+
+
+func _finish_question() -> void:
+	_deadline_ms = -1
 	_answer.release_focus()
-	_play_exchange()
+	if _shot != Shot.SLOW:
+		_play_exchange()
+		return
+	_shot_result = false
+	for event: Dictionary in _duel.last_exchange:
+		if event.get("actor", "") == "professor":
+			_shot_result = bool(event.get("countered", false))
+			_hero_response(event)
+			break
+	_playing = true
+	_shot_age = 0.0
+	_shot_start = _shot_progress
+	_shot_end = maxf(0.78, _shot_start + 0.09) if _shot_result else 1.0
+	_shot = Shot.FINISH
+	_update()
+
+
+func _force_released(state: StringName) -> void:
+	if _shot == Shot.WINDUP:
+		_shot = Shot.SLOW
+		_shot_age = 0.0
+		_shot_progress = 0.08
+		_render_shot(0.0, 0.0)
+		_begin_deadline()
+		_update()
+		_focus_answer()
+	elif _playing:
+		_normal_flight = 0.0
+		_normal_strength = 0.58 if state == &"weak_cast" else 1.0
+		_projectile.appear(_muzzle(), _muzzle(), _normal_strength)
+
+
+func _muzzle() -> Vector2:
+	return _professor.position + _professor.pose_origin() + Vector2(-175.0, -297.0) * _professor.pose_unit()
+
+
+func _process(delta: float) -> void:
+	if _duel == null or not is_visible_in_tree():
+		return
+	var now := Time.get_ticks_msec()
+	if _deadline_ms >= 0:
+		var remaining := _deadline_ms - now
+		_update_clock(remaining)
+		if remaining <= 0 and _duel.expire_question():
+			_finish_question()
+	if _normal_flight >= 0.0:
+		_normal_flight += delta
+		var point := _muzzle().lerp(_hero_contact(), clampf(_normal_flight / ProfessorAnimator.FORCE_FLIGHT, 0.0, 1.0))
+		_projectile.appear(_muzzle(), point, _normal_strength)
+	_shot_age += delta
+	match _shot:
+		Shot.SLOW:
+			var real_fraction := clampf(1.0 - float(_deadline_ms - now) / maxf(1.0, _duel.question_duration_ms), 0.0, 1.0)
+			_shot_progress = lerpf(0.08, 0.31, smoothstep(0.0, 1.0, _shot_age / SLOW_IN)) + 0.43 * real_fraction
+			_render_shot(smoothstep(0.0, 1.0, _shot_age / SLOW_IN), 0.0)
+		Shot.FINISH:
+			var duration := FAST_FLIGHT if _shot_result else 0.14
+			var speed := clampf(_shot_age / duration, 0.0, 1.0)
+			_shot_progress = lerpf(_shot_start, _shot_end, speed * speed)
+			_render_shot(1.0, 0.0)
+			if speed >= 1.0:
+				_arrival = true
+				_professor.manual_impact()
+				_arrival = false
+				_projectile.burst(_muzzle().lerp(_hero_contact(), _shot_progress), _shot_result)
+				_shot_age = 0.0
+				_shot = Shot.RECOVER
+				_status.text = "ФОРМУЛА РАЗБИТА" if _shot_result else "СНАРЯД ПОПАЛ"
+				_status.add_theme_color_override("font_color", BLUE if _shot_result else URGENT)
+		Shot.RECOVER:
+			var decay := 1.0 - smoothstep(0.0, 1.0, _shot_age / ZOOM_OUT)
+			var shake := sin(_shot_age * 83.0) * exp(-16.0 * _shot_age) * (3.0 if _shot_result else 9.0)
+			_render_shot(decay, shake, false)
+			if _shot_age >= ZOOM_OUT:
+				_reset_shot(false)
+				_playing = false
+				_held = &""
+				_update()
+				_telegraph()
+
+
+func _render_shot(tension: float, shake: float, show_projectile := true) -> void:
+	var hero_point := _hero_contact()
+	var bolt := _muzzle().lerp(hero_point, _shot_progress)
+	if show_projectile:
+		_projectile.appear(_muzzle(), bolt)
+	var zoom := 1.0 + tension * (0.50 if _stage.size.x < 450.0 else 0.62)
+	var focus := hero_point.lerp(bolt, 0.43)
+	var screen_focus := _stage.size * Vector2(0.47, 0.48)
+	var aim := screen_focus - focus * zoom
+	var target := aim.clamp(_stage.size * (1.0 - zoom), Vector2.ZERO)
+	_scene.scale = Vector2.ONE * zoom
+	_scene.position = target + Vector2(shake, shake * 0.42)
+	_professor.modulate.a = 1.0 - smoothstep(0.16, 0.82, tension)
+	(_zoom_veil.material as ShaderMaterial).set_shader_parameter("tension", tension)
+
+
+func _reset_shot(clear_projectile := true) -> void:
+	_deadline_ms = -1
+	_normal_flight = -1.0
+	_shot = Shot.NONE
+	_shot_age = 0.0
+	_shot_progress = 0.0
+	_professor.manual_force_impact = false
+	_render_shot(0.0, 0.0, false)
+	if clear_projectile:
+		_projectile.clear()
 
 
 func _telegraph() -> void:
@@ -520,9 +754,12 @@ func _hero_response(event: Dictionary) -> void:
 	_stage.set_meta(&"hero_reaction", {"outcome": outcome, "damage": damage, "force": kind != "book"})
 
 
-func _professor_impact(_state: StringName) -> void:
+func _professor_impact(state: StringName) -> void:
 	if not _playing or not _stage.has_meta(&"hero_reaction"):
 		return
+	if state != &"book" and not _arrival:
+		_normal_flight = -1.0
+		_projectile.burst(_hero_contact(), false)
 	var response: Dictionary = _stage.get_meta(&"hero_reaction")
 	_stage.remove_meta(&"hero_reaction")
 	var damage: int = response["damage"]
@@ -614,6 +851,7 @@ func _leave() -> void:
 	_duel = null
 	_held = &""
 	_clear_feedback()
+	_reset_shot()
 	_professor.play(&"idle")
 	hide()
 	closed.emit()

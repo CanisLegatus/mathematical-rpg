@@ -2,13 +2,15 @@ class_name ProfessorDuel
 extends RefCounted
 ## Rules for the optional, non-lethal outpost sparring match.
 ## All damage and resource changes stay in this instance. Animation/UI consume
-## the resulting exchange events; no game clock is used for answers or rolls.
+## the resulting exchange events. The arena owns the monotonic clock and
+## calls expire_question() once; rules resolve answers and timeouts identically.
 
 enum Action { STRIKE, BLOCK, DODGE, REST, CAST, COUNTER }
 enum Intent { BOOK, FORCE, WEAK_FORCE, REST }
 enum Phase { CHOOSE, QUESTION, VICTORY, DEFEAT }
 
-const SETTINGS: MathSettings = preload("res://data/arithmetic.tres")
+const QUESTION_MS := 8000
+const EMERGENCY_QUESTION_MS := 12000
 const FORCE_COST := 2
 const STRIKE_COST := 2
 const DODGE_COST := 3
@@ -33,6 +35,7 @@ var professor_stamina_max := 11
 var professor_calc := 4
 var professor_calc_max := 4
 var question_prompt := ""
+var question_duration_ms := 0
 var question_options: Array[String] = []
 var last_message := "Жульбэн берёт книгу поудобнее."
 var event_log: Array[String] = []
@@ -48,7 +51,6 @@ var _school_rank: int
 var _question_rank: int
 var _rng := RandomNumberGenerator.new()
 var _quiz_rng := RandomNumberGenerator.new()
-var _math: MathEngine
 var _pending: Action = Action.CAST
 var _pending_weak := false
 var _answer_value := 0
@@ -73,7 +75,6 @@ func _init(player: PlayerState, seed: int, school_rank: int = 1, question_rank: 
 	player_calc = player_calc_max
 	_rng.seed = seed ^ 0x729bdc
 	_quiz_rng.seed = seed ^ 0xcb814
-	_math = MathEngine.new(seed ^ 0x529e1, SETTINGS)
 	event_log.append(last_message)
 
 
@@ -139,17 +140,30 @@ func choose(action: int) -> bool:
 func answer(input: String) -> bool:
 	if phase != Phase.QUESTION:
 		return false
-	# Invalid or empty UI input does not consume your turn or a charge.
-	var normalized := input.strip_edges()
+	# Invalid or empty UI input neither spends a charge nor stops the clock.
+	var normalized := input.strip_edges().replace("−", "-")
 	if normalized.length() > 8 or not normalized.is_valid_int():
 		return false
-	var correct := normalized.to_int() == _answer_value
+	_resolve_question(normalized.to_int() == _answer_value, false)
+	return true
+
+
+func expire_question() -> bool:
+	if phase != Phase.QUESTION:
+		return false
+	_resolve_question(false, true)
+	return true
+
+
+func _resolve_question(correct: bool, timed_out: bool) -> void:
 	var notes: Array[String] = []
 	var action := _pending
+	if timed_out:
+		notes.append("Время вышло.")
 	if not correct:
 		notes.append("Верный ответ: %d." % _answer_value)
 	question_prompt = ""
-	question_options.clear()
+	question_duration_ms = 0
 	if action == Action.CAST:
 		if _pending_weak:
 			weak_cast_used = true
@@ -171,7 +185,9 @@ func answer(input: String) -> bool:
 			notes.append("Жульбэн увернулся от слабого толчка.")
 		else:
 			notes.append("Заклинание рассеялось.")
-		_event("player", kind, correct and not evaded, damage, {"correct": correct, "knockback": damage > 0})
+		_event("player", kind, correct and not evaded, damage, {
+			"correct": correct, "knockback": damage > 0, "timed_out": timed_out,
+		})
 		if evaded:
 			_event("professor", "dodge", true)
 	elif action == Action.COUNTER:
@@ -180,8 +196,7 @@ func answer(input: String) -> bool:
 			notes.append("Вы правильно рассчитали вектор и отразили толчок.")
 		else:
 			notes.append("Контрприём не сработал.")
-	_resolve_response(action, correct, notes)
-	return true
+	_resolve_response(action, correct, notes, timed_out)
 
 
 var _dodge_fraction := 0.0
@@ -204,7 +219,7 @@ func _stamina_fraction() -> float:
 	return float(player_stamina) / float(player_stamina_max)
 
 
-func _resolve_response(action: int, correct: bool, notes: Array[String]) -> void:
+func _resolve_response(action: int, correct: bool, notes: Array[String], timed_out := false) -> void:
 	if professor_hp <= 0:
 		phase = Phase.VICTORY
 		notes.append("Жульбэн опускает книгу. «Вот теперь можно и познакомиться».")
@@ -240,7 +255,7 @@ func _resolve_response(action: int, correct: bool, notes: Array[String]) -> void
 			_event("professor", "force", not avoided and not countered, damage,
 				{"countered": countered, "knockback": damage > 0})
 			if action == Action.COUNTER:
-				_event("player", "counter", countered, 0, {"correct": correct})
+				_event("player", "counter", countered, 0, {"correct": correct, "timed_out": timed_out})
 			if damage > 0:
 				notes.append("Силовое заклинание: −%d здоровья." % damage)
 		Intent.WEAK_FORCE:
@@ -274,32 +289,40 @@ func _next_intent() -> Intent:
 
 
 func _make_question() -> void:
-	var normal := _math.generate(_question_rank)
-	var expression := normal.expression()
-	_answer_value = normal.answer
-	if _pending_weak:
-		# A noticeably harder step, not just larger operands. Guaranteed to
-		# need two operations even on the lowest accessibility setting.
-		var a := _quiz_rng.randi_range(2, 5 + _question_rank)
-		var b := _quiz_rng.randi_range(3, 5 + _question_rank)
-		var c := _quiz_rng.randi_range(2, 4 + _question_rank)
-		expression = "(%d + %d) × %d" % [a, b, c]
-		_answer_value = (a + b) * c
-	question_prompt = expression + " = ?"
-	var nums: Array[int] = [_answer_value]
-	while nums.size() < 4:
-		var off := _quiz_rng.randi_range(-8, 8)
-		var value := absi(_answer_value + off)
-		if value not in nums:
-			nums.append(value)
-	for i in range(nums.size() - 1, 0, -1):
-		var j := _quiz_rng.randi_range(0, i)
-		var saved := nums[i]
-		nums[i] = nums[j]
-		nums[j] = saved
 	question_options.clear()
-	for number in nums:
-		question_options.append(str(number))
+	question_duration_ms = EMERGENCY_QUESTION_MS if _pending_weak else QUESTION_MS
+	var boost := mini(_question_rank - 1, 5)
+	if _pending_weak:
+		# Work backwards through three operations. Construct the right-hand
+		# side from the solution so every equation has a unique integer root.
+		var offset := _quiz_rng.randi_range(3, 10 + boost)
+		var factor := _quiz_rng.randi_range(3, 8)
+		var adjustment := _quiz_rng.randi_range(5, 23 + boost)
+		_answer_value = _quiz_rng.randi_range(3, 15 + boost)
+		var rhs := (_answer_value + offset) * factor - adjustment
+		question_prompt = "(x + %d) × %d − %d = %d" % [offset, factor, adjustment, rhs]
+		return
+
+	var a := _quiz_rng.randi_range(5, 13 + boost)
+	var b := _quiz_rng.randi_range(3, 8 + boost)
+	var c := _quiz_rng.randi_range(4, 9)
+	var d := _quiz_rng.randi_range(3, 8)
+	var expression: String
+	match _quiz_rng.randi_range(0, 3 if _question_rank >= 5 else 2):
+		0:
+			expression = "%d × %d + %d × %d" % [a, b, c, d]
+			_answer_value = a * b + c * d
+		1:
+			var reduction := _quiz_rng.randi_range(7, 26 + boost)
+			expression = "(%d + %d) × %d − %d" % [a, b, c, reduction]
+			_answer_value = (a + b) * c - reduction
+		2:
+			expression = "%d ÷ %d + %d × %d" % [a * b, b, c, d]
+			_answer_value = a + c * d
+		_:
+			expression = "%d − (%d + %d) × %d" % [a, b, c, d]
+			_answer_value = a - (b + c) * d
+	question_prompt = expression + " = ?"
 
 
 func _damage_professor(amount: int) -> int:

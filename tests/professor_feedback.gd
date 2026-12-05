@@ -53,6 +53,7 @@ func _run() -> void:
 		"Feedback is still readable after 0.6 seconds and rises rather than blinking out.")
 	_check(is_zero_approx(arena._professor.book_displacement()), "The professor returns to his stance after the book strike.")
 	arena._buttons[ProfessorDuel.Action.COUNTER].pressed.emit()
+	await _until(func() -> bool: return arena._deadline_ms >= 0)
 	arena._send_answer(str(duel._answer_value))
 	await _until(func() -> bool: return measured.size() == 2)
 	_check(measured.size() == 2 and is_zero_approx(measured[1]), "The force spell arrives without a melee lunge.")

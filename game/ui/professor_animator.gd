@@ -4,6 +4,7 @@ extends Control
 ## continuously so a turn reads clearly even at touch-screen sizes.
 
 signal impact(state: StringName)
+signal force_released(state: StringName)
 signal finished(state: StringName)
 
 const BOOK_SHEET := "res://assets/professor/character-book.png"
@@ -21,7 +22,7 @@ const GOLD := Color("#f6c883")
 const FORCE_FLIGHT := 0.16
 
 var book_advance := 0.0
-var force_target := Vector2.ZERO
+var manual_force_impact := false
 
 var _book: Texture2D
 var _cast: Texture2D
@@ -83,7 +84,7 @@ func _process(delta: float) -> void:
 		return
 	_clock += delta
 	_effect_age += delta
-	if _state in [&"cast", &"weak_cast"] and _frame >= 4 and _effect_age >= FORCE_FLIGHT:
+	if not manual_force_impact and _state in [&"cast", &"weak_cast"] and _frame >= 4 and _effect_age >= FORCE_FLIGHT:
 		_send_impact()
 	if _state != &"idle":
 		var dwell := _dwell()
@@ -96,9 +97,11 @@ func _process(delta: float) -> void:
 					_effect_age = 0.0
 					if _state == &"book":
 						_send_impact()
+					else:
+						force_released.emit(_state)
 				if _frame >= dwell.size():
 					var playing := _state
-					if playing in [&"cast", &"weak_cast"]:
+					if not manual_force_impact and playing in [&"cast", &"weak_cast"]:
 						_send_impact()
 					_state = &"idle"
 					_frame = 0
@@ -110,6 +113,10 @@ func _process(delta: float) -> void:
 					_frame_time = 0.0
 					break
 	queue_redraw()
+
+
+func manual_impact() -> void:
+	impact.emit(&"cast")
 
 
 func _send_impact() -> void:
@@ -210,22 +217,6 @@ func _draw_action_markers(base: Vector2, unit: float) -> void:
 		draw_line(lower, corner, Color(BLUE, alpha * 0.68), 1.0 * unit, true)
 		_draw_vector(tip, Vector2(-0.88, -0.4), 9.0 * unit, Color(PALE_BLUE, alpha))
 		draw_circle(corner, 2.1 * unit, Color(PALE_BLUE, alpha))
-	if _effect_age < 0.28:
-		var alpha := (0.62 if weak else 0.99) * (1.0 - _effect_age / 0.28)
-		var release := base + palm_offsets[4] * unit
-		var distance := clampf(_effect_age / FORCE_FLIGHT, 0.0, 1.0)
-		var center := release.lerp(force_target, distance)
-		var reach := (36.0 if weak else 59.0) * unit
-		var direction := release.direction_to(force_target)
-		for i in range(2 if weak else 3):
-			var tip := center + Vector2(0, (float(i) - 1.0) * 11.0 * unit)
-			var tail := tip - direction * reach
-			draw_line(tail, tip, Color(BLUE, alpha * 0.28), 5.0 * unit, true)
-			draw_line(tail, tip, Color(PALE_BLUE, alpha * 0.90), 1.1 * unit, true)
-			_draw_vector(tip, direction, 9.0 * unit, Color(PALE_BLUE, alpha * 0.80))
-		if not weak:
-			draw_arc(palm, (24.0 + _effect_age * 72.0) * unit, PI * 0.52, PI * 1.48, 24,
-				Color(BLUE, alpha * 0.65), 1.5 * unit, true)
 
 
 func _draw_vector(point: Vector2, direction: Vector2, length: float, color: Color) -> void:
