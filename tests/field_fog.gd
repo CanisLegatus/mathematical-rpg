@@ -150,6 +150,46 @@ func _run() -> void:
 		_check(world.visible_cells().has(world.player.cell + diagonal * 4)
 			and not world.visible_cells().has(world.player.cell + diagonal * 5),
 			"The circular radius reaches four diagonal cells, not five")
+	# End of a corridor: the visible walls meet on a diagonal tile, but
+	# a separate floor beyond the rock must not be uncovered with it.
+	var dead_end := DungeonMap.new(Vector2i(12, 10))
+	dead_end.biome = RoomCatalog.Biome.STARTER
+	dead_end.start = Vector2i(4, 4)
+	dead_end.exit = WorldState.NO_EXIT
+	for tile: Vector2i in [Vector2i(2, 4), Vector2i(3, 4), Vector2i(4, 4), Vector2i(6, 5)]:
+		dead_end.carve(tile)
+	world.map = dead_end
+	world.player.cell = dead_end.start
+	world.enemies.clear()
+	world._known_cells.clear()
+	world.reveal_from_player()
+	game._refresh()
+	var wall_tip := Vector2i(5, 5)
+	_check(not dead_end.is_surface(wall_tip) and fog.sees(wall_tip) and world.explored_cells().has(wall_tip),
+		"The corner wall tile joins the two visible faces instead of staying black")
+	_check(not fog.sees(Vector2i(6, 5)) and not world.explored_cells().has(Vector2i(6, 5)),
+		"Showing a wall corner cannot open sight to floor behind it")
+
+	var furnished := DungeonMap.new(Vector2i(13, 10))
+	furnished.biome = RoomCatalog.Biome.STARTER
+	furnished.start = Vector2i(4, 4)
+	furnished.exit = WorldState.NO_EXIT
+	for x in range(3, 8):
+		furnished.carve(Vector2i(x, 4))
+	furnished.carve(Vector2i(9, 4))
+	var prop := Vector2i(6, 4)
+	var bed := FieldObject.new(RoomCatalog.Biome.STARTER, 0, 14, Rect2i(prop, Vector2i.ONE))
+	furnished.add_object(bed)
+	world.map = furnished
+	world.player.cell = furnished.start
+	world._known_cells.clear()
+	world.reveal_from_player()
+	game._refresh()
+	_check(fog.sees(prop) and fog.sees(Vector2i(7, 4)) and fog.sees(Vector2i(8, 4)),
+		"Furniture does not cast a missing-tile shadow over the floor and wall behind it")
+	_check(not furnished.can_step(Vector2i(5, 4), prop), "Furniture remains solid for movement")
+	_check(not fog.sees(Vector2i(9, 4)) and not world.explored_cells().has(Vector2i(9, 4)),
+		"The wall behind furniture still blocks sight of the far side")
 	game._start_preview(RoomCatalog.Biome.STARTER)
 	_check(not view._fog.visible, "Biome showcase stays fully lit")
 	game.queue_free()

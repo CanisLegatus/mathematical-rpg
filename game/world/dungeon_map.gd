@@ -49,11 +49,16 @@ func is_surface(cell: Vector2i) -> bool:
 	return contains(cell) and tiles[index(cell)] == 1
 
 
-func is_floor(cell: Vector2i) -> bool:
-	if not is_surface(cell) or _objects_by_cell.has(cell):
+func passes_sight(cell: Vector2i) -> bool:
+	# Furniture occupies ground but does not behave like ceiling-high rock.
+	if not is_surface(cell):
 		return false
 	var door: DungeonDoor = doors.get(cell)
 	return door == null or door.passable()
+
+
+func is_floor(cell: Vector2i) -> bool:
+	return not _objects_by_cell.has(cell) and passes_sight(cell)
 
 
 func door_at(cell: Vector2i) -> DungeonDoor:

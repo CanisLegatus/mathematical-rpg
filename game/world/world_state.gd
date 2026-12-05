@@ -156,20 +156,37 @@ func reveal_from_player(radius: int = FOG_RADIUS) -> void:
 		_known_doors[coordinates] = {}
 	var doors_seen: Dictionary = _known_doors[coordinates]
 	var hero := player.cell
+	var range_squared := radius * radius
+	var seen_ground: Array[Vector2i] = []
 	for y in range(hero.y - radius, hero.y + radius + 1):
 		for x in range(hero.x - radius, hero.x + radius + 1):
 			var cell := Vector2i(x, y)
-			if not map.contains(cell) or (cell - hero).length_squared() > radius * radius:
+			if not map.contains(cell) or (cell - hero).length_squared() > range_squared:
 				continue
 			if not _visible_from(hero, cell):
 				continue
 			_visible[cell] = true
 			known[cell] = true
+			if map.passes_sight(cell):
+				seen_ground.append(cell)
 			var door := map.door_at(cell)
 			if door != null:
 				doors_seen[cell] = int(door.state)
 			if map.portals.has(cell):
 				_learn_link(coordinates, map.portals[cell])
+
+	# Wall art outlines visible floor, including the diagonal joint at a
+	# corridor end. Fill that one-tile rim without admitting any ground,
+	# doorway, or creature to sight by a second, more permissive ray.
+	for ground: Vector2i in seen_ground:
+		for direction: Vector2i in DungeonMap.MOVE_DIRECTIONS:
+			var rim := ground + direction
+			if _visible.has(rim) or not map.contains(rim) or map.is_surface(rim):
+				continue
+			if (rim - hero).length_squared() > range_squared:
+				continue
+			_visible[rim] = true
+			known[rim] = true
 
 
 func _visible_from(a: Vector2i, b: Vector2i) -> bool:
@@ -186,7 +203,7 @@ func _visible_from(a: Vector2i, b: Vector2i) -> bool:
 		if x_edge == y_edge:
 			var flank_x := cell + Vector2i(direction.x, 0)
 			var flank_y := cell + Vector2i(0, direction.y)
-			if not map.is_floor(flank_x) and not map.is_floor(flank_y):
+			if not map.passes_sight(flank_x) and not map.passes_sight(flank_y):
 				return false
 			cell += direction
 			crossed += Vector2i.ONE
@@ -196,7 +213,7 @@ func _visible_from(a: Vector2i, b: Vector2i) -> bool:
 		else:
 			cell.y += direction.y
 			crossed.y += 1
-		if cell != b and not map.is_floor(cell):
+		if cell != b and not map.passes_sight(cell):
 			return false
 	return true
 
