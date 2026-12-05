@@ -10,7 +10,9 @@ enum Phase { CHOOSE, QUESTION, VICTORY, DEFEAT, REACTION }
 enum EnemyAction { BOOK, HEAVY, GUARD, HEAL, PREPARE, CAST, REST }
 
 const QUESTION_MS := 10000
-const REFLECTION_QUESTION_MS := 12000
+const CHOICE_MS := 7000
+const REACTION_MS := 8000
+const REFLECT_MS := 4000
 const EMERGENCY_QUESTION_MS := 13000
 const FORCE_COST := 2
 const DEFENSE_COST := 1
@@ -59,7 +61,6 @@ var _school_rank: int
 var _question_rank: int
 var _rng := RandomNumberGenerator.new()
 var _quiz_rng := RandomNumberGenerator.new()
-var _pending: Action = Action.CAST
 var _pending_weak := false
 var _answer_value := 0
 var _spell_origin := ""
@@ -89,8 +90,6 @@ func _init(player: PlayerState, seed: int, school_rank: int = 1, question_rank: 
 
 
 func can_choose(action: int) -> bool:
-	if phase == Phase.REACTION:
-		return action == Action.ACCEPT or (action in [Action.DISPEL, Action.REFLECT] and player_calc >= DEFENSE_COST)
 	if phase != Phase.CHOOSE:
 		return false
 	match action:
@@ -108,18 +107,10 @@ func choose(action: int) -> bool:
 		return false
 	last_exchange.clear()
 	var notes: Array[String] = []
-	if phase == Phase.REACTION:
-		if action == Action.ACCEPT:
-			_spell_hit("professor", notes)
-			_record(notes)
-		else:
-			_open_question(action as Action, false)
-		return true
-
 	player_guarding = false
 	match action:
 		Action.CAST:
-			_open_question(Action.CAST, player_calc == 0)
+			_open_question(player_calc == 0)
 			return true
 		Action.STRIKE:
 			_physical_attack(true, false, notes)
@@ -137,35 +128,49 @@ func choose(action: int) -> bool:
 	return true
 
 
-func answer(input: String) -> bool:
-	if phase != Phase.QUESTION:
+func expire_choice() -> bool:
+	if phase != Phase.CHOOSE:
 		return false
+	last_exchange.clear()
+	player_guarding = false
+	var notes: Array[String] = ["Вы не успели выбрать действие."]
+	_event("player", "pass", {"timed_out": true})
+	_enemy_turn(notes)
+	_record(notes)
+	return true
+
+
+func answer(input: String, elapsed_ms: int = 0) -> bool:
+	if phase != Phase.QUESTION and phase != Phase.REACTION:
+		return false
+	if elapsed_ms >= question_duration_ms:
+		return expire_question()
 	# Invalid input neither spends a charge nor stops the clock.
 	var normalized := input.strip_edges().replace("−", "-")
 	if normalized.length() > 8 or not normalized.is_valid_int():
 		return false
-	_resolve_question(normalized.to_int() == _answer_value, false)
+	_resolve_question(normalized.to_int() == _answer_value, false, elapsed_ms)
 	return true
 
 
 func expire_question() -> bool:
-	if phase != Phase.QUESTION:
+	if phase != Phase.QUESTION and phase != Phase.REACTION:
 		return false
-	_resolve_question(false, true)
+	_resolve_question(false, true, question_duration_ms)
 	return true
 
 
-func _resolve_question(correct: bool, timed_out: bool) -> void:
+func _resolve_question(correct: bool, timed_out: bool, elapsed_ms: int) -> void:
 	last_exchange.clear()
 	var notes: Array[String] = []
-	var action := _pending
+	var incoming := phase == Phase.REACTION
 	if timed_out:
 		notes.append("Время вышло.")
 	if not correct:
 		notes.append("Верный ответ: %d." % _answer_value)
 	question_prompt = ""
 	question_duration_ms = 0
-	if action == Action.CAST:
+	if not incoming:
 		if _pending_weak:
 			weak_cast_used = true
 		else:
@@ -181,9 +186,9 @@ func _resolve_question(correct: bool, timed_out: bool) -> void:
 		player_calc -= DEFENSE_COST
 		if not correct:
 			_spell_hit("professor", notes, timed_out)
-		elif action == Action.DISPEL:
+		elif elapsed_ms >= REFLECT_MS:
 			_spell_event("professor", "dispel")
-			notes.append("Вы погасили снаряд.")
+			notes.append("Вы поглотили снаряд.")
 			_finish_spell(notes)
 		else:
 			_spell_event("professor", "reflect")
@@ -317,7 +322,7 @@ func _start_spell(source: String, power: int, weak: bool, notes: Array[String]) 
 func _spell_leg(source: String, notes: Array[String]) -> void:
 	if source == "professor":
 		if player_calc >= DEFENSE_COST:
-			phase = Phase.REACTION
+			_open_reaction()
 			_spell_event(source, "pending")
 			notes.append("Снаряд летит к вам.")
 		else:
@@ -404,16 +409,12 @@ func _check_finished(notes: Array[String]) -> bool:
 	return true
 
 
-func _open_question(action: Action, weak: bool) -> void:
-	_pending = action
+func _open_question(weak: bool) -> void:
 	_pending_weak = weak
 	phase = Phase.QUESTION
 	question_options.clear()
 	if weak:
 		question_duration_ms = EMERGENCY_QUESTION_MS
-		_make_emergency_question()
-	elif action == Action.REFLECT:
-		question_duration_ms = REFLECTION_QUESTION_MS
 		_make_emergency_question()
 	else:
 		question_duration_ms = QUESTION_MS
@@ -424,10 +425,20 @@ func _open_question(action: Action, weak: bool) -> void:
 	question_prompt += " = ?"
 
 
+func _open_reaction() -> void:
+	phase = Phase.REACTION
+	question_options.clear()
+	question_duration_ms = REACTION_MS
+	# Both timing bands use the same single mental-math task.
+	_make_basic_question()
+	question_prompt += " = ?"
+
+
 func _make_basic_question() -> void:
 	# The starter sparring match tests recognition under pressure, not
 	# multi-step working memory. Keep the numbers small enough for mental math.
-	var left := _quiz_rng.randi_range(10, 23 + 4 * _question_rank)
+	var rank := mini(_question_rank, 3)
+	var left := _quiz_rng.randi_range(10, 23 + 4 * rank)
 	var right := _quiz_rng.randi_range(2, 9)
 	match _quiz_rng.randi_range(0, 2):
 		0:
@@ -437,8 +448,8 @@ func _make_basic_question() -> void:
 			question_prompt = "%d − %d" % [left, right]
 			_answer_value = left - right
 		_:
-			var a := _quiz_rng.randi_range(2, 4 + _question_rank)
-			var b := _quiz_rng.randi_range(2, 6 + _question_rank)
+			var a := _quiz_rng.randi_range(2, 4 + rank)
+			var b := _quiz_rng.randi_range(2, 6 + rank)
 			question_prompt = "%d × %d" % [a, b]
 			_answer_value = a * b
 

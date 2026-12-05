@@ -77,6 +77,7 @@ func _run() -> void:
 		"focus": await _rally()
 		_:
 			await _physical()
+			await _choice_timeout()
 			await _rally()
 	_arena._exit.pressed.emit()
 	_check(not _arena.visible and _game._game.visible and _game._dungeon_view._input_enabled, "Leaving restores field controls")
@@ -137,6 +138,23 @@ func _physical() -> void:
 	await _save_frame("02-physical.png")
 
 
+func _choice_timeout() -> void:
+	var duel := _fresh()
+	duel.turns.assign([ProfessorDuel.EnemyAction.BOOK])
+	await process_frame
+	var hp := duel.player_hp
+	_check(_arena._clock_row.visible and not _arena._clock_split.visible
+		and _arena._deadline_total == 7000 and _arena._deadline_ms > Time.get_ticks_msec(),
+		"Ready turn presents its own seven-second undivided timer")
+	_arena._deadline_ms = Time.get_ticks_msec() + 70
+	_check(await _until(func() -> bool: return _arena._playing), "Choice timeout automatically presents a full enemy turn")
+	_check(await _done(), "The enemy turn plays before reopening the menu")
+	_check(duel.player_hp < hp and not duel.player_guarding and duel.round_number == 2
+		and _arena._shown_events[0]["kind"] == "pass" and _arena._deadline_ms > Time.get_ticks_msec(),
+		"Timeout is a real pass, not a free block, and starts a fresh timer")
+	await _save_frame("08-next-turn.png")
+
+
 func _rally() -> void:
 	var duel := _fresh()
 	var opening_calc := duel.player_calc
@@ -154,10 +172,9 @@ func _rally() -> void:
 		"Enemy reflection returns the same spell and opens a real-time reaction")
 	var hp := duel.player_hp
 	await _save_frame("04-return.png")
-	_press(ProfessorDuel.Action.REFLECT)
-	var present_hops := duel.rally_hops
-	_check(duel.phase == ProfessorDuel.Phase.QUESTION and _arena._answer.editable and present_hops == 1,
-		"Choosing reflect opens a separate typed problem")
+	_check(duel.question_prompt.ends_with(" = ?") and _arena._answer.editable and _arena._clock_split.visible
+		and _arena._status.text == "ОТРАЖЕНИЕ" and not _arena._buttons.has(ProfessorDuel.Action.REFLECT),
+		"The same single question opens without a defense-choice button; midpoint is marked")
 	_solve(duel)
 	_check(await _done(), "The second outward and third return flights finish")
 	_check(duel.phase == ProfessorDuel.Phase.REACTION and duel.rally_hops == 3 and duel.player_hp == hp,
@@ -165,11 +182,16 @@ func _rally() -> void:
 	_check(_arena._shown_events.filter(func(e: Dictionary) -> bool: return e.get("outcome") == "reflect").size() == 3,
 		"Presentation observed all three mirror contacts")
 	await _save_frame("05-rally.png")
-	_press(ProfessorDuel.Action.DISPEL)
+	# Shift only the real-time deadline to exercise the other half without slowing CI.
+	_arena._deadline_ms = Time.get_ticks_msec() + 3300
+	await process_frame
+	_check(await _until(func() -> bool: return _arena._status.text == "ПОГЛОЩЕНИЕ"), "The midpoint visibly changes the response")
 	_solve(duel)
-	_check(await _until(func() -> bool: return _arena._status.text == "ФОРМУЛА РАЗБИТА"), "Dispel shows a distinct shatter")
+	_check(await _until(func() -> bool: return _arena._status.text == "ПОГЛОЩЕНО"), "A second-half answer absorbs the spell")
 	await create_timer(0.10).timeout
-	_check(_arena._focus_strength > 0.93 and _arena._projectile._burst_age < 0.10, "Closeup and particles hold on dispel")
+	var absorb_displacement := absf(_arena._hero.position.x - _arena._hero_home.x)
+	_check(_arena._focus_strength > 0.88 and absorb_displacement > 5.0 and absorb_displacement < 22.0
+		and not _arena._vision.visible, "Absorption holds the closeup and slides the body without damage vision")
 	await _save_frame("06-dispel.png")
 	_check(await _done(), "The final enemy rest and return to player turn finish")
 	_check(duel.phase == ProfessorDuel.Phase.CHOOSE and duel.round_number == 2 and duel.player_hp == hp and duel.player_calc == opening_calc - 4,
@@ -184,10 +206,11 @@ func _feedback() -> void:
 	_press(ProfessorDuel.Action.BLOCK)
 	_check(await _done(), "Late defence enters the incoming reaction")
 	_check(duel.phase == ProfessorDuel.Phase.REACTION and duel.player_guarding, "Doing a block does not remove a magic reaction")
-	_press(ProfessorDuel.Action.DISPEL)
 	_arena._deadline_ms = Time.get_ticks_msec() + 210
 	_check(await _until(func() -> bool: return _arena._vision.visible), "A timed-out solve hits and causes vision blur")
 	_check(duel.player_hp < hp and _arena._kick_power > 0.80 and duel.last_message.contains("Время"), "Timeout damages through a physical block")
+	_check(_arena._hero_home.x - _arena._hero.position.x > 20.0 and _arena._hero.rotation < -0.10,
+		"A spell hit throws the body substantially farther than a brace")
 	await _save_frame("07-vision.png")
 	_check(await _done(), "Timed-out exchange concludes")
 	_check(await _until(func() -> bool: return not _arena._vision.visible), "Sight returns without changing Engine.time_scale")

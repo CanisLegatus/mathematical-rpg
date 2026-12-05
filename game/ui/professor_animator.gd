@@ -42,6 +42,7 @@ var _idle_points := PackedVector2Array()
 var _idle_colors := PackedColorArray([Color.WHITE])
 var _effect_age := 2.0
 var _hold := false
+var _contact_hold := 0.0
 var _impact_sent := false
 var _has_started := false
 
@@ -69,6 +70,7 @@ func play(state: StringName, hold_at_windup: bool = false) -> void:
 	if state == &"idle" and _state != &"idle":
 		_idle_clock = 0.0
 	_state = state
+	_contact_hold = 0.0
 	_frame = 0
 	_frame_time = 0.0
 	_effect_age = 2.0
@@ -80,6 +82,10 @@ func play(state: StringName, hold_at_windup: bool = false) -> void:
 
 func resume() -> void:
 	_hold = false
+
+
+func hold_contact(seconds: float) -> void:
+	_contact_hold = maxf(_contact_hold, seconds)
 
 
 func _dwell() -> Array:
@@ -103,8 +109,10 @@ func _process(delta: float) -> void:
 		_send_impact()
 	if _state != &"idle":
 		var dwell := _dwell()
-		if not (_hold and _frame == 2):
-			_frame_time += delta
+		var frame_delta := maxf(0.0, delta - _contact_hold)
+		_contact_hold = maxf(0.0, _contact_hold - delta)
+		if frame_delta > 0.0 and not (_hold and _frame == 2):
+			_frame_time += frame_delta
 			while _frame_time >= float(dwell[_frame]):
 				_frame_time -= float(dwell[_frame])
 				_frame += 1
@@ -112,6 +120,9 @@ func _process(delta: float) -> void:
 					_effect_age = 0.0
 					if _state == &"book":
 						_send_impact()
+						if _contact_hold > 0.0:
+							_frame_time = 0.0
+							break
 					else:
 						force_released.emit(_state)
 				if _frame >= dwell.size():

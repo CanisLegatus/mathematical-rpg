@@ -37,6 +37,8 @@ func _initialize() -> void:
 	_turns_and_physical()
 	_player_rally()
 	_enemy_rally()
+	_reaction_boundaries()
+	_choice_timeout()
 	_timeout_and_defeat()
 	_question_math()
 	_live_ai()
@@ -84,8 +86,8 @@ func _training_pools_and_pressure() -> void:
 	print("RALLY_PRESSURE book=%d cast=%d prepare=%d" % [book, cast, prepare])
 
 
-func _solve(duel: ProfessorDuel) -> bool:
-	return duel.answer("  %d  " % duel._answer_value)
+func _solve(duel: ProfessorDuel, elapsed_ms := 0) -> bool:
+	return duel.answer("  %d  " % duel._answer_value, elapsed_ms)
 
 
 func _event(duel: ProfessorDuel, i: int, kind: String, actor: String, outcome := "") -> bool:
@@ -152,16 +154,17 @@ func _player_rally() -> void:
 		and duel.player_calc == 4 and duel.professor_calc == 3,
 		"Professor can reflect a charged cast immediately as a reaction, not as his normal turn")
 	var spell_id: int = duel.last_exchange[0]["spell_id"]
-	_check(duel.choose(A.REFLECT) and duel.phase == P.QUESTION and duel.last_exchange.is_empty()
-		and duel.question_duration_ms == 12000 and _operation_count(duel.question_prompt) == 2,
-		"Returning an existing spell opens a slightly harder question, without spawning another leg")
+	_check(not duel.choose(A.REFLECT) and not duel.choose(A.DISPEL) and not duel.choose(A.ACCEPT)
+		and duel.phase == P.REACTION and duel.question_duration_ms == ProfessorDuel.REACTION_MS
+		and _operation_count(duel.question_prompt) == 1,
+		"The pending leg opens one timed task immediately; there is no defense menu")
 	_check(_solve(duel) and _event(duel, 0, "spell", "professor", "reflect")
 		and _event(duel, 1, "spell", "player", "reflect") and _event(duel, 2, "spell", "professor", "pending")
 		and duel.last_exchange[0]["hops"] == 1 and duel.last_exchange[1]["hops"] == 2
 		and duel.last_exchange[2]["hops"] == 3 and duel.last_exchange[2]["spell_id"] == spell_id
 		and duel.professor_calc == 2 and duel.player_calc == 3 and duel.enemy_turns == 0,
 		"Ping-pong can return several times, maintaining the same spell and spending one charge per defender")
-	_check(duel.choose(A.DISPEL) and _solve(duel) and _event(duel, 0, "spell", "professor", "dispel")
+	_check(_solve(duel, ProfessorDuel.REFLECT_MS) and _event(duel, 0, "spell", "professor", "dispel")
 		and _event(duel, 1, "book", "professor") and duel.enemy_turns == 1 and duel.round_number == 2,
 		"Dispel ends the rally and the professor takes exactly one normal reply to an originally player-cast spell")
 	_check(duel.last_exchange[0]["damage"] == 0 and duel.player_calc == 2 and duel.professor_hp == duel.professor_hp_max,
@@ -187,10 +190,10 @@ func _enemy_rally() -> void:
 	_check(duel.choose(A.BLOCK) and _event(duel, 0, "guard", "player") and _event(duel, 1, "spell", "professor", "pending")
 		and duel.player_guarding and duel.professor_calc == 2 and duel.phase == P.REACTION
 		and not duel.can_choose(A.STRIKE), "Active ordinary block never disables defense against magic")
-	_check(duel.choose(A.REFLECT) and _solve(duel) and duel.phase == P.REACTION
+	_check(_solve(duel) and duel.phase == P.REACTION
 		and _event(duel, 0, "spell", "professor", "reflect") and _event(duel, 1, "spell", "player", "reflect")
 		and duel.enemy_turns == 1, "Professor can reflect again without using an extra normal turn")
-	_check(duel.choose(A.REFLECT) and _solve(duel) and _event(duel, 1, "spell", "player", "dispel")
+	_check(_solve(duel) and _event(duel, 1, "spell", "player", "dispel")
 		and duel.phase == P.CHOOSE and duel.round_number == 2 and duel.enemy_turns == 1
 		and duel.professor_calc == 0 and duel.player_calc == 2 and not duel.player_guarding,
 		"NPC has the option to dispel a later reflected leg; enemy-origin rally ends directly at next player turn")
@@ -203,7 +206,6 @@ func _enemy_rally() -> void:
 	var last_charge := _fixture([E.CAST], [A.REFLECT])
 	last_charge.player_calc = 1
 	last_charge.choose(A.REST)
-	last_charge.choose(A.REFLECT)
 	_solve(last_charge)
 	_check(last_charge.last_exchange.size() == 3 and _event(last_charge, 2, "spell", "professor", "hit")
 		and last_charge.player_calc == 0 and last_charge.phase == P.CHOOSE
@@ -211,11 +213,43 @@ func _enemy_rally() -> void:
 		"Last-charge parry can be returned with no further reply and no infinite loop")
 
 
+func _reaction_boundaries() -> void:
+	for case in [[0, "reflect"], [3999, "reflect"], [4000, "dispel"],
+			[7999, "dispel"], [8000, "hit"], [8001, "hit"]]:
+		var duel := _fixture([E.CAST], [], 42, 12)
+		var hp := duel.player_hp
+		duel.choose(A.REST)
+		_check(duel.phase == P.REACTION and _operation_count(duel.question_prompt) == 1
+			and duel.question_duration_ms == 8000, "Incoming reaction stays short even at advanced rank")
+		_check(not duel.answer("not a number", 1000) and duel.phase == P.REACTION and duel.player_calc == 4,
+			"Invalid early input doesn't spend energy or interrupt the projectile")
+		var elapsed_ms := int(case[0])
+		var expected := str(case[1])
+		_check(_solve(duel, elapsed_ms) and _event(duel, 0, "spell", "professor", expected)
+			and duel.player_calc == 3 and duel.last_exchange[0]["timed_out"] == (elapsed_ms >= 8000),
+			"Timing boundaries resolve once: %d → %s" % [elapsed_ms, expected])
+		_check(duel.player_hp == (hp - 13 if expected == "hit" else hp)
+			and duel.round_number == 2 and duel.enemy_turns == 1,
+			"Reaction outcome never inserts an extra normal turn")
+
+
+func _choice_timeout() -> void:
+	var duel := _fixture([E.BOOK, E.CAST])
+	duel.player_stamina -= 3
+	var stamina := duel.player_stamina
+	var hp := duel.player_hp
+	_check(duel.expire_choice() and _event(duel, 0, "pass", "player")
+		and _event(duel, 1, "book", "professor", "hit") and not duel.player_guarding
+		and duel.player_hp < hp and duel.player_stamina == stamina and duel.enemy_turns == 1,
+		"Missed action consumes one turn without giving free stamina or protection")
+	_check(duel.expire_choice() and duel.phase == P.REACTION and _event(duel, 1, "spell", "professor", "pending")
+		and not duel.expire_choice(), "Passing still lets the professor cast; action deadline never closes a reaction")
+
+
 func _timeout_and_defeat() -> void:
 	for timeout in [false, true]:
 		var failed := _fixture([E.CAST])
 		failed.choose(A.BLOCK)
-		failed.choose(A.DISPEL)
 		var hp := failed.player_hp
 		var mana := failed.player_calc
 		var applied := failed.expire_question() if timeout else failed.answer(str(failed._answer_value + 1))
@@ -252,16 +286,16 @@ func _question_math() -> void:
 	var negatives := 0
 	for seed in range(1024):
 		var duel := _fixture([E.CAST] if seed % 2 else [E.BOOK], [], seed)
-		var action := A.CAST
-		if seed % 2:
-			duel.choose(A.REST)
-			action = A.DISPEL
-		_check(duel.choose(action), "Starter question reachable through a real action")
+		var reacting := seed % 2 != 0
+		_check(duel.choose(A.REST if reacting else A.CAST)
+			and duel.phase == (P.REACTION if reacting else P.QUESTION),
+			"Starter question reachable through a real action")
 		var formula := duel.question_prompt.trim_suffix(" = ?")
 		var fields := formula.split(" ")
 		var expected := _evaluate(formula)
 		_check(fields.size() == 3 and _operation_count(formula) == 1 and expected >= 0 and expected <= 48
-			and expected == duel._answer_value and duel.question_duration_ms == 10000 and duel.question_options.is_empty(),
+			and expected == duel._answer_value and duel.question_duration_ms == (8000 if reacting else 10000)
+			and duel.question_options.is_empty(),
 			"Starter math is one short open-answer operation verified by independent evaluator")
 		if fields.size() == 3:
 			starter_operations[fields[1]] = true
@@ -300,7 +334,7 @@ func _live_ai() -> void:
 				P.QUESTION:
 					_solve(duel)
 				P.REACTION:
-					duel.choose(A.REFLECT if duel.player_calc >= 3 else A.DISPEL)
+					_solve(duel, 2800 if duel.player_calc >= 3 else 4900)
 				P.CHOOSE:
 					if duel.professor_charged:
 						duel.choose(A.BLOCK)

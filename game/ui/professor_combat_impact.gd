@@ -12,6 +12,17 @@ const BLUE := Color("#6ab6fc")
 const DEEP_BLUE := Color("#527bf1")
 const SILVER := Color("#c4d2ec")
 const FAINT := Color("#92a1bb")
+const BLOOD := Color("#9e2838")
+const BLOOD_LIGHT := Color("#df5562")
+const DUST := Color("#c2a789")
+const SOUNDS := {
+	&"book": preload("res://assets/sfx/professor-book.wav"),
+	&"blade": preload("res://assets/sfx/professor-blade.wav"),
+	&"block": preload("res://assets/sfx/professor-block.wav"),
+	&"force": preload("res://assets/sfx/professor-force.wav"),
+	&"absorb": preload("res://assets/sfx/professor-absorb.wav"),
+	&"reflect": preload("res://assets/sfx/professor-reflect.wav"),
+}
 
 class Mote:
 	var motion: Vector2
@@ -32,6 +43,7 @@ class Contact:
 	var motes: Array[Mote] = []
 
 var _contacts: Array[Contact] = []
+var _sound: AudioStreamPlayer
 var _rng := RandomNumberGenerator.new()
 
 
@@ -39,6 +51,9 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_process(not _contacts.is_empty())
 	_rng.randomize()
+	_sound = AudioStreamPlayer.new()
+	_sound.max_polyphony = 2
+	add_child(_sound)
 
 
 func strike(point: Vector2, incoming: Vector2, kind: StringName, strength: float = 1.0) -> void:
@@ -52,12 +67,19 @@ func strike(point: Vector2, incoming: Vector2, kind: StringName, strength: float
 	if _contacts.size() >= MAX_CONTACTS:
 		_contacts.pop_front()
 	_contacts.append(contact)
+	if _sound != null and SOUNDS.has(kind):
+		_sound.stream = SOUNDS[kind]
+		_sound.volume_db = linear_to_db(clampf(contact.strength, 0.4, 1.0)) - 3.0
+		_sound.pitch_scale = _rng.randf_range(0.97, 1.04)
+		_sound.play()
 	set_process(true)
 	queue_redraw()
 
 
 func clear() -> void:
 	_contacts.clear()
+	if _sound != null:
+		_sound.stop()
 	set_process(false)
 	queue_redraw()
 
@@ -83,6 +105,10 @@ func _lifetime(kind: StringName) -> float:
 		&"book", &"blade", &"block": return 0.38
 		&"dodge", &"miss": return 0.26
 		&"force", &"counter": return 0.54
+		&"absorb": return 0.38
+		&"reflect": return 0.35
+		&"blood": return 0.46
+		&"dust": return 0.42
 		&"cast", &"breath": return 0.42
 		&"fizzle": return 0.33
 	return 0.32
@@ -98,7 +124,11 @@ func _spawn_motes(c: Contact) -> void:
 		&"book": count = 15
 		&"blade": count = 12
 		&"block": count = 12
-		&"force": count = 20
+		&"force": count = 24
+		&"absorb": count = 16
+		&"reflect": count = 13
+		&"blood": count = 6 if c.strength > 1.1 else 4
+		&"dust": count = 8
 		&"counter": count = 17
 		&"cast": count = 11
 		&"breath": count = 6
@@ -124,6 +154,28 @@ func _spawn_motes(c: Contact) -> void:
 				m.tint = [BLUE, IVORY, TEAL][i % 3] if c.kind == &"counter" else [DEEP_BLUE, BLUE, IVORY][i % 3]
 				m.shard = i % 2 == 0
 				fast *= 1.52 if c.kind == &"force" else 1.13
+			&"absorb":
+				angle = _rng.randf_range(-PI, PI)
+				m.tint = [BLUE, IVORY, TEAL][i % 3]
+				m.shard = i % 2 == 0
+				fast = _rng.randf_range(22.0, 62.0) # Initial distance, not speed.
+			&"reflect":
+				angle *= 0.54
+				m.tint = [BLUE, IVORY, TEAL][i % 3]
+				m.shard = true
+				fast *= 1.6
+			&"blood":
+				heading = c.forward.rotated(-signf(c.forward.x) * 0.20)
+				angle *= 0.56
+				m.tint = BLOOD_LIGHT if i == 0 or i == 3 else BLOOD
+				m.shard = false
+				fast = _rng.randf_range(83.0, 211.0)
+			&"dust":
+				heading = -c.forward
+				angle = _rng.randf_range(-0.2, 0.2)
+				fast = _rng.randf_range(28.0, 99.0)
+				m.tint = DUST if i % 3 != 0 else BRASS
+				m.shard = false
 			&"cast":
 				angle = _rng.randf_range(-PI, PI)
 				m.tint = BLUE if i % 2 == 0 else SILVER
@@ -143,6 +195,16 @@ func _spawn_motes(c: Contact) -> void:
 		m.spin = _rng.randf_range(-12.0, 12.0)
 		m.radius = _rng.randf_range(0.65, 2.45) * scale_now
 		m.birth = _rng.randf_range(0.0, 0.055)
+		match c.kind:
+			&"blood":
+				m.radius = _rng.randf_range(1.45, 2.8) * scale_now
+				m.drift *= 1.60
+				m.birth *= 0.40
+			&"dust":
+				m.radius = _rng.randf_range(1.9, 4.5) * scale_now
+				m.drift = -_rng.randf_range(22.0, 55.0) * scale_now
+			&"absorb":
+				m.birth *= 0.65
 		c.motes.append(m)
 
 
@@ -169,6 +231,21 @@ func _draw_contact(c: Contact) -> void:
 			_ellipse(p + f * speed * 10.0 * u, f, (8.0 + speed * 61.0) * u, 0.64, BLUE, alpha * 0.66, 3.0 * u)
 			_ellipse(p, f, (11.0 + speed * 44.0) * u, 0.84, IVORY, alpha * 0.69, 1.3 * u)
 			_burst_rays(p, f, 8, (11.0 + speed * 48.0) * u, alpha * 0.54, BLUE)
+			# A brief hot core marks the exact impact, not the entire viewport.
+			draw_circle(p, (5.0 + 13.0 * kick) * u, Color(IVORY, kick * 0.94), true, -1.0, true)
+		&"absorb":
+			var closing := 1.0 - smoothstep(0.02, 0.79, c.age / c.lifespan)
+			_bloom(p, (3.0 + 25.0 * closing) * u, TEAL, alpha * 0.85)
+			_ellipse(p, f, (1.3 + 30.0 * closing) * u, 0.78, TEAL, 0.78 * closing, 1.6 * u)
+			_rotating_seal(p, (1.4 + 19.0 * closing) * u, -c.age * 6.0, TEAL, 0.94 * closing, 5)
+		&"reflect":
+			var snap := clampf(c.age / 0.15, 0.0, 1.0)
+			_bloom(p, (10.0 + speed * 13.0) * u, TEAL, alpha * 0.76)
+			_ellipse(p, f, (12.0 + 24.0 * speed) * u, 0.25 + 0.6 * snap, IVORY, alpha * 0.85, 2.4 * u)
+			for i in range(-2, 3):
+				var side := f.orthogonal() * float(i) * 5.0 * u
+				var lead := p + side + f * (13.0 + speed * 54.0 - 4.0 * absi(i)) * u
+				draw_line(p + side * 0.7, lead, Color(TEAL if i != 0 else IVORY, alpha * (0.50 if i != 0 else 0.94)), 2.0 * u, true)
 		&"counter":
 			_bloom(p, (16.0 + speed * 21.0) * u, TEAL, alpha * 0.65)
 			_rotating_seal(p, (7.0 + speed * 33.0) * u, c.age * 3.4, TEAL, alpha * 0.80, 5)
@@ -197,6 +274,19 @@ func _draw_motes(c: Contact) -> void:
 		var tail := maxf(0.0, age - 0.041)
 		var tail_drag := (1.0 - exp(-5.3 * tail)) / 5.3
 		var p := c.point + m.motion * drag + Vector2.DOWN * (m.drift * age * age)
+		if c.kind == &"absorb":
+			var flux := pow(1.0 - smoothstep(0.0, 0.86, t), 1.35)
+			var radial := m.motion.rotated(age * m.spin * 0.62)
+			var outer := c.point + radial * minf(1.05, flux + 0.16)
+			p = c.point + radial * flux
+			var glow := alpha * smoothstep(0.0, 0.13, flux)
+			draw_line(outer, p, Color(m.tint, glow * 0.63), maxf(1.0, m.radius * 0.9), true)
+			draw_circle(p, m.radius * (0.25 + flux * 0.75), Color(m.tint, glow), true, -1.0, true)
+			continue
+		if c.kind == &"dust":
+			var opa := sin(t * PI) * (1.0 - t) * 0.52
+			draw_circle(p, m.radius * (0.65 + 1.7 * t), Color(m.tint, opa), true, -1.0, true)
+			continue
 		if m.shard:
 			var direction := Vector2.from_angle(m.motion.angle() + m.spin * age)
 			var wing := direction.orthogonal() * m.radius * 0.61
