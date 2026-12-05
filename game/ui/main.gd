@@ -31,6 +31,7 @@ var _stats_panel: PanelContainer
 var _stats_grid: GridContainer
 var _menu_button: Button
 var _wait_button: Button
+var _stop_button: Button
 var _rest_button: Button
 var _rest_clock := 0.0
 var _medkit_sound: AudioStreamPlayer
@@ -328,6 +329,18 @@ func _build_exploration() -> void:
 	_wait_button.offset_bottom = -14
 	_wait_button.pressed.connect(_wait_turn)
 	_wait_button.hide()
+	_stop_button = _overlay_button("■ Стоп", 46, 15, true)
+	_stop_button.tooltip_text = "Остановить движение и сбросить маршрут"
+	_stop_button.focus_mode = Control.FOCUS_NONE
+	_stop_button.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
+	_hud.add_child(_stop_button)
+	_stop_button.set_anchors_and_offsets_preset(PRESET_BOTTOM_LEFT)
+	_stop_button.offset_left = _wait_button.offset_left
+	_stop_button.offset_right = _wait_button.offset_right
+	_stop_button.offset_top = _wait_button.offset_top
+	_stop_button.offset_bottom = _wait_button.offset_bottom
+	_stop_button.pressed.connect(_stop_walking)
+	_stop_button.hide()
 	_rest_button = _overlay_button("Отдых", 44, 15)
 	_rest_button.focus_mode = Control.FOCUS_NONE
 	_rest_button.tooltip_text = "Отдохнуть до восстановления доступного здоровья (R)"
@@ -434,7 +447,7 @@ func _build_exploration() -> void:
 
 	# The map uses _input for camera gestures; reserve overlay controls before
 	# that stage consumes a tap and prevents normal Control handling.
-	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _rest_button, _context, _stats_panel])
+	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _stop_button, _rest_button, _context, _stats_panel])
 
 
 func _show_toast(message: String) -> void:
@@ -453,8 +466,7 @@ func _set_stats(open: bool) -> void:
 	if open and _door_strike_pending:
 		return
 	_stats_panel.visible = open
-	_wait_button.visible = not open and _preview_biome < 0 and not _door_strike_pending
-	_rest_button.visible = _wait_button.visible
+	_refresh_walk_buttons()
 	_context.visible = not open and (_object_button.visible or _door_actions.visible)
 
 
@@ -668,7 +680,8 @@ func _use_field_medkit(cell: Vector2i) -> void:
 func _wait_turn() -> void:
 	if _escape_animating:
 		return
-	if _door_strike_pending or _turns == null or _preview_biome >= 0 or _menu.visible or not _wait_button.is_visible_in_tree():
+	if _door_strike_pending or _turns == null or _preview_biome >= 0 or _menu.visible \
+			or (not _wait_button.is_visible_in_tree() and not _stop_button.is_visible_in_tree()):
 		return
 	_stop_rest()
 	_cancel_route()
@@ -793,6 +806,28 @@ func _cancel_route() -> void:
 	_dungeon_view.mark_destination(ExplorationMap.INVALID)
 
 
+func _refresh_walk_buttons() -> void:
+	var field_ready := _turns != null and _turns.phase == TurnSystem.Phase.PLAYER \
+		and not _stats_panel.visible and not _door_strike_pending and not _escape_animating
+	var moving := _route_active or not _path.is_empty()
+	_stop_button.visible = field_ready and moving
+	_wait_button.visible = field_ready and _preview_biome < 0 and not moving
+	_rest_button.visible = field_ready and _preview_biome < 0
+
+
+func _stop_walking() -> void:
+	if not _stop_button.is_visible_in_tree() or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+		return
+	_cancel_route()
+	if _route_active:
+		# The tile and its world turn are already committed. Align the sprite
+		# to that tile immediately, without advancing another world turn.
+		_dungeon_view.render_hero_route(_segment_end)
+		_route_active = false
+		_dungeon_view.set_hero_route_rendering(false)
+	_refresh_walk_buttons()
+
+
 func _reset_route_motion() -> void:
 	_cancel_route()
 	_door_strike_pending = false
@@ -849,6 +884,7 @@ func _route_to(cell: Vector2i) -> void:
 	_route_first = not _route_active or _segment_brakes
 	if not _route_active and not _dungeon_view.hero_is_tweening():
 		_step_route()
+	_refresh_walk_buttons()
 
 
 func _step_route() -> void:
@@ -913,6 +949,7 @@ func _process(delta: float) -> void:
 		return
 	if not _escape_animating and (_turns == null or _turns.phase != TurnSystem.Phase.STANDOFF):
 		_advance_route(delta)
+		_refresh_walk_buttons()
 
 
 func _advance_route(delta: float) -> void:
@@ -1238,8 +1275,7 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 			_floor_label.tooltip_text = ""
 		_atlas_button.visible = world.global_map != null
 		_room_bar.visible = _preview_biome >= 0
-		_wait_button.visible = _preview_biome < 0 and not _stats_panel.visible and not _door_strike_pending
-		_rest_button.visible = _wait_button.visible
+		_refresh_walk_buttons()
 		_rest_button.text = "Прервать" if _turns.resting else "Отдых"
 		if _preview_biome >= 0:
 			var current_type: int = world.map.room_at.get(player.cell, -1)

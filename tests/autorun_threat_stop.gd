@@ -45,6 +45,14 @@ func _fixture(enemy_x: int = -1, chase := false) -> EnemyState:
 	return enemy
 
 
+func _click_stop(position: Vector2, down: bool) -> void:
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.position = position
+	click.pressed = down
+	root.push_input(click, true)
+
+
 func _run() -> void:
 	root.size = Vector2i(444, 888)
 	_game = (load("res://game/ui/main.tscn") as PackedScene).instantiate()
@@ -78,6 +86,53 @@ func _run() -> void:
 	_game._advance_route(4.0)
 	_check(_world.player.cell == GOAL and _game._turns.turn_count == GOAL.x - START.x,
 		"A clear route is still continuous to the selected destination")
+
+	_fixture()
+	var stop: Button = _game._stop_button
+	_check(not stop.is_visible_in_tree() and _game._wait_button.is_visible_in_tree(),
+		"Idle explorer keeps the ordinary Wait control")
+	_game._route_to(GOAL)
+	_game._advance_route(_game._segment_duration / 2.0)
+	var halfway: Vector2 = _game._dungeon_view.hero_visual_position()
+	var committed: Vector2 = _game._dungeon_view._tile_position(START + Vector2i.RIGHT)
+	_check(stop.is_visible_in_tree() and not _game._wait_button.is_visible_in_tree()
+		and stop in _game._dungeon_view.pointer_exclusions and not halfway.is_equal_approx(committed),
+		"Stop replaces Wait during active movement and captures input from the map")
+	_game._pending_manual = Vector2i.LEFT
+	var stop_pos: Vector2 = stop.get_global_transform_with_canvas() * (stop.size * 0.5)
+	_click_stop(stop_pos, true)
+	_check(not _game._route_active and _game._path.is_empty() and _game._pending_manual == Vector2i.ZERO
+		and _game._dungeon_view.hero_visual_position().is_equal_approx(committed),
+		"The HUD press immediately snaps to the committed tile and clears all pending movement")
+	_click_stop(stop_pos, false)
+	_game._advance_route(4.0)
+	_check(_world.player.cell == START + Vector2i.RIGHT and _game._turns.turn_count == 1
+		and _game._turns.phase == TurnSystem.Phase.PLAYER,
+		"Releasing over the restored Wait button neither spends a turn nor sends a map tap")
+	_game._route_to(START)
+	_game._advance_route(4.0)
+	_check(_world.player.cell == START and _game._turns.turn_count == 2,
+		"A new order immediately works after an explicit Stop")
+
+	_fixture()
+	_game._route_to(GOAL)
+	stop_pos = root.get_final_transform() * stop.get_global_transform_with_canvas() * (stop.size * 0.5)
+	var touch := InputEventScreenTouch.new()
+	touch.position = stop_pos
+	touch.pressed = true
+	Input.parse_input_event(touch)
+	await process_frame
+	_check(not _game._route_active and _game._path.is_empty(),
+		"Touch presses the same Stop control before lift-off")
+	print("PRESSED ", _world.player.cell, " ", _game._turns.turn_count)
+	var release := touch.duplicate() as InputEventScreenTouch
+	release.pressed = false
+	Input.parse_input_event(release)
+	await process_frame
+	_game._advance_route(4.0)
+	_check(_world.player.cell == START + Vector2i.RIGHT and _game._turns.turn_count == 1,
+		"The released touchscreen tap likewise never leaks to the adjacent HUD or map")
+	print("RELEASED ", _world.player.cell, " ", _game._turns.turn_count)
 
 	foe = _fixture(6)
 	_game._route_to(foe.cell)
