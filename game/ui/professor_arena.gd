@@ -275,6 +275,8 @@ func _build_stage() -> void:
 	_scene.add_child(_skeleton)
 	_skeleton.hide()
 	_skeleton.impact.connect(_on_skeleton_impact)
+	_skeleton.wall_impact.connect(_on_skeleton_bones_hit_wall)
+	_skeleton.reassembly_started.connect(_on_skeleton_reassembly_started)
 	_combat_fx = ProfessorArenaFX.new()
 	_scene.add_child(_combat_fx)
 	_combat_fx.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -1151,6 +1153,18 @@ func _play_spell(entry: Dictionary) -> void:
 			else:
 				await get_tree().create_timer(0.22).timeout
 			await _ease_focus(_stage.size * 0.5, 0.0, 0.27)
+
+
+func _on_skeleton_bones_hit_wall(point: Vector2, incoming: Vector2) -> void:
+	# Return the camera to a wide shot, so the wall and the rebound read together.
+	_focus(point.lerp(_professor_contact(), 0.56), 0.18)
+	_accent(point, -incoming, &"dust", 1.27)
+	_accent(point, -incoming, &"steel_bash", 0.77)
+	_kick(incoming, 0.58)
+
+
+func _on_skeleton_reassembly_started() -> void:
+	_focus(_professor_contact() + Vector2.DOWN * 26.0, 0.31)
 
 
 func color_fall(defender: String) -> Color:

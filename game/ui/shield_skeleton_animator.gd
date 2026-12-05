@@ -6,14 +6,24 @@ signal impact(state: StringName)
 signal force_released(state: StringName)
 signal finished(state: StringName)
 signal shatter_finished
+signal wall_impact(scene_point: Vector2, incoming: Vector2)
+signal reassembly_started
 
 const PARTS := "res://assets/skeleton_combat/parts.webp"
 const COLUMNS := 4
 const ROWS := 5
 const JAW := 16
 const STEP := 1.0 / 120.0
-const FALL_TIME := 0.90
-const RETURN_TIME := 0.64
+const FALL_TIME := 0.94
+const RETURN_TIME := 1.48
+# Recovery clock: settle, lift feet/pelvis, fit rib cage, attach arms,
+# then socket the jaw and skull. Each part keeps the pose it landed in.
+const REJOIN := [
+	Vector2(0.90, 1.37), Vector2(0.34, 0.94), Vector2(0.13, 0.66), Vector2(0.53, 1.14),
+	Vector2(0.54, 1.00), Vector2(0.66, 1.10), Vector2(0.56, 1.05), Vector2(0.69, 1.15),
+	Vector2(0.12, 0.58), Vector2(0.03, 0.46), Vector2(0.17, 0.64), Vector2(0.07, 0.50),
+	Vector2(0.78, 1.23), Vector2(0.81, 1.28), Vector2(0.43, 0.99), Vector2(0.25, 0.74), Vector2(0.98, 1.40),
+]
 const GRAVITY := 1630.0
 const DURATION := {&"sword": 0.72, &"shield_bash": 0.66, &"blockade": 0.42, &"ram": 0.92, &"hurt": 0.42}
 const CONTACT := {&"sword": 0.35, &"shield_bash": 0.29, &"ram": 0.47}
@@ -39,6 +49,7 @@ class Fragment:
 	var spin: float
 	var floor_y: float
 	var edge_radius: float
+	var wall_hits := 0
 
 var book_advance := 0.0
 var manual_force_impact := false
@@ -59,6 +70,8 @@ var _returns := true
 var _scatter_sign := 1.0
 var _fracture_time := 0.0
 var _carry := 0.0
+var _reported_wall := false
+var _rebuilding := false
 
 
 func _ready() -> void:
@@ -140,21 +153,34 @@ func _begin_shatter(direction: Vector2, survives: bool, impulse: float) -> void:
 	_fracture_time = 0.0
 	_carry = 0.0
 	_fragments.clear()
+	_reported_wall = false
+	_rebuilding = false
 	_scatter_sign = -1.0 if direction.x < 0.0 else 1.0
 	for i in range(HOME.size()):
 		var p := _part_pose(i)
 		var f := Fragment.new()
 		f.pos = Vector2(p.x, p.y)
 		f.angle = p.z
-		var sway := _rng.randf_range(-75.0, 75.0)
-		var lift := _rng.randf_range(-265.0, -65.0) if i < 8 or i > 11 else _rng.randf_range(-182.0, -108.0)
 		var speed := _rng.randf_range(70.0, 244.0)
-		if i in [12, 13]:
-			speed *= 0.64
-		f.vel = Vector2((_scatter_sign * speed + sway) * impulse, lift * impulse)
+		var lift := _rng.randf_range(-230.0, -70.0)
+		if impulse >= 0.5:
+			# The force blast throws a directional fan, not a vertical fountain.
+			# The skull leads; the heavy shield and sword hit half a beat later.
+			var scene := get_parent() as Control
+			var width := scene.size.x if scene != null else 440.0
+			var wall := width * (0.945 if _scatter_sign > 0 else 0.055)
+			var to_wall := absf((wall - position.x - pose_origin().x) / pose_unit() - p.x)
+			var flight := _rng.randf_range(0.14, 0.28)
+			if i == 0:
+				flight = 0.125
+			elif i in [12, 13]:
+				flight += 0.07
+			speed = clampf(to_wall / flight * 1.12, 340.0, 3300.0)
+			lift = _rng.randf_range(-260.0, -90.0) if i not in [8, 9, 10, 11] else _rng.randf_range(-360.0, -210.0)
+		f.vel = Vector2(_scatter_sign * speed * impulse, lift * impulse)
 		if impulse < 0.5:
 			f.vel.x += _rng.randf_range(-18.0, 25.0)
-		f.spin = _rng.randf_range(-12.0, 12.0) * lerpf(0.62, 1.0, impulse)
+		f.spin = _rng.randf_range(8.0, 19.0) * (-1.0 if i % 2 == 0 else 1.0) * lerpf(0.48, 1.0, impulse)
 		f.edge_radius = clampf(_sprite_size(i).x * 0.30, 7.0, 29.0)
 		f.floor_y = -maxf(5.0, minf(26.0, _sprite_size(i).length() * 0.16)) + _rng.randf_range(-4.0, 10.0)
 		_fragments.append(f)
@@ -167,8 +193,8 @@ func _simulate_fragments(dt: float) -> void:
 	var origin_x := position.x + pose_origin().x
 	# Keep the spray in the arena. Bones that reach the side of the scene
 	# ricochet; they do not get teleported back at the start of reassembly.
-	var left_edge := -origin_x / unit if scene != null else -600.0
-	var right_edge := (scene.size.x - origin_x) / unit if scene != null else 600.0
+	var left_edge := (scene.size.x * 0.055 - origin_x) / unit if scene != null else -600.0
+	var right_edge := (scene.size.x * 0.945 - origin_x) / unit if scene != null else 600.0
 	for f in _fragments:
 		f.vel.y += GRAVITY * dt
 		f.pos += f.vel * dt
@@ -177,14 +203,18 @@ func _simulate_fragments(dt: float) -> void:
 		f.spin *= exp(-1.2 * dt)
 		var lower := left_edge + f.edge_radius
 		var upper := right_edge - f.edge_radius
-		if f.pos.x > upper and f.vel.x > 0.0:
-			f.pos.x = upper
-			f.vel.x *= -0.43
-			f.spin *= -0.58
-		elif f.pos.x < lower and f.vel.x < 0.0:
-			f.pos.x = lower
-			f.vel.x *= -0.43
-			f.spin *= -0.58
+		var side := 1.0 if f.pos.x > upper and f.vel.x > 0.0 else (-1.0 if f.pos.x < lower and f.vel.x < 0.0 else 0.0)
+		if side != 0.0:
+			var hit_speed := absf(f.vel.x)
+			var wall := right_edge if side > 0.0 else left_edge
+			f.pos.x = upper if side > 0.0 else lower
+			f.vel.x = -side * minf(hit_speed * 0.51, 620.0)
+			f.vel.y = clampf(f.vel.y + 38.0, -220.0, 350.0)
+			f.spin *= -0.73
+			f.wall_hits += 1
+			if not _reported_wall and hit_speed >= 285.0:
+				_reported_wall = true
+				wall_impact.emit(position + pose_origin() + Vector2(wall, f.pos.y) * unit, Vector2(side, 0.0))
 		if f.pos.y >= f.floor_y and f.vel.y > 0.0:
 			f.pos.y = f.floor_y
 			if f.vel.y > 32.0:
@@ -202,13 +232,18 @@ func _process(delta: float) -> void:
 		return
 	_clock = fposmod(_clock + delta, 40.0)
 	if _breaking:
+		var previous_time := _fracture_time
 		_fracture_time += delta
-		if _fracture_time < FALL_TIME or not _returns:
-			_carry += minf(0.08, delta)
+		var physical_delta := delta if not _returns else clampf(FALL_TIME - previous_time, 0.0, delta)
+		if physical_delta > 0.0:
+			_carry += minf(0.08, physical_delta)
 			while _carry >= STEP:
 				_simulate_fragments(STEP)
 				_carry -= STEP
-		if _fracture_time >= FALL_TIME + RETURN_TIME:
+		if _returns and not _rebuilding and _fracture_time >= FALL_TIME:
+			_rebuilding = true
+			reassembly_started.emit()
+		if _fracture_time >= FALL_TIME + (RETURN_TIME if _returns else 0.48):
 			_alive = _returns
 			_breaking = false
 			if _returns:
@@ -350,6 +385,11 @@ func _draw_piece(i: int, p: Vector2, angle: float, alpha := 1.0) -> void:
 	draw_texture_rect_region(_sheet, Rect2(-extent * 0.5, extent), _regions[i], Color(1, 1, 1, alpha))
 
 
+func _join_progress(i: int) -> float:
+	var window: Vector2 = REJOIN[i]
+	return _smooth(_fracture_time - FALL_TIME, window.x, window.y) if _returns else 0.0
+
+
 func _draw() -> void:
 	if not _alive:
 		for i in ORDER + [14, 15]:
@@ -359,13 +399,13 @@ func _draw() -> void:
 		draw_set_transform(Vector2.ZERO)
 		return
 	if _breaking:
-		var r := _smooth(_fracture_time, FALL_TIME, FALL_TIME + RETURN_TIME) if _returns else 0.0
 		draw_set_transform(Vector2.ZERO)
 		var u := pose_unit()
 		for i in ORDER + [14, 15]:
 			if i >= _fragments.size():
 				continue
 			var f: Fragment = _fragments[i]
+			var r := _join_progress(i)
 			var home := _part_pose(i)
 			var to := Vector2(home.x, home.y)
 			var at := f.pos.lerp(to, r)

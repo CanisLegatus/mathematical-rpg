@@ -78,6 +78,15 @@ func _run() -> void:
 	await create_timer(0.16).timeout
 	_check(_arena._skeleton._fragments[0].pos.distance_to(skull_after_impact) > 5.0,
 		"The skull is a moving body, not baked into a still")
+	var rig := _arena._skeleton
+	_check(await _wait(func() -> bool: return rig._fragments[0].wall_hits > 0),
+		"The independently moving skull actually hits the arena wall")
+	_check(rig._fragments[0].vel.x < 0.0, "The skull rebounds back into the arena")
+	_check(await _wait(func() -> bool: return rig._fracture_time >= rig.FALL_TIME + 0.51),
+		"The survivor has a distinct reconstruction phase")
+	_check(rig._join_progress(9) > 0.99 and rig._join_progress(1) > 0.0
+		and rig._join_progress(1) < 1.0 and rig._join_progress(0) == 0.0 and _arena._playing,
+		"Feet lock first, ribs follow, and the head still waits while the turn stays closed")
 	_check(await _wait(func() -> bool: return not _arena._playing), "The bones finish reassembling before giving control back")
 	_check(_arena._skeleton._alive and not _duel.professor_charged and _has_event("reassemble") and not _has_event("ram"),
 		"Surviving enemy reassembles and loses its response instead of charging")
