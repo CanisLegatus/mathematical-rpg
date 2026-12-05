@@ -88,6 +88,9 @@ func _run() -> void:
 		"A clear route is still continuous to the selected destination")
 
 	_fixture()
+	# Let Godot lay out the bottom HUD before exercising real input.
+	await process_frame
+	await process_frame
 	var stop: Button = _game._stop_button
 	_check(not stop.is_visible_in_tree() and _game._wait_button.is_visible_in_tree(),
 		"Idle explorer keeps the ordinary Wait control")

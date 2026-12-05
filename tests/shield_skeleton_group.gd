@@ -130,7 +130,7 @@ func _block_and_death_rules(world: WorldState, roster: Array[EnemyState]) -> boo
 	duel.choose(ProfessorDuel.Action.BLOCK)
 	var survived := duel.player_hp == hp and duel.last_exchange.size() == 4 and duel.round_number == 2
 	for e: Dictionary in duel.last_exchange.slice(1):
-		survived = survived and e["outcome"] == "block"
+		survived = survived and e["outcome"] in ["block", "dodge"]
 	duel.select_target(1)
 	duel.professor_hp = 1
 	duel.choose(ProfessorDuel.Action.CAST)

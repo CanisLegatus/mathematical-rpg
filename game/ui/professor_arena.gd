@@ -214,7 +214,7 @@ func _ready() -> void:
 	_action_grid.add_theme_constant_override("v_separation", 5)
 	controls.add_child(_action_grid)
 	_add_action(ProfessorDuel.Action.STRIKE, "Удар", "Выносливость · физический урон без задачи", Color("#b56c50"))
-	_add_action(ProfessorDuel.Action.BLOCK, "Блок", "Тратит ход. Обычный удар не пробьёт; тяжёлый ослабеет.", Color("#728b8d"))
+	_add_action(ProfessorDuel.Action.BLOCK, "Защита", "Вместо атаки: выше шанс уворота. Если не увернулись, обычный удар блокируется, тяжёлый слабеет.", Color("#728b8d"))
 	_add_action(ProfessorDuel.Action.CAST, "Исчисление", "Математическое заклинание · задача", Color("#6096bb"))
 	_add_action(ProfessorDuel.Action.REST, "Вдох", "Потратить ход и вернуть выносливость", Color("#a48a56"))
 
@@ -785,27 +785,28 @@ func _refresh_targets() -> void:
 		if button != null:
 			button.visible = show_slot and not massive
 		var is_fanned := _fan_stack >= 0 and massive and _stack_of(slot) == _fan_stack if show_slot else false
-		_target_badges[slot].visible = show_slot and _slot_hp[slot] > 0 and (not massive or is_fanned or slot == _display_slot or _slot_charge[slot])
+		var exposed := show_slot and not _playing and (_duel as ShieldSkeletonDuel).exposed_at(slot)
+		_target_badges[slot].visible = show_slot and _slot_hp[slot] > 0 and (not massive or is_fanned or slot == _display_slot or _slot_charge[slot] or exposed)
 		if not show_slot:
 			continue
 		var hp := _slot_hp[slot]
 		var selected := _display_slot == slot
 		var threat := _slot_charge[slot]
-		var icon := "!" if threat else ("◆" if selected else "·")
+		var icon := "!" if threat else ("+" if exposed else ("◆" if selected else "·"))
 		var text := "%s %d · %d HP" % [icon, slot + 1, hp] if hp > 0 else "%d · пал" % (slot + 1)
 		# Keep the roster truthful while the timeline plays, not just at round end.
-		var edge := Color("#d98568") if threat else (GOLD if selected else EDGE)
+		var edge := Color("#d98568") if threat else (BLUE if exposed else (GOLD if selected else EDGE))
 		if button != null:
 			button.text = text
-			button.tooltip_text = "Готовит таран" if threat else ("Под щитом" if _slot_guard[slot] else "Выбрать цель")
+			button.tooltip_text = "Готовит таран" if threat else ("Открыт для контрудара" if exposed else ("Под щитом" if _slot_guard[slot] else "Выбрать цель"))
 			button.disabled = _playing or _duel.phase != ProfessorDuel.Phase.CHOOSE or hp <= 0
 			var style := _panel(Color("#39303b") if selected else Color("#211d27"), edge, 2 if selected or threat else 1)
 			button.add_theme_stylebox_override("normal", style)
 			button.add_theme_stylebox_override("disabled", style)
 			button.add_theme_color_override("font_disabled_color", edge if hp > 0 else MUTED)
 		var badge := _target_badges[slot]
-		badge.text = ("! " if threat else ("◆ " if selected and massive else "")) + str(slot + 1)
-		badge.add_theme_color_override("font_color", edge if selected or threat else Color("#d8cbb5"))
+		badge.text = ("! " if threat else ("+ " if exposed else ("◆ " if selected and massive else ""))) + str(slot + 1)
+		badge.add_theme_color_override("font_color", edge if selected or threat or exposed else Color("#d8cbb5"))
 
 
 func present(duel: ProfessorDuel, backdrop := SkeletonBackdrop.CRYPT) -> void:
@@ -901,17 +902,35 @@ func _update() -> void:
 	_exit.text = ("Продолжить" if ended else "") if _skeleton_mode else ("Вернуться к заставе" if ended else "Остановить спарринг")
 	_exit.disabled = _playing
 	_exit.visible = not composing and (ended or not _skeleton_mode)
-	if choosing and not _is_group():
-		if _duel.professor_charged:
-			_result.text = "Таран на следующем ходу! Сбейте его заклинанием." if _skeleton_mode else "Жульбэн зарядил тяжёлый удар. " + _upper_result
+	if choosing:
+		if _skeleton_mode:
+			var duel := _duel as ShieldSkeletonDuel
+			var threats := _slot_charge.count(true) if _is_group() else int(_duel.professor_charged)
+			if threats > 0:
+				_result.text = "Таран ×%d: сбейте магией или примите в защите (−%d выносливости за таран)." % [threats, ShieldSkeletonDuel.BRACE_COST]
+				if _duel.player_stamina < ShieldSkeletonDuel.BRACE_COST:
+					_result.text = "Таран ×%d: не хватит сил удержать удар. Можно уклониться в защите или сбить магией." % threats
+				elif _duel.player_stamina < threats * ShieldSkeletonDuel.BRACE_COST:
+					_result.text += " На все тараны сил не хватит."
+				if duel.exposed_at(duel.selected_slot):
+					_result.text += " Выбранная цель открыта для контрудара."
+			elif duel.exposed_at(duel.selected_slot):
+				_result.text = "Щитоносец открыт! Сейчас обычный удар станет контрударом."
+			elif _is_group():
+				for slot in range(duel.opponents.size()):
+					if duel.exposed_at(slot):
+						_result.text = "Щитоносец %d открыт для контрудара." % (slot + 1)
+						break
+		elif _duel.professor_charged:
+			_result.text = "Жульбэн зарядил тяжёлый удар. " + _upper_result
 		elif _duel.professor_guarding:
-			_result.text = ("Щитоносец под щитом. " if _skeleton_mode else "Жульбэн под щитом. ") + _upper_result
+			_result.text = "Жульбэн под щитом. " + _upper_result
 
 
 func _set_stance(player_guarding: bool, professor_guarding: bool, professor_charged: bool) -> void:
 	var left: Label = _left["stance"]
 	var right: Label = _right["stance"]
-	left.text = "БЛОК" if player_guarding else ""
+	left.text = "ЗАЩИТА" if player_guarding else ""
 	right.text = ("БЛОКАДА" if _skeleton_mode else "ЗАРЯД") if professor_charged else ("ЩИТ" if professor_guarding else "")
 	left.visible = player_guarding
 	right.visible = professor_charged or professor_guarding
@@ -1295,9 +1314,11 @@ func _on_skeleton_impact(state: StringName) -> void:
 func _play_wall_slam(entry: Dictionary) -> void:
 	var damage := int(entry.get("damage", 0))
 	var blocked: bool = entry.get("outcome", "") == "block"
+	var braced: bool = entry.get("braced", false)
 	var origin := _hero_contact()
 	var wall := Vector2(maxf(15.0, _stage.size.x * 0.065), origin.y + 4.0)
-	var offset := Vector2(wall.x - origin.x, 0.0)
+	var impact := origin.lerp(wall, 0.60) if braced else wall
+	var offset := Vector2(impact.x - origin.x, 0.0)
 	_accent(origin, Vector2.LEFT, &"block", 1.0)
 	_kick(Vector2.LEFT, 0.49)
 	_ram_motion = create_tween().set_trans(Tween.TRANS_CUBIC)
@@ -1305,19 +1326,19 @@ func _play_wall_slam(entry: Dictionary) -> void:
 		_hero.position = _hero_home + offset * t + Vector2.UP * sin(PI * t) * 9.0
 		_hero.rotation = -0.21 * t
 		_player_shadow.position = _shadow_home + offset * t
-		_focus(origin.lerp(wall, t), lerpf(0.26, 0.94, t))
+		_focus(origin.lerp(impact, t), lerpf(0.26, 0.76 if braced else 0.94, t))
 	, 0.0, 1.0, 0.105).set_ease(Tween.EASE_IN)
 	_ram_motion.tween_callback(func() -> void:
-		_status.text = "УДАР О СТЕНУ"
-		_hero.play_pose(&"hit", 0.46)
+		_status.text = "ТАРАН УДЕРЖАН" if braced else "УДАР О СТЕНУ"
+		_hero.play_pose(&"block" if braced else &"hit", 0.46)
 		_change_visible_hp("player", -damage)
-		_accent(wall, Vector2.RIGHT, &"dust", 1.38)
-		_accent(wall, Vector2.RIGHT, &"steel_bash", 1.35)
+		_accent(impact, Vector2.RIGHT, &"dust", 1.38)
+		_accent(impact, Vector2.RIGHT, &"steel_bash", 1.35)
 		if not blocked:
-			_accent(wall, Vector2.RIGHT, &"blood", 1.05)
-		_float_feedback("Блок · −%d" % damage if blocked else "−%d" % damage, PLAYER_X, GOLD)
+			_accent(impact, Vector2.RIGHT, &"blood", 1.05)
+		_float_feedback(("Удержал · −%d" if braced else ("Блок · −%d" if blocked else "−%d")) % damage, PLAYER_X, GOLD)
 		_show_wound(entry)
-		_kick(Vector2.RIGHT, 1.0, 1.0)
+		_kick(Vector2.RIGHT, 0.70 if braced else 1.0, 0.52 if braced else 1.0)
 	)
 	_ram_motion.tween_interval(0.12)
 	_ram_motion.tween_method(func(t: float) -> void:
@@ -1358,6 +1379,9 @@ func _physical_contact(entry: Dictionary) -> void:
 	_kick(direction, 0.10 if missed else (0.78 if charged else (0.39 if blocked else 0.53)),
 		(0.28 if blocked else (0.91 if charged else 0.71)) if not from_player and damage > 0 else 0.0)
 	var caption := "Уворот" if missed else ("Блок · −%d" % damage if blocked and damage > 0 else ("Блок" if blocked else "−%d" % damage))
+	if bool(entry.get("counter", false)):
+		caption = "Контрудар · −%d" % damage
+		_status.text = "КОНТРУДАР"
 	_float_feedback(caption, PROFESSOR_X if from_player else PLAYER_X, GOLD)
 	if damage > 0:
 		_change_visible_hp(defender, -damage)
@@ -1457,7 +1481,7 @@ func _play_support(entry: Dictionary) -> void:
 	var player := actor == "player"
 	var kind := str(entry["kind"])
 	var at := _contact(actor)
-	var word := {"guard":"Блок" if player else "Щит", "charge":"Заряжает удар", "heal":"+%d здоровья" % int(entry.get("amount", 0)), "rest":"Передышка"}
+	var word := {"guard":"Защита" if player else "Щит", "charge":"Заряжает удар", "heal":"+%d здоровья" % int(entry.get("amount", 0)), "rest":"Передышка"}
 	var brush := {"guard":&"block", "charge":&"cast", "heal":&"counter", "rest":&"breath"}
 	if player:
 		if kind == "guard":

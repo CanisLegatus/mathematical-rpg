@@ -89,9 +89,37 @@ func _ram() -> void:
 		"Next opponent turn performs large ram damage and clears the charge")
 	var guarded := _fixture()
 	_active_blockade(guarded)
+	guarded.player_calc = 0
+	guarded.weak_cast_used = true
+	var stamina := guarded.player_stamina
 	_check(guarded.choose(A.BLOCK) and guarded.last_exchange[-1]["outcome"] == "block"
 		and guarded.last_exchange[-1]["damage"] > 0 and guarded.last_exchange[-1]["damage"] < ram.damage,
 		"Player block mitigates but does not stop the ram")
+	_check(guarded.last_exchange[-1]["braced"] and guarded.wound_hp == 0
+		and guarded.player_stamina == stamina - ShieldSkeletonDuel.BRACE_COST and guarded.exposed_at(0),
+		"Without mana a paid brace prevents the wound and opens the ramming skeleton")
+	_check(guarded.choose(A.STRIKE) and guarded.last_exchange[0].get("counter", false)
+		and guarded.last_exchange[0]["damage"] > 0 and not guarded.exposed_at(0),
+		"Opening converts the next normal strike into a counter and then expires")
+	var tired := _fixture()
+	_active_blockade(tired)
+	tired.player_stamina = 0
+	_check(tired.choose(A.BLOCK) and not tired.last_exchange[-1]["braced"]
+		and tired.last_exchange[-1]["damage"] < ram.damage and tired.wound_hp > 0,
+		"With no stamina stance still reduces damage but cannot guarantee no wound")
+	var nimble := _fixture()
+	_active_blockade(nimble)
+	nimble.player_dodges = true
+	stamina = nimble.player_stamina
+	_check(nimble.choose(A.BLOCK) and nimble.last_exchange[-1]["outcome"] == "dodge"
+		and nimble.player_stamina == stamina and nimble.wound_hp == 0 and nimble.exposed_at(0),
+		"A successful stance dodge avoids ram and costs no brace stamina")
+	var late := _fixture()
+	_active_blockade(late)
+	late.choose(A.BLOCK)
+	late.choose(A.REST)
+	_check(not late.exposed_at(0) and late.choose(A.STRIKE)
+		and not late.last_exchange[0].get("counter", false), "Skipping the counter window consumes it")
 	var waiting := _fixture()
 	_active_blockade(waiting)
 	_check(waiting.expire_choice() and waiting.last_exchange[0]["kind"] == "pass"

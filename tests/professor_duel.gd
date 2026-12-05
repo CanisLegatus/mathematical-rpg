@@ -117,20 +117,30 @@ func _turns_and_physical() -> void:
 		"Shield stops a regular hit without also rolling dodge")
 	_check(_event(duel, 1, "charge", "professor") and duel.professor_charged and not duel.professor_guarding,
 		"Preparation is a separate turn and does not inherit the previous shield")
+	duel.player_dodges = false
 	_check(duel.choose(A.BLOCK) and _event(duel, 0, "guard", "player")
 		and _event(duel, 1, "book", "professor", "block") and duel.last_exchange[1]["charged"],
 		"Block spends the player's turn and intercepts the charged hit")
 	_check(duel.last_exchange[1]["damage"] > 0 and duel.last_exchange[1]["damage"] < 12
 		and duel.player_hp == hp - int(duel.last_exchange[1]["damage"]) and not duel.professor_charged,
-		"Charged damage penetrates at reduced strength, even when dodge would otherwise succeed")
+		"Charged damage penetrates at reduced strength if not dodged")
 	duel.professor_hp = 8
 	_check(duel.choose(A.REST) and _event(duel, 1, "heal", "professor")
 		and duel.professor_hp == 18 and duel._heal_charges == 0, "Healing restores a fixed amount on its own turn and spends the single dose")
 	hp = duel.player_hp
 	rolls = duel.dodge_calls
 	_check(duel.choose(A.BLOCK) and _event(duel, 1, "book", "professor", "block")
-		and duel.player_hp == hp and duel.dodge_calls == rolls and not duel.player_guarding,
+		and duel.player_hp == hp and duel.dodge_calls == rolls + 1 and not duel.player_guarding,
 		"Normal physical deals zero through a block; that block expires when the next turn begins")
+
+	var agile := _fixture([E.BOOK])
+	var passive_odds := agile._physical_evasion_chance(true)
+	agile.player_guarding = true
+	_check(is_equal_approx(agile._physical_evasion_chance(true), passive_odds + ProfessorDuel.STANCE_EVASION_BONUS),
+		"Active stance improves evasion odds until the next player turn")
+	agile.player_dodges = true
+	_check(agile.choose(A.BLOCK) and _event(agile, 1, "book", "professor", "dodge")
+		and agile.player_hp == agile.player_hp_max, "Stance first rolls for evasion, then falls back to mitigation")
 
 	var expired := _fixture([E.BOOK, E.BOOK])
 	expired.choose(A.BLOCK)

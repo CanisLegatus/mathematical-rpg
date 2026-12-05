@@ -31,6 +31,7 @@ var _hud_chip: Button
 var _stats_panel: PanelContainer
 var _stats_grid: GridContainer
 var _menu_button: Button
+var _step_slot: Control
 var _wait_button: Button
 var _stop_button: Button
 var _stop_pointer_held := false
@@ -41,7 +42,8 @@ var _rest_button: Button
 var _rest_clock := 0.0
 var _medkit_sound: AudioStreamPlayer
 var _field_wound: WoundFlash
-var _context: VBoxContainer
+var _field_footer: VBoxContainer
+var _context: PanelContainer
 var _toast: PanelContainer
 var _toast_label: Label
 var _toast_timer: Timer
@@ -329,92 +331,102 @@ func _build_exploration() -> void:
 	_room_bar.offset_top = 92
 	_room_bar.offset_bottom = 136
 
-	_wait_button = _overlay_button("Ждать", 46, 15)
+	_field_footer = DungeonStyle.column(5)
+	_field_footer.mouse_filter = MOUSE_FILTER_IGNORE
+	_hud.add_child(_field_footer)
+	_field_footer.set_anchors_and_offsets_preset(PRESET_BOTTOM_WIDE)
+	_field_footer.offset_left = 12
+	_field_footer.offset_right = -12
+	_field_footer.offset_top = -62
+	_field_footer.offset_bottom = -14
+	_field_footer.grow_vertical = GROW_DIRECTION_BEGIN
+	_field_footer.minimum_size_changed.connect(_fit_field_footer.call_deferred)
+
+	_context = PanelContainer.new()
+	_context.mouse_filter = MOUSE_FILTER_IGNORE
+	_context.size_flags_horizontal = SIZE_SHRINK_CENTER
+	_context.custom_minimum_size.x = 220
+	_context.add_theme_stylebox_override("panel", _overlay_box(Color("#11191de8"), Color("#6a5132"), 6))
+	_field_footer.add_child(_context)
+	_status = DungeonStyle.label("", 13, DungeonStyle.PAPER)
+	_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_context.add_child(_status)
+
+	var row := HFlowContainer.new()
+	row.alignment = FlowContainer.ALIGNMENT_CENTER
+	row.last_wrap_alignment = FlowContainer.LAST_WRAP_ALIGNMENT_CENTER
+	row.mouse_filter = MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("h_separation", 6)
+	row.add_theme_constant_override("v_separation", 5)
+	_field_footer.add_child(row)
+
+	# Reuse one slot so Stop is immediately tappable even before the next
+	# container layout, and its release cannot land on a different action.
+	_step_slot = Control.new()
+	_step_slot.mouse_filter = MOUSE_FILTER_IGNORE
+	_step_slot.custom_minimum_size = Vector2(72, 48)
+	row.add_child(_step_slot)
+	_wait_button = _overlay_button("Ждать", 48, 15)
+	_wait_button.custom_minimum_size.x = 72
 	_wait_button.tooltip_text = "Пропустить один ход (Пробел)"
 	_wait_button.focus_mode = Control.FOCUS_NONE
-	_hud.add_child(_wait_button)
-	_wait_button.set_anchors_and_offsets_preset(PRESET_BOTTOM_LEFT)
-	_wait_button.offset_left = 12
-	_wait_button.offset_right = 108
-	_wait_button.offset_top = -60
-	_wait_button.offset_bottom = -14
 	_wait_button.pressed.connect(_wait_turn)
+	_step_slot.add_child(_wait_button)
+	_wait_button.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_wait_button.hide()
-	_stop_button = _overlay_button("■ Стоп", 46, 15, true)
+	_stop_button = _overlay_button("■ Стоп", 48, 15, true)
+	_stop_button.custom_minimum_size.x = 72
 	_stop_button.tooltip_text = "Остановить движение и сбросить маршрут"
 	_stop_button.focus_mode = Control.FOCUS_NONE
 	_stop_button.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
-	_hud.add_child(_stop_button)
-	_stop_button.set_anchors_and_offsets_preset(PRESET_BOTTOM_LEFT)
-	_stop_button.offset_left = _wait_button.offset_left
-	_stop_button.offset_right = _wait_button.offset_right
-	_stop_button.offset_top = _wait_button.offset_top
-	_stop_button.offset_bottom = _wait_button.offset_bottom
 	_stop_button.pressed.connect(_stop_button_pressed)
+	_step_slot.add_child(_stop_button)
+	_stop_button.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_stop_button.hide()
-	_rest_button = _overlay_button("Отдых", 44, 15)
+	_rest_button = _overlay_button("Отдых", 48, 15)
+	_rest_button.custom_minimum_size.x = 84
 	_rest_button.focus_mode = Control.FOCUS_NONE
 	_rest_button.tooltip_text = "Отдохнуть до восстановления доступного здоровья (R)"
-	_hud.add_child(_rest_button)
-	_rest_button.set_anchors_and_offsets_preset(PRESET_BOTTOM_LEFT)
-	_rest_button.offset_left = 12
-	_rest_button.offset_right = 108
-	_rest_button.offset_top = -110
-	_rest_button.offset_bottom = -66
 	_rest_button.pressed.connect(_toggle_rest)
+	row.add_child(_rest_button)
 	_rest_button.hide()
 	_inventory_button = _overlay_button("", 48, 15, true)
+	_inventory_button.custom_minimum_size.x = 50
 	_inventory_button.icon = preload("res://assets/ui/inventory/backpack.png")
 	_inventory_button.expand_icon = true
 	_inventory_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_inventory_button.add_theme_constant_override("icon_max_width", 32)
 	_inventory_button.tooltip_text = "Рюкзак (I)"
 	_inventory_button.focus_mode = Control.FOCUS_NONE
-	_hud.add_child(_inventory_button)
-	_inventory_button.set_anchors_and_offsets_preset(PRESET_BOTTOM_LEFT)
-	_inventory_button.offset_left = 12
-	_inventory_button.offset_right = 65
-	_inventory_button.offset_top = -166
-	_inventory_button.offset_bottom = -116
 	_inventory_button.pressed.connect(_open_inventory)
+	row.add_child(_inventory_button)
 	_inventory_button.hide()
 
-	_context = DungeonStyle.column(5)
-	_hud.add_child(_context)
-	_context.set_anchors_and_offsets_preset(PRESET_BOTTOM_RIGHT)
-	_context.offset_left = -248
-	_context.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	_context.offset_right = -12
-	_context.offset_top = -101
-	_context.offset_bottom = -14
-	var context_badge := PanelContainer.new()
-	context_badge.add_theme_stylebox_override("panel", _overlay_box(Color("#11191de8"), Color("#6a5132"), 6))
-	_context.add_child(context_badge)
-	_status = DungeonStyle.label("", 13, DungeonStyle.PAPER)
-	_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	context_badge.add_child(_status)
+	# Usually the context shares the same line. At very narrow widths its
+	# controls wrap together; never put the three main controls in a column.
 	_door_actions = HBoxContainer.new()
+	_door_actions.mouse_filter = MOUSE_FILTER_IGNORE
 	_door_actions.add_theme_constant_override("separation", 6)
-	_context.add_child(_door_actions)
-	_object_button = _overlay_button("Осмотреть", 46, 14, true)
+	row.add_child(_door_actions)
+	_object_button = _overlay_button("Осмотреть", 48, 14, true)
 	_object_button.size_flags_horizontal = SIZE_EXPAND_FILL
 	_object_button.pressed.connect(_open_nearby_object)
 	_door_actions.add_child(_object_button)
-	_kit_pickup_button = _overlay_button("В рюкзак", 46, 14)
+	_kit_pickup_button = _overlay_button("В рюкзак", 48, 14)
 	_kit_pickup_button.size_flags_horizontal = SIZE_EXPAND_FILL
 	_kit_pickup_button.pressed.connect(_pick_up_kit)
 	_door_actions.add_child(_kit_pickup_button)
 	_kit_pickup_button.hide()
-	_door_main_button = _overlay_button("Открыть", 46, 14, true)
+	_door_main_button = _overlay_button("Открыть", 48, 14, true)
 	_door_main_button.size_flags_horizontal = SIZE_EXPAND_FILL
 	_door_main_button.pressed.connect(_use_door.bind(false))
 	_door_actions.add_child(_door_main_button)
-	_door_break_button = _overlay_button("Выломать", 46, 14)
+	_door_break_button = _overlay_button("Выломать", 48, 14)
 	_door_break_button.size_flags_horizontal = SIZE_EXPAND_FILL
 	_door_break_button.pressed.connect(_use_door.bind(true))
 	_door_actions.add_child(_door_break_button)
-	_professor_button = _overlay_button("Поговорить", 46, 14, true)
+	_professor_button = _overlay_button("Поговорить", 48, 14, true)
 	_professor_button.size_flags_horizontal = SIZE_EXPAND_FILL
 	_professor_button.pressed.connect(_open_professor)
 	_door_actions.add_child(_professor_button)
@@ -478,7 +490,11 @@ func _build_exploration() -> void:
 
 	# The map uses _input for camera gestures; reserve overlay controls before
 	# that stage consumes a tap and prevents normal Control handling.
-	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _stop_button, _rest_button, _inventory_button, _context, _stats_panel])
+	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _stop_button, _rest_button, _inventory_button, _context, _door_actions, _stats_panel])
+
+
+func _fit_field_footer() -> void:
+	_field_footer.offset_top = _field_footer.offset_bottom - _field_footer.get_combined_minimum_size().y
 
 
 func _show_toast(message: String) -> void:
@@ -498,7 +514,8 @@ func _set_stats(open: bool) -> void:
 		return
 	_stats_panel.visible = open
 	_refresh_walk_buttons()
-	_context.visible = not open and (_object_button.visible or _door_actions.visible)
+	_field_footer.visible = not open and not _inventory_panel.is_open()
+	_context.visible = not open and _door_actions.visible
 
 
 static func _overlay_box(fill: Color, stroke: Color, padding: int) -> StyleBoxFlat:
@@ -757,6 +774,7 @@ func _open_inventory() -> void:
 	_dungeon_view.set_input_enabled(false)
 	_toast.hide()
 	_inventory_panel.present(_inventory_rows(), _inventory_equipped())
+	_field_footer.hide()
 
 
 func _close_inventory() -> void:
@@ -939,6 +957,7 @@ func _refresh_walk_buttons() -> void:
 	var moving := _route_active or not _path.is_empty()
 	_stop_button.visible = field_ready and moving
 	_wait_button.visible = field_ready and _preview_biome < 0 and not moving
+	_step_slot.visible = _stop_button.visible or _wait_button.visible
 	_rest_button.visible = field_ready and _preview_biome < 0
 	_inventory_button.visible = _rest_button.visible
 
@@ -1465,6 +1484,7 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		_professor_button.visible = mentor and not crossing
 		_door_actions.visible = (door != null or adjacent != null or crossing or mentor or kit) and not _turns.resting
 		_context.visible = _door_actions.visible and not _stats_panel.visible
+		_field_footer.visible = not _stats_panel.visible and not _inventory_panel.is_open()
 		if crossing:
 			_status.text = "Открытый проход в соседний сектор"
 			_door_main_button.show()

@@ -16,6 +16,7 @@ const REFLECT_MS := 4000
 const EMERGENCY_QUESTION_MS := 13000
 const FORCE_COST := 2
 const DEFENSE_COST := 1
+const STANCE_EVASION_BONUS := 0.20
 # Local to the sparring match; does not increase expedition resources.
 const TRAINING_CALC := 10
 const STRIKE_COST := 2
@@ -117,7 +118,7 @@ func choose(action: int) -> bool:
 		Action.BLOCK:
 			player_guarding = true
 			_event("player", "guard")
-			notes.append("Вы встаёте в блок.")
+			notes.append("Вы принимаете защитную стойку.")
 		Action.REST:
 			var restored := mini(REST_AMOUNT, player_stamina_max - player_stamina)
 			player_stamina += restored
@@ -269,9 +270,7 @@ func _physical_attack(player_attacks: bool, charged: bool, notes: Array[String])
 	var blocked := professor_guarding if player_attacks else player_guarding
 	var raw: int
 	if player_attacks:
-		var energy := float(player_stamina) / float(player_stamina_max)
-		player_stamina -= STRIKE_COST
-		raw = maxi(2, roundi((_strength + 1) * lerpf(0.78, 1.0, energy)) - 1)
+		raw = _spend_basic_strike()
 	else:
 		var energy := float(professor_stamina) / float(professor_stamina_max)
 		professor_stamina -= CHARGED_BOOK_COST if charged else BOOK_COST
@@ -280,12 +279,12 @@ func _physical_attack(player_attacks: bool, charged: bool, notes: Array[String])
 			professor_charged = false
 
 	var outcome := "hit"
-	if blocked:
-		outcome = "block"
-		raw = maxi(1, roundi(raw * 0.42)) if charged else 0
-	elif _physical_evaded(not player_attacks):
+	if _weapon_evaded(not player_attacks, blocked):
 		outcome = "dodge"
 		raw = 0
+	elif blocked:
+		outcome = "block"
+		raw = maxi(1, roundi(raw * 0.42)) if charged else 0
 	var damage := _damage(not player_attacks, raw)
 	_event(actor, kind, {"outcome": outcome, "damage": damage, "charged": charged})
 	if outcome == "dodge":
@@ -302,12 +301,26 @@ func _physical_attack(player_attacks: bool, charged: bool, notes: Array[String])
 		notes.append("%s: −%d здоровья." % [label, damage])
 
 
+func _spend_basic_strike() -> int:
+	var energy := float(player_stamina) / float(player_stamina_max)
+	player_stamina -= STRIKE_COST
+	return maxi(2, roundi((_strength + 1) * lerpf(0.78, 1.0, energy)) - 1)
+
+
+func _weapon_evaded(target_is_player: bool, blocked: bool) -> bool:
+	return (not blocked or target_is_player) and _physical_evaded(target_is_player)
+
+
 func _physical_evaded(target_is_player: bool) -> bool:
+	return _rng.randf() < _physical_evasion_chance(target_is_player)
+
+
+func _physical_evasion_chance(target_is_player: bool) -> float:
 	var energy := float(player_stamina) / float(player_stamina_max) if target_is_player else float(professor_stamina) / float(professor_stamina_max)
 	var agility := _agility if target_is_player else 3
 	var opponent := 3 if target_is_player else _agility
 	var odds := clampf(0.09 + 0.15 * energy + 0.026 * (agility - opponent), 0.05, 0.50)
-	return _rng.randf() < odds
+	return odds + (STANCE_EVASION_BONUS if target_is_player and player_guarding else 0.0)
 
 
 func _start_spell(source: String, power: int, weak: bool, notes: Array[String]) -> void:

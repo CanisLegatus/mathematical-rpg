@@ -6,10 +6,13 @@ extends ProfessorDuel
 const BLOCKADE_EVERY := 3
 const MAX_OPPONENTS := FieldEncounter.CAPACITY
 const PLAYER_SLOT := -1
+const BRACE_COST := 2
+const COUNTER_MULTIPLIER := 1.30
 
 var enemy_state: EnemyState
 var _ordinary_since_charge := 0
 var _reassembling := false
+var _exposed_round := -1
 var opponents: Array[EnemyState] = []
 var selected_slot := 0
 var _active_slot := 0
@@ -47,7 +50,7 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 		if opponents.size() < MAX_OPPONENTS and ally != null and ally.hp > 0 and not opponents.has(ally):
 			opponents.append(ally)
 	for foe: EnemyState in opponents:
-		_slots.append({"hp": foe.hp, "guard": false, "charge": false, "ordinary": 0, "rebuild": false})
+		_slots.append({"hp": foe.hp, "guard": false, "charge": false, "ordinary": 0, "rebuild": false, "exposed_round": -1})
 	if is_group():
 		match opponents.size():
 			2: last_message = "Два щитоносца преграждают проход."
@@ -129,6 +132,13 @@ func hp_at(slot: int) -> int:
 	return int(_slots[slot]["hp"])
 
 
+func exposed_at(slot: int) -> bool:
+	if slot < 0 or slot >= opponents.size() or hp_at(slot) <= 0:
+		return false
+	var until := _exposed_round if slot == _active_slot else int(_slots[slot]["exposed_round"])
+	return until == round_number
+
+
 func select_target(slot: int) -> bool:
 	if not is_group() or phase != Phase.CHOOSE or slot < 0 or slot >= opponents.size() or hp_at(slot) <= 0:
 		return false
@@ -141,7 +151,7 @@ func _load_slot(slot: int) -> void:
 	if slot == _active_slot:
 		return
 	_slots[_active_slot] = {"hp": professor_hp, "guard": professor_guarding, "charge": professor_charged,
-		"ordinary": _ordinary_since_charge, "rebuild": _reassembling}
+		"ordinary": _ordinary_since_charge, "rebuild": _reassembling, "exposed_round": _exposed_round}
 	_active_slot = slot
 	var state := _slots[slot]
 	enemy_state = opponents[slot]
@@ -151,6 +161,7 @@ func _load_slot(slot: int) -> void:
 	professor_charged = bool(state["charge"])
 	_ordinary_since_charge = int(state["ordinary"])
 	_reassembling = bool(state["rebuild"])
+	_exposed_round = int(state["exposed_round"])
 
 
 func _event(actor: String, kind: String, extra: Dictionary = {}) -> void:
@@ -231,32 +242,53 @@ func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
 	if charged:
 		raw = maxi(1, maxi(17, base_damage * 3) + 9 + maxi(0, enemy_state.level - 1) - _armor)
 	var outcome := "hit"
-	if player_guarding:
-		outcome = "block"
-		raw = maxi(1, roundi(float(raw) * 0.42)) if charged else 0
-	elif not charged and _physical_evaded(true):
+	var braced := false
+	if (not charged or player_guarding) and _physical_evaded(true):
 		outcome = "dodge"
 		raw = 0
+	elif player_guarding:
+		outcome = "block"
+		raw = maxi(1, roundi(float(raw) * 0.42)) if charged else 0
+		if charged and player_stamina >= BRACE_COST:
+			braced = true
+			player_stamina -= BRACE_COST
 	var damage := _damage(true, raw)
-	var wound := PlayerState.serious_wound(damage, player_hp_max, wound_hp, charged,
-		_wound_rng.randi_range(0, 99) if damage > 0 and not charged else -1)
+	var wound := 0
+	if not braced:
+		wound = PlayerState.serious_wound(damage, player_hp_max, wound_hp, charged,
+			_wound_rng.randi_range(0, 99) if damage > 0 and not charged else -1)
 	wound_hp += wound
-	_event("professor", kind, {"outcome": outcome, "damage": damage, "charged": charged,
+	if charged:
+		_exposed_round = round_number + 1
+	_event("professor", kind, {"outcome": outcome, "damage": damage, "charged": charged, "braced": braced,
 		"wound_added": wound, "wound_total": wound_hp})
 	if wound > 0:
 		notes.append("Тяжёлое ранение: −%d к пределу здоровья." % wound)
 	if outcome == "dodge":
 		notes.append("Вы увернулись.")
 	elif outcome == "block":
-		notes.append("Таран прошёл сквозь блок: −%d здоровья." % damage if charged else "Блок остановил удар.")
+		if braced:
+			notes.append("Вы выдержали таран: −%d здоровья, −%d выносливости." % [damage, BRACE_COST])
+		elif charged:
+			notes.append("Не хватило выносливости удержать таран: −%d здоровья." % damage)
+		else:
+			notes.append("Блок остановил удар.")
 	else:
 		var label := "Таран: удар о стену" if charged else ("Удар мечом" if kind == "sword" else "Удар щитом")
 		notes.append("%s: −%d здоровья." % [label, damage])
+	if charged and player_hp > 0:
+		notes.append("Щитоносец открыт для контрудара.")
 
 
 func _physical_attack(player_attacks: bool, charged: bool, notes: Array[String]) -> void:
 	if not player_attacks:
 		_enemy_weapon_attack("ram" if charged else _normal_attack_kind(), notes)
+		return
+	if exposed_at(_active_slot) and not professor_guarding:
+		var raw := _spend_basic_strike()
+		var damage := _damage(false, maxi(raw + 1, roundi(raw * COUNTER_MULTIPLIER)))
+		_event("player", "strike", {"outcome": "hit", "damage": damage, "counter": true, "target_alive": professor_hp > 0})
+		notes.append("Контрудар: −%d здоровья." % damage)
 		return
 	var before := notes.size()
 	super(player_attacks, charged, notes)

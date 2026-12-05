@@ -33,10 +33,33 @@ func _run() -> void:
 		"Expedition HUD displays a real backpack sprite")
 	_check(inventory.equipped.get("cloak") == "cloak" and inventory.bag.get("ward") == 1, "Starter equipment is real")
 
+	# Container geometry settles on a real frame, not during the world refresh.
+	await process_frame
+	await process_frame
+	var wait_rect: Rect2 = game._wait_button.get_global_rect()
+	var rest_rect: Rect2 = game._rest_button.get_global_rect()
+	var bag_rect: Rect2 = game._inventory_button.get_global_rect()
+	_check(is_equal_approx(wait_rect.end.y, rest_rect.end.y) and is_equal_approx(wait_rect.end.y, bag_rect.end.y)
+		and wait_rect.end.x <= rest_rect.position.x and rest_rect.end.x <= bag_rect.position.x
+		and is_equal_approx(wait_rect.end.y, root.get_visible_rect().end.y - 14),
+		"Wait, Rest and Backpack share one bottom-aligned touch row")
+
 	# Stage a real accessible pickup, then use the same controls as the setting.
 	world.map.medkits[location] = true
 	game._refresh()
 	_check(game._kit_pickup_button.is_visible_in_tree(), "Adjacent medkit can be collected even at full health")
+	root.size = Vector2i(320, 700)
+	await process_frame
+	await process_frame
+	await process_frame
+	var context_rect: Rect2 = game._door_actions.get_global_rect()
+	var pickup_rect: Rect2 = game._kit_pickup_button.get_global_rect()
+	_check(context_rect.end.x <= root.get_visible_rect().end.x and context_rect.position.x >= 0.0
+		and pickup_rect.size.y >= 48.0 and is_equal_approx(context_rect.end.y, root.get_visible_rect().end.y - 14)
+		and not context_rect.intersects(game._inventory_button.get_global_rect()),
+		"Narrow HUD keeps both medkit actions reachable without covering the backpack")
+	root.size = Vector2i(444, 888)
+	await process_frame
 	game._kit_pickup_button.pressed.emit()
 	_check(inventory.bag.get("medkit") == 1 and not world.map.medkits.has(location)
 		and game._turns.turn_count == 1, "Picking up consumes one turn and removes the map entity")

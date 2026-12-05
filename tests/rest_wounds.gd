@@ -126,11 +126,12 @@ func _test_damage() -> void:
 	var notes: Array[String] = []
 	duel.player_guarding = true
 	duel._enemy_weapon_attack("sword", notes)
-	_check(duel.wound_hp == 5 and int(duel.last_exchange.back()["damage"]) == 0, "A fully blocked sword never wounds")
+	_check(duel.wound_hp == 5 and int(duel.last_exchange.back()["damage"]) == 0, "A stopped sword never wounds")
+	duel.player_guarding = false
 	duel._enemy_weapon_attack("ram", notes)
 	var event: Dictionary = duel.last_exchange.back()
 	_check(int(event["wound_added"]) > 0 and duel.wound_hp == 5 + int(event["wound_added"])
-		and int(event["wound_total"]) == duel.wound_hp, "Even a blocked charge wounds if it deals HP damage")
+		and int(event["wound_total"]) == duel.wound_hp, "An unguarded charge that deals HP damage causes a serious wound")
 	_check(world.player.wound_hp == 5, "Arena casualty is not committed until fight completion")
 	var turns := TurnSystem.new(world, MATH, true, true)
 	turns.phase = TurnSystem.Phase.COMBAT
