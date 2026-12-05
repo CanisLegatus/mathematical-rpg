@@ -16,7 +16,7 @@ const REFLECT_MS := 4000
 const EMERGENCY_QUESTION_MS := 13000
 const FORCE_COST := 2
 const DEFENSE_COST := 1
-const STANCE_EVASION_BONUS := 0.20
+const STANCE_EVASION_BONUS := PhysicalAttack.STANCE_EVASION
 # Local to the sparring match; does not increase expedition resources.
 const TRAINING_CALC := 10
 const STRIKE_COST := 2
@@ -55,6 +55,13 @@ var professor_guarding := false
 var rally_hops := 0
 
 var _strength: int
+var _level: int
+var _professor_strength := 10.0
+var _professor_agility := 3.0
+var _professor_level := 1
+var _professor_armor := 0
+var _professor_spell_damage := 13
+var _physical_rng := RandomNumberGenerator.new()
 var _armor: int
 var _agility: int
 var _intellect: int
@@ -72,7 +79,8 @@ var _heal_charges := 1
 
 
 func _init(player: PlayerState, seed: int, school_rank: int = 1, question_rank: int = 2,
-		stamina_stat: int = 1) -> void:
+		stamina_stat: int = 1, combatant: BattleAlly = null) -> void:
+	_level = player.level
 	_strength = maxi(1, player.strength)
 	_armor = maxi(0, player.effective_defense())
 	_agility = maxi(1, player.agility)
@@ -85,6 +93,19 @@ func _init(player: PlayerState, seed: int, school_rank: int = 1, question_rank: 
 	player_hp = player_hp_max
 	player_stamina = player_stamina_max
 	player_calc = player_calc_max
+	if combatant != null:
+		_professor_strength = combatant.strength
+		_professor_agility = combatant.agility
+		_professor_level = combatant.level
+		_professor_armor = combatant.armor
+		_professor_spell_damage = combatant.spell_damage
+		professor_hp_max = combatant.max_hp
+		professor_hp = professor_hp_max
+		professor_stamina_max = combatant.stamina_max
+		professor_stamina = professor_stamina_max
+		professor_calc_max = maxi(TRAINING_CALC, combatant.calc_max)
+		professor_calc = professor_calc_max
+	_physical_rng.seed = seed ^ 0x6da291
 	_rng.seed = seed ^ 0x729bdc
 	_quiz_rng.seed = seed ^ 0xcb814
 	event_log.append(last_message)
@@ -228,7 +249,7 @@ func _enemy_turn(notes: Array[String]) -> void:
 				professor_weak_cast_used = true
 			else:
 				professor_calc -= FORCE_COST
-			_start_spell("professor", 6 if weak else 13, weak, notes)
+			_start_spell("professor", 6 if weak else _professor_spell_damage, weak, notes)
 			return
 		EnemyAction.REST:
 			var amount := mini(REST_AMOUNT, professor_stamina_max - professor_stamina)
@@ -268,23 +289,24 @@ func _physical_attack(player_attacks: bool, charged: bool, notes: Array[String])
 	var actor := "player" if player_attacks else "professor"
 	var kind := "strike" if player_attacks else "book"
 	var blocked := professor_guarding if player_attacks else player_guarding
-	var raw: int
+	var evaded := _weapon_evaded(not player_attacks, blocked)
+	var source_energy := _physical_energy(player_attacks)
 	if player_attacks:
-		raw = _spend_basic_strike()
+		_spend_basic_strike()
 	else:
-		var energy := float(professor_stamina) / float(professor_stamina_max)
-		professor_stamina -= CHARGED_BOOK_COST if charged else BOOK_COST
-		raw = maxi(1, (17 if charged else 9) + roundi(2.0 * energy) - _armor)
+		professor_stamina = maxi(0, professor_stamina - (CHARGED_BOOK_COST if charged else BOOK_COST))
 		if charged:
 			professor_charged = false
 
-	var outcome := "hit"
-	if _weapon_evaded(not player_attacks, blocked):
-		outcome = "dodge"
-		raw = 0
-	elif blocked:
-		outcome = "block"
-		raw = maxi(1, roundi(raw * 0.42)) if charged else 0
+	var outcome := "dodge" if evaded else ("block" if blocked else "hit")
+	var raw := 0
+	if not evaded:
+		var move := PhysicalAttack.Move.HEAVY if charged else (
+			PhysicalAttack.Move.STRIKE if player_attacks else PhysicalAttack.Move.BOOK)
+		var strength := float(_strength) if player_attacks else _opponent_strength()
+		var level := _level if player_attacks else _opponent_level()
+		var armor := _opponent_armor() if player_attacks else _armor
+		raw = PhysicalAttack.mitigate(_roll_damage(strength, level, move, source_energy), armor, blocked, charged)
 	var damage := _damage(not player_attacks, raw)
 	_event(actor, kind, {"outcome": outcome, "damage": damage, "charged": charged})
 	if outcome == "dodge":
@@ -301,26 +323,50 @@ func _physical_attack(player_attacks: bool, charged: bool, notes: Array[String])
 		notes.append("%s: −%d здоровья." % [label, damage])
 
 
-func _spend_basic_strike() -> int:
-	var energy := float(player_stamina) / float(player_stamina_max)
-	player_stamina -= STRIKE_COST
-	return maxi(2, roundi((_strength + 1) * lerpf(0.78, 1.0, energy)) - 1)
+func _spend_basic_strike() -> void:
+	player_stamina = maxi(0, player_stamina - STRIKE_COST)
+
+
+func _roll_damage(strength: float, level: int, move: PhysicalAttack.Move, energy: float) -> int:
+	return PhysicalAttack.damage_roll(PhysicalAttack.bounds(strength, level, move), energy, _physical_rng.randf())
 
 
 func _weapon_evaded(target_is_player: bool, blocked: bool) -> bool:
+	# A raised shield wall intercepts rather than dodges; the player's active
+	# defensive stance is different and gives an evasion roll before the block.
 	return (not blocked or target_is_player) and _physical_evaded(target_is_player)
 
 
 func _physical_evaded(target_is_player: bool) -> bool:
-	return _rng.randf() < _physical_evasion_chance(target_is_player)
+	return _physical_rng.randf() < _physical_evasion_chance(target_is_player)
 
 
 func _physical_evasion_chance(target_is_player: bool) -> float:
-	var energy := float(player_stamina) / float(player_stamina_max) if target_is_player else float(professor_stamina) / float(professor_stamina_max)
-	var agility := _agility if target_is_player else 3
-	var opponent := 3 if target_is_player else _agility
-	var odds := clampf(0.09 + 0.15 * energy + 0.026 * (agility - opponent), 0.05, 0.50)
-	return odds + (STANCE_EVASION_BONUS if target_is_player and player_guarding else 0.0)
+	var aim := _opponent_agility() if target_is_player else float(_agility)
+	var evasion := float(_agility) if target_is_player else _opponent_agility()
+	return 1.0 - PhysicalAttack.hit_chance(aim, evasion, _physical_energy(not target_is_player),
+		_physical_energy(target_is_player), target_is_player and player_guarding)
+
+
+func _physical_energy(is_player: bool) -> float:
+	return PhysicalAttack.freshness(player_stamina, player_stamina_max) if is_player else (
+		PhysicalAttack.freshness(professor_stamina, professor_stamina_max))
+
+
+func _opponent_strength() -> float:
+	return _professor_strength
+
+
+func _opponent_agility() -> float:
+	return _professor_agility
+
+
+func _opponent_level() -> int:
+	return _professor_level
+
+
+func _opponent_armor() -> int:
+	return _professor_armor
 
 
 func _start_spell(source: String, power: int, weak: bool, notes: Array[String]) -> void:

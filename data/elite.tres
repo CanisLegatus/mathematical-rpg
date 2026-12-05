@@ -11,4 +11,6 @@ damage = 7
 detection = 8
 challenge_modifier = 1
 speed = 125
+agility = 1.15
+armor = 1
 experience = 18

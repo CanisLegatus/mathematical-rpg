@@ -103,8 +103,8 @@ func _ready() -> void:
 	_actions = HBoxContainer.new()
 	_actions.add_theme_constant_override("separation", 5)
 	controls.add_child(_actions)
-	var captions: PackedStringArray = ["Атака", "Мощная", "Защита"]
-	var tooltips: PackedStringArray = ["Обычная атака", "Мощная атака — задача сложнее", "Защита — меньше входящего урона"]
+	var captions: PackedStringArray = ["Атака", "Заклинание", "Защита"]
+	var tooltips: PackedStringArray = ["Обычная атака", "Заклинание Исчисления — решить задачу", "Защитная стойка вместо атаки"]
 	for i in range(ACTIONS.size()):
 		var option: Button = DungeonStyle.button(captions[i], 45, 15)
 		option.tooltip_text = tooltips[i]
@@ -174,6 +174,8 @@ func _process(_delta: float) -> void:
 
 func _refresh_trial() -> void:
 	var active: bool = _combat.trial != null
+	_keypad.visible = active
+	_timer.visible = active
 	for child in _actions.get_children():
 		(child as Button).disabled = active
 	for child in _keypad.get_children():

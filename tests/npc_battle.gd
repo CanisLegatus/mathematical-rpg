@@ -128,12 +128,16 @@ func _test_generated_seed() -> void:
 		and world.player.cell == Vector2i(13, 14), "Generated expedition seed 59 has a visible natural battle after six Waits")
 	if match_ == null:
 		return
+	var elapsed := match_.elapsed_turns
 	_check(turns.move(Vector2i.UP, 7) and turns.move(Vector2i.UP, 8)
 		and world.player.cell == Vector2i(13, 12) and turns.can_join_npc_battle()
-		and match_.elapsed_turns == 3 and match_.allies[0].hp == 32 and match_.opponents[0].hp == 20,
+		and match_.elapsed_turns == elapsed + 2 and match_.allies[0].hp < match_.allies[0].max_hp
+		and match_.opponents[0].hp < match_.opponents[0].max_hp,
 		"Two ordinary north steps open a join without resetting the damage exchanged on the generated route")
-	_check(turns.join_npc_battle(9) and turns.skeleton_duel != null and turns.skeleton_duel.hp_at(0) == 20
-		and turns.skeleton_duel.friendly_actors[0].hp == 32, "The natural generated battle transitions to the real damaged encounter")
+	var foe_hp := match_.opponents[0].hp
+	var ally_hp := match_.allies[0].hp
+	_check(turns.join_npc_battle(9) and turns.skeleton_duel != null and turns.skeleton_duel.hp_at(0) == foe_hp
+		and turns.skeleton_duel.friendly_actors[0].hp == ally_hp, "The natural generated battle transitions to the real damaged encounter")
 
 func _test_late_arrival() -> void:
 	var turns := _fixture()
@@ -210,9 +214,11 @@ func _test_protected_active_battle() -> void:
 		and encounter.friendlies.is_empty(), "Other standoffs cannot collect actors from an ongoing ambient battle")
 
 func _test_fatigue() -> void:
-	_check(ShieldSkeletonDuel._fatigued_damage(20, 0, 15) == 11
-		and ShieldSkeletonDuel._fatigued_damage(20, 15, 15) == 20,
-		"Carried reserves have a concrete effect on arena weapon damage")
+	var window := PhysicalAttack.bounds(9.0, 1, PhysicalAttack.Move.SWORD)
+	var exhausted := PhysicalAttack.damage_roll(window, PhysicalAttack.freshness(0, 15), 0.5)
+	var fresh := PhysicalAttack.damage_roll(window, PhysicalAttack.freshness(15, 15), 0.5)
+	_check(exhausted < fresh and exhausted >= window.x and fresh <= window.y,
+		"Carried reserves bias arena weapon damage without moving the limits")
 
 func _test_side_relations() -> void:
 	var turns := _fixture()
@@ -368,7 +374,8 @@ func _test_generated_reinforcement() -> void:
 		and world.visible_cells().has(world.map.mentor_cell), "Seed 70 shows an actual generated clash with two reinforcement routes")
 	if match_ == null:
 		return
+	var elapsed := match_.elapsed_turns
 	_check(turns.move(Vector2i.UP, 7) and turns.move(Vector2i.UP, 8) and turns.join_npc_battle(9)
-		and turns.skeleton_duel != null and turns.skeleton_duel.opponents.size() == 3 and match_.elapsed_turns == 3
+		and turns.skeleton_duel != null and turns.skeleton_duel.opponents.size() == 3 and match_.elapsed_turns == elapsed + 2
 		and turns.skeleton_duel.friendly_actors[0].hp < turns.skeleton_duel.friendly_actors[0].max_hp,
 		"Walking up and joining the generated clash retains both recruited actors and actual battle damage")

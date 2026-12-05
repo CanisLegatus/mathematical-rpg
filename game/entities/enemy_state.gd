@@ -9,6 +9,16 @@ var level: int
 var hp: int
 var max_hp: int
 var damage: int
+var strength: float
+var agility: float
+var armor: int
+var speed: int
+var detection: int
+var challenge_modifier: int
+var traits_rolled := false
+var _stamina_cap := 0
+var _spell_reserve_override := -1
+var _spell_damage_override := -1
 var experience: int
 var elite: bool
 var behavior: Behavior = Behavior.IDLE
@@ -36,6 +46,67 @@ func _init(archetype: EnemyProfile, position: Vector2i, floor_number: int, is_el
 	hp = max_hp
 	damage = profile.damage + depth * balance.enemy_damage_per_floor
 	experience = profile.experience + depth * balance.enemy_experience_per_floor
+	strength = float(damage)
+	agility = profile.agility
+	armor = profile.armor
+	speed = profile.speed
+	detection = profile.detection
+	challenge_modifier = profile.challenge_modifier
+
+
+func apply_birth_variation(identity_seed: int, shielded := false) -> void:
+	if traits_rolled:
+		return
+	var rng := NpcTraits.roll(identity_seed)
+	# Roll from the effective floor-scaled base, not from already rolled values.
+	var hp_base := maxi(max_hp, 30 + 3 * maxi(0, level - 1)) if shielded else max_hp
+	max_hp = maxi(1, NpcTraits.whole(hp_base, rng))
+	hp = max_hp
+	_stamina_cap = maxi(1, NpcTraits.whole(field_stamina_max(), rng))
+	level = maxi(1, NpcTraits.whole(level, rng))
+	strength = maxf(0.5, NpcTraits.vary(strength, rng))
+	damage = maxi(1, roundi(strength))
+	agility = NpcTraits.vary(agility, rng)
+	armor = NpcTraits.whole(armor, rng)
+	speed = maxi(1, NpcTraits.whole(speed, rng))
+	detection = maxi(1, NpcTraits.whole(detection, rng))
+	challenge_modifier = NpcTraits.whole(challenge_modifier, rng)
+	experience = NpcTraits.whole(experience, rng)
+	_spell_reserve_override = NpcTraits.whole(profile.spell_reserve, rng)
+	_spell_damage_override = NpcTraits.whole(profile.spell_damage, rng)
+	traits_rolled = true
+
+
+func encode_traits() -> Dictionary:
+	return {
+		"rolled": traits_rolled, "strength": strength, "agility": agility, "armor": armor,
+		"speed": speed, "detection": detection, "challenge": challenge_modifier, "stamina_cap": _stamina_cap,
+		"spell_reserve": _spell_reserve_override, "spell_damage": _spell_damage_override,
+	}
+
+
+func restore_traits(data: Variant) -> void:
+	strength = float(damage)
+	if not data is Dictionary:
+		return
+	traits_rolled = data.get("rolled", false) == true
+	strength = NpcTraits.number(data, "strength", strength, 0.1, 10000.0)
+	agility = NpcTraits.number(data, "agility", agility, 0.05, 100.0)
+	armor = NpcTraits.integer(data, "armor", armor, 0, 2000)
+	speed = NpcTraits.integer(data, "speed", speed, 1, 1000)
+	detection = NpcTraits.integer(data, "detection", detection, 1, 120)
+	challenge_modifier = NpcTraits.integer(data, "challenge", challenge_modifier, 0, 100)
+	_stamina_cap = NpcTraits.integer(data, "stamina_cap", 0, 0, 500)
+	_spell_reserve_override = NpcTraits.integer(data, "spell_reserve", -1, -1, 500)
+	_spell_damage_override = NpcTraits.integer(data, "spell_damage", -1, -1, 500)
+
+
+func spell_reserve() -> int:
+	return profile.spell_reserve if _spell_reserve_override < 0 else _spell_reserve_override
+
+
+func spell_damage() -> int:
+	return profile.spell_damage if _spell_damage_override < 0 else _spell_damage_override
 
 
 func take_field_steps() -> int:
@@ -43,7 +114,7 @@ func take_field_steps() -> int:
 	# terrain or a combat interrupt prevents their use. Only the fraction carries.
 	field_step_origin = cell
 	field_step_path = []
-	var credit := field_step_remainder + maxi(0, profile.speed)
+	var credit := field_step_remainder + maxi(0, speed)
 	field_step_remainder = credit % FIELD_STEP_UNIT
 	@warning_ignore("integer_division")
 	return credit / FIELD_STEP_UNIT
@@ -56,4 +127,8 @@ func move_on_field(destination: Vector2i) -> void:
 
 
 func field_stamina_max() -> int:
+	if _stamina_cap > 0:
+		return _stamina_cap
+	if profile.stamina > 0:
+		return profile.stamina
 	return clampi(14 + int(elite) * 3 + maxi(0, level - 1), 14, 24)

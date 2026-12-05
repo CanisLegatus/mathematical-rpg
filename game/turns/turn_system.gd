@@ -21,6 +21,7 @@ var _attacked_by_player: EnemyState
 var _using_stairs: bool = false
 var resting := false
 var _npc_processed_turn := -1
+var _stamina_recovered_turn := -1
 
 
 func _init(state: WorldState, arithmetic: MathSettings, cinematic_encounters := false, field_encounters := false) -> void:
@@ -249,7 +250,8 @@ func _begin_combat(enemy: EnemyState, now_ms: int) -> void:
 		skeleton_duel = ShieldSkeletonDuel.new(world.player, enemy, seed_value, 1, 2, 1, allies)
 		return
 	skeleton_duel = null
-	combat = CombatSystem.new(world.player, enemy, world.balance, _math, world.seed_value ^ (turn_count * 0x31a72) ^ world.map.index(enemy.cell))
+	combat = CombatSystem.new(world.player, enemy, world.balance, _math,
+		world.seed_value ^ (turn_count * 0x31a72) ^ world.map.index(enemy.cell), _cinematic_encounters)
 	if combat.quick:
 		combat.choose(CombatSystem.Action.ATTACK, now_ms)
 
@@ -331,7 +333,7 @@ func _prepare_shield_skeleton(enemy: EnemyState) -> void:
 	enemy.behavior = EnemyState.Behavior.FIGHT
 	# Preserve the health fraction of older saves from before the shielded archetype.
 	var minimum_hp := 30 + 3 * maxi(enemy.level - 1, 0)
-	if enemy.max_hp < minimum_hp:
+	if not enemy.traits_rolled and enemy.max_hp < minimum_hp:
 		enemy.hp = maxi(1, roundi(float(enemy.hp) / maxi(1, enemy.max_hp) * minimum_hp))
 		enemy.max_hp = minimum_hp
 
@@ -357,7 +359,7 @@ func finish_skeleton_duel(now_ms: int) -> int:
 	# zero HP. The battle model is a copy until the real outcome is committed.
 	for friendly: BattleAlly in duel.friendly_actors:
 		if friendly.cell == world.map.mentor_cell:
-			world.map.mentor_battle_hp = clampi(friendly.hp, 0, FieldEncounter.MENTOR_MAX_HP)
+			world.map.mentor_battle_hp = clampi(friendly.hp, 0, friendly.max_hp)
 			if friendly.use_fatigue:
 				world.map.mentor_battle_stamina = friendly.stamina
 	skeleton_duel = null
@@ -371,8 +373,27 @@ func finish_skeleton_duel(now_ms: int) -> int:
 	return gained
 
 
+func _recover_npc_stamina() -> void:
+	if _stamina_recovered_turn == turn_count:
+		return
+	_stamina_recovered_turn = turn_count
+	var sector := world.map
+	var battle := sector.npc_battle
+	var active := battle != null and battle.is_active()
+	for foe in world.enemies:
+		if foe.hp <= 0 or foe == _attacked_by_player or foe.field_battle_stamina < 0:
+			continue
+		if not active or not battle.opponents.has(foe):
+			foe.field_battle_stamina = mini(foe.field_stamina_max(), foe.field_battle_stamina + 1)
+	if sector.mentor_battle_hp != 0 and sector.mentor_battle_stamina >= 0 \
+			and (not active or not battle.locks_mentor(sector.mentor_cell)):
+		sector.mentor_battle_stamina = mini(
+			int(sector.mentor_traits.get("stamina_max", BattleAlly.DEFAULT_STAMINA)), sector.mentor_battle_stamina + 1)
+
+
 func _advance_enemies(now_ms: int) -> void:
 	phase = Phase.ENEMIES
+	_recover_npc_stamina()
 	if _field_encounters and SkeletonPatrols.enabled(world):
 		_tick_npc_battle()
 		if _patrol_round == null:
@@ -403,7 +424,7 @@ func _advance_enemies(now_ms: int) -> void:
 			continue
 		var movement_steps := enemy.take_field_steps()
 		var separation: Vector2i = (enemy.cell - player_cell).abs()
-		if enemy.behavior == EnemyState.Behavior.IDLE and maxi(separation.x, separation.y) > enemy.profile.detection:
+		if enemy.behavior == EnemyState.Behavior.IDLE and maxi(separation.x, separation.y) > enemy.detection:
 			continue
 		if distances.is_empty():
 			distances = world.map.movement_distances(player_cell)
@@ -412,7 +433,7 @@ func _advance_enemies(now_ms: int) -> void:
 			_begin_combat(enemy, now_ms)
 			return
 		if enemy.behavior == EnemyState.Behavior.IDLE:
-			if distance >= 0 and distance <= enemy.profile.detection:
+			if distance >= 0 and distance <= enemy.detection:
 				enemy.behavior = EnemyState.Behavior.ALERT
 			continue
 		if distance < 1:
@@ -583,10 +604,7 @@ func _try_start_npc_battle() -> void:
 		# A fresh encounter grants default reserves; ongoing damage is never reset on join.
 		if foe.field_battle_stamina < 0:
 			foe.field_battle_stamina = foe.field_stamina_max()
-	var mentor := BattleAlly.new("Профессор Жульбэн", mentor_cell,
-		FieldEncounter.MENTOR_MAX_HP if sector.mentor_battle_hp < 0 else sector.mentor_battle_hp, FieldEncounter.MENTOR_MAX_HP, 100)
-	if sector.mentor_battle_stamina >= 0:
-		mentor.stamina = sector.mentor_battle_stamina
+	var mentor := FieldEncounter.mentor_snapshot(sector)
 	var battle := NpcBattle.new([mentor], foes)
 	battle.gather_reinforcements(world)
 	for foe in battle.opponents:

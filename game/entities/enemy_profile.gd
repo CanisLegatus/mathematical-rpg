@@ -5,6 +5,10 @@ extends Resource
 @export_range(1, 100) var level: int = 1
 @export_range(1, 10000) var health: int = 12
 @export_range(1, 1000) var damage: int = 5
+@export_range(0.1, 20.0) var agility := 1.0
+@export_range(0, 1000) var armor := 0
+## Zero uses the archetype's ordinary endurance progression.
+@export_range(0, 100) var stamina := 0
 ## Shared speed for initiative and field steps. 100 is one tile per field turn.
 @export_range(35, 240) var speed: int = 100
 @export_range(1, 50) var detection: int = 6

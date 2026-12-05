@@ -194,10 +194,10 @@ func advance() -> void:
 	var friend_hp := 0
 	var foe_hp := 0
 	for ally in friends:
-		friend_power += _power(ally.damage, ally.armor, ally.hp, ally.max_hp, ally.stamina, ally.stamina_max)
+		friend_power += _power(ally.strength * ally.agility, ally.armor, ally.hp, ally.max_hp, ally.stamina, ally.stamina_max)
 		friend_hp += ally.max_hp
 	for foe in foes:
-		foe_power += _power(foe.damage, 1, foe.hp, foe.max_hp, foe.field_battle_stamina, foe.field_stamina_max())
+		foe_power += _power(foe.strength * foe.agility, foe.armor, foe.hp, foe.max_hp, foe.field_battle_stamina, foe.field_stamina_max())
 		foe_hp += foe.max_hp
 
 	# One exchange for each side, calculated at the same moment. Defence,
@@ -242,7 +242,7 @@ func _loss(max_hp_sum: int, relative_power: float) -> int:
 	var factor := clampf(sqrt(relative_power), 0.55, 1.90)
 	return maxi(1, roundi(float(max_hp_sum) / float(duration_turns) * variation * factor))
 
-func _power(damage: int, armor: int, hp: int, maximum: int, stamina: int, stamina_max: int) -> float:
+func _power(damage: float, armor: int, hp: int, maximum: int, stamina: int, stamina_max: int) -> float:
 	var energy := float(stamina) / float(maxi(1, stamina_max))
 	var health := float(hp) / float(maxi(1, maximum))
 	return (damage + armor * 0.65) * lerpf(0.55, 1.0, energy) * lerpf(0.65, 1.0, health)
@@ -286,9 +286,10 @@ func encode(enemies: Array[EnemyState]) -> Dictionary:
 		roster.append(id)
 	var friend_data: Array[Dictionary] = []
 	for actor in allies:
-		friend_data.append({"title": actor.title, "cell": actor.cell, "hp": actor.hp, "max_hp": actor.max_hp,
-			"speed": actor.speed, "damage": actor.damage, "armor": actor.armor, "stamina": actor.stamina, "stamina_max": actor.stamina_max,
-			"calc": actor.calc, "calc_max": actor.calc_max})
+		var snapshot := actor.encode_traits()
+		snapshot.merge({"title": actor.title, "cell": actor.cell, "hp": actor.hp,
+			"stamina": actor.stamina, "calc": actor.calc})
+		friend_data.append(snapshot)
 	return {"foes": roster, "allies": friend_data, "elapsed": elapsed_turns, "duration": duration_turns,
 		"resolved": resolved or joined, "last_world_turn": last_world_turn,
 		"relations": side_relations, "names": side_names, "help_request_seen": help_request_seen}
@@ -313,13 +314,8 @@ static func decode(data: Variant, enemies: Array[EnemyState], map: DungeonMap) -
 			if not entry.get(field) is int:
 				return null
 		var actor := BattleAlly.new(entry["title"], entry["cell"], entry["hp"], entry["max_hp"], entry["speed"])
-		actor.damage = clampi(entry["damage"], 1, 1000)
-		actor.armor = clampi(entry["armor"], 0, 1000)
-		actor.stamina_max = clampi(entry["stamina_max"], 1, 100)
+		actor.restore_traits(entry)
 		actor.stamina = clampi(entry["stamina"], 0, actor.stamina_max)
-		var calc_max: Variant = entry.get("calc_max")
-		if calc_max is int:
-			actor.calc_max = clampi(calc_max, 0, 30)
 		var calc: Variant = entry.get("calc")
 		actor.calc = clampi(calc, 0, actor.calc_max) if calc is int else actor.calc_max
 		friends.append(actor)

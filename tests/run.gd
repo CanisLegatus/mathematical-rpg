@@ -147,8 +147,8 @@ func _test_turns_and_quick_combat() -> void:
 	var hp: int = world.player.hp
 	_check(original.quick and not turns.move(Vector2i.LEFT, 350) and turns.turn_count == 3 and second.cell == Vector2i(6, 2), "world freezes in quick combat")
 	var wrong: CombatSystem.Round = turns.answer("bad", 400)
-	_check(wrong.damage_received == REGULAR.damage - BALANCE.initial_defense and world.player.hp == hp - wrong.damage_received
-		and first.hp == first.max_hp and second.cell == Vector2i(5, 2), "wrong quick answer retaliates once and resumes enemy phase")
+	_check((wrong.damage_received > 0 or wrong.enemy_missed) and world.player.hp == hp - wrong.damage_received
+		and first.hp == first.max_hp and second.cell == Vector2i(5, 2), "wrong quick answer gives one counterattack and resumes enemy phase")
 	_check(turns.move(Vector2i.RIGHT, 500), "retry quick encounter")
 	var win: CombatSystem.Round = turns.answer(str(turns.combat.trial.problem.answer), 510)
 	_check(win.damage_dealt == REGULAR.health and first.behavior == EnemyState.Behavior.DEAD
@@ -173,18 +173,21 @@ func _test_full_combat() -> void:
 		"action locked when challenge starts")
 	var normal_seconds: int = combat.trial.duration_ms
 	var guard: CombatSystem.Round = turns.answer(str(combat.trial.problem.answer), 5200)
-	var counter: int = elite.damage - world.player.defense
-	_check(guard.damage_dealt == 0 and guard.damage_received == floori(counter * BALANCE.guard_multiplier) and guard.damage_received < counter,
-		"successful guard reduces damage")
+	var bounds := PhysicalAttack.bounds(elite.strength, elite.level, PhysicalAttack.Move.STRIKE)
+	var max_open := PhysicalAttack.mitigate(bounds.y, world.player.defense)
+	var max_guarded := maxi(BALANCE.minimum_damage, floori(max_open * BALANCE.guard_multiplier))
+	_check(guard.damage_dealt == 0 and guard.damage_received <= max_guarded and max_guarded < max_open,
+		"successful guard caps any successful damage roll at the reduced range")
 	_check(other.behavior == EnemyState.Behavior.IDLE and turns.turn_count == 1 and elite.hp == elite.max_hp, "no world turns during full fight")
 	_check(combat.choose(CombatSystem.Action.POWER, 5300) and combat.trial.duration_ms > normal_seconds, "power challenge has higher difficulty")
 	var power: CombatSystem.Round = turns.answer(str(combat.trial.problem.answer), 5310)
 	_check(power.damage_dealt == roundi(world.player.strength * BALANCE.power_multiplier) + BALANCE.fast_bonus
-		and power.damage_received == counter, "fast successful power attack")
+		and power.damage_received <= max_open, "fast successful power attack followed by a bounded counterattack")
 	var before_hp: int = elite.hp
 	combat.choose(CombatSystem.Action.ATTACK, 5400)
 	var miss: CombatSystem.Round = turns.answer("bad", 5410)
-	_check(miss.damage_dealt == 0 and miss.damage_received == counter and elite.hp == before_hp, "wrong full answer")
+	_check(miss.damage_dealt == 0 and (miss.enemy_missed or miss.damage_received in range(1, max_open + 1))
+		and elite.hp == before_hp, "wrong full answer gives no damage and allows a counterattack")
 	for i in range(10):
 		if turns.combat != combat:
 			break
@@ -250,7 +253,9 @@ func _test_run() -> void:
 				break
 		while turns.phase == TurnSystem.Phase.COMBAT:
 			if turns.combat.trial == null:
-				turns.combat.choose(CombatSystem.Action.ATTACK, now_ms)
+				# Use the timed power attack in a full fight instead of assuming
+				# every ordinary strike lands for the same amount.
+				turns.combat.choose(CombatSystem.Action.POWER, now_ms)
 			now_ms += 1000
 			turns.answer(str(turns.combat.trial.problem.answer), now_ms)
 	_check(world.floor_number >= 4 and world.player.level >= 2 and world.player.hp > 0, "complete scripted run through three floors with correct answers")

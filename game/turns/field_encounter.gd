@@ -110,12 +110,17 @@ func _find_friendlies() -> void:
 		return
 	if sector.npc_battle != null and sector.npc_battle.locks_mentor(sector.mentor_cell):
 		return
-	var initial := MENTOR_MAX_HP if sector.mentor_battle_hp < 0 else sector.mentor_battle_hp
-	var mentor := BattleAlly.new("Профессор Жульбэн", sector.mentor_cell, initial, MENTOR_MAX_HP, 100)
-	if sector.mentor_battle_stamina >= 0:
-		mentor.stamina = sector.mentor_battle_stamina
-		mentor.use_fatigue = true
-	_admit_friendly(mentor)
+	_admit_friendly(mentor_snapshot(sector))
+
+
+static func mentor_snapshot(sector: DungeonMap, for_training := false) -> BattleAlly:
+	var mentor := BattleAlly.new("Профессор Жульбэн", sector.mentor_cell, MENTOR_MAX_HP, MENTOR_MAX_HP)
+	mentor.restore_traits(sector.mentor_traits)
+	mentor.hp = mentor.max_hp if for_training or sector.mentor_battle_hp < 0 else clampi(sector.mentor_battle_hp, 0, mentor.max_hp)
+	mentor.stamina = mentor.stamina_max if for_training or sector.mentor_battle_stamina < 0 \
+		else clampi(sector.mentor_battle_stamina, 0, mentor.stamina_max)
+	mentor.calc = mentor.calc_max
+	return mentor
 
 
 func _admit_friendly(candidate: BattleAlly) -> void:

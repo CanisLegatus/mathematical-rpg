@@ -1020,7 +1020,8 @@ func _start_professor_duel() -> void:
 	if not _professor_dialogue.visible or _turns == null:
 		return
 	_professor_dialogue.hide()
-	var duel := ProfessorDuel.new(_turns.world.player, _turns.world.seed_value ^ 0x4ab6081)
+	var mentor := FieldEncounter.mentor_snapshot(_turns.world.map, true)
+	var duel := ProfessorDuel.new(_turns.world.player, _turns.world.seed_value ^ 0x4ab6081, 1, 2, 1, mentor)
 	_professor_arena.present(duel)
 
 
@@ -1449,6 +1450,9 @@ func _move(direction: Vector2i) -> void:
 
 func _choose(action: CombatSystem.Action) -> void:
 	if _turns != null and _turns.phase == TurnSystem.Phase.COMBAT and _turns.combat != null and _turns.combat.choose(action, Time.get_ticks_msec()):
+		if _turns.combat.immediate_action_pending():
+			_answer("")
+			return
 		var labels: PackedStringArray = ["Обычная атака", "Мощная атака", "Защита"]
 		_battle.present(_turns.combat, _turns.world.player, labels[action])
 
@@ -1489,6 +1493,8 @@ func _round_description(result: CombatSystem.Round) -> String:
 		MathEngine.Outcome.CORRECT:
 			if result.damage_dealt > 0:
 				parts.append("Урон врагу %d" % result.damage_dealt)
+			elif result.attack_missed:
+				parts.append("Вы промахнулись")
 			else:
 				parts.append("Вы защитились")
 		MathEngine.Outcome.WRONG:
@@ -1497,6 +1503,8 @@ func _round_description(result: CombatSystem.Round) -> String:
 			parts.append("Время вышло")
 	if result.damage_received > 0:
 		parts.append("−%d здоровья" % result.damage_received)
+	elif result.enemy_missed:
+		parts.append("Вы увернулись")
 	if result.wound_added > 0:
 		parts.append("Тяжёлое ранение")
 	if result.experience > 0:

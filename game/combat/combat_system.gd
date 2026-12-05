@@ -8,6 +8,8 @@ class Round:
 	var answer: MathEngine.Outcome
 	var damage_dealt: int = 0
 	var damage_received: int = 0
+	var attack_missed := false
+	var enemy_missed := false
 	var wound_added: int = 0
 	var experience: int = 0
 	var levels: int = 0
@@ -22,22 +24,30 @@ var _player: PlayerState
 var _balance: GameBalance
 var _math: MathEngine
 var _wound_rng := RandomNumberGenerator.new()
+var _physical_rng := RandomNumberGenerator.new()
+var _immediate_physical := false
+var _pending_physical := false
 
 
-func _init(player: PlayerState, opponent: EnemyState, balance: GameBalance, engine: MathEngine, wound_seed := 1) -> void:
+func _init(player: PlayerState, opponent: EnemyState, balance: GameBalance, engine: MathEngine, wound_seed := 1, immediate_physical := false) -> void:
 	_player = player
 	enemy = opponent
 	_balance = balance
 	_math = engine
 	_wound_rng.seed = wound_seed ^ 0x71ac599
-	quick = enemy.hp <= player.strength
+	_physical_rng.seed = wound_seed ^ 0x6da291
+	_immediate_physical = immediate_physical
+	quick = not _immediate_physical and enemy.hp <= player.strength
 	enemy.behavior = EnemyState.Behavior.FIGHT
 
 
 func choose(action: Action, now_ms: int) -> bool:
-	if status != Status.OPEN or trial != null or (quick and action != Action.ATTACK):
+	if status != Status.OPEN or trial != null or _pending_physical or (quick and action != Action.ATTACK):
 		return false
 	last_action = action
+	if _immediate_physical and action in [Action.ATTACK, Action.GUARD]:
+		_pending_physical = true
+		return true
 	var difficulty: int = _difficulty(action)
 	var agility_time: float = minf(_balance.max_agility_seconds, _player.agility * _balance.seconds_per_agility)
 	var seconds: float = _balance.base_seconds + (difficulty - 1) * _balance.seconds_per_difficulty + agility_time
@@ -45,20 +55,44 @@ func choose(action: Action, now_ms: int) -> bool:
 	return true
 
 
+func immediate_action_pending() -> bool:
+	return _pending_physical
+
+
 func resolve(input: String, now_ms: int) -> Round:
-	if status != Status.OPEN or trial == null:
+	if status != Status.OPEN or (trial == null and not _pending_physical):
 		return null
-	var evaluation: MathEngine.Result = _math.evaluate(trial, input, now_ms)
-	trial = null
+	var immediate := _pending_physical
+	_pending_physical = false
 	var round_result := Round.new()
-	round_result.answer = evaluation.outcome
-	var success: bool = evaluation.outcome == MathEngine.Outcome.CORRECT
-	var fast: int = _balance.fast_bonus if evaluation.elapsed_fraction <= _balance.fast_fraction else 0
+	var fast := 0
+	if immediate:
+		round_result.answer = MathEngine.Outcome.CORRECT
+	else:
+		var evaluation: MathEngine.Result = _math.evaluate(trial, input, now_ms)
+		trial = null
+		round_result.answer = evaluation.outcome
+		fast = _balance.fast_bonus if evaluation.elapsed_fraction <= _balance.fast_fraction else 0
+	var success := round_result.answer == MathEngine.Outcome.CORRECT
+	var player_energy := PhysicalAttack.freshness(_player.field_stamina(), _player.field_stamina_max())
+	var enemy_stamina_max := enemy.field_stamina_max()
+	var enemy_stamina := enemy_stamina_max if enemy.field_battle_stamina < 0 else enemy.field_battle_stamina
+	var enemy_energy := PhysicalAttack.freshness(enemy_stamina, enemy_stamina_max)
+	if last_action == Action.ATTACK:
+		_player.stamina_spent = mini(_player.field_stamina_max(), _player.stamina_spent + 1)
 	if success and last_action != Action.GUARD:
-		var base: int = _player.strength
+		var attack := 0
 		if last_action == Action.POWER:
-			base = roundi(base * _balance.power_multiplier)
-		round_result.damage_dealt = mini(enemy.hp, base + fast)
+			# The original numeric screen's spell keeps its fast-answer bonus.
+			attack = roundi(_player.strength * _balance.power_multiplier) + fast
+		elif _physical_rng.randf() < PhysicalAttack.hit_chance(_player.agility, enemy.agility,
+				player_energy, enemy_energy):
+			var window := PhysicalAttack.bounds(_player.strength, _player.level, PhysicalAttack.Move.STRIKE)
+			attack = PhysicalAttack.mitigate(PhysicalAttack.damage_roll(window, player_energy, _physical_rng.randf()),
+				enemy.armor)
+		else:
+			round_result.attack_missed = true
+		round_result.damage_dealt = mini(enemy.hp, attack)
 		enemy.hp -= round_result.damage_dealt
 		if enemy.hp == 0:
 			enemy.behavior = EnemyState.Behavior.DEAD
@@ -66,11 +100,20 @@ func resolve(input: String, now_ms: int) -> Round:
 			round_result.experience = enemy.experience
 			round_result.levels = ProgressionSystem.award(_player, enemy.experience, _balance)
 			return round_result
-	var damage: int = enemy.damage - _player.effective_defense()
-	if success and last_action == Action.GUARD:
-		damage = floori(damage * _balance.guard_multiplier) - fast
-	round_result.damage_received = mini(_player.hp, maxi(_balance.minimum_damage, damage))
-	_player.hp -= round_result.damage_received
+	var guarding := success and last_action == Action.GUARD
+	enemy.field_battle_stamina = maxi(0, enemy_stamina - 1)
+	if _physical_rng.randf() < PhysicalAttack.hit_chance(enemy.agility, _player.agility,
+			enemy_energy, player_energy, guarding):
+		var window := PhysicalAttack.bounds(enemy.strength, enemy.level, PhysicalAttack.Move.STRIKE)
+		var damage := PhysicalAttack.damage_roll(window, enemy_energy, _physical_rng.randf())
+		damage = PhysicalAttack.mitigate(damage, _player.effective_defense())
+		if guarding:
+			damage = 0 if immediate else floori(damage * _balance.guard_multiplier) - fast
+		var minimum := 0 if guarding and immediate else _balance.minimum_damage
+		round_result.damage_received = mini(_player.hp, maxi(minimum, damage))
+		_player.hp -= round_result.damage_received
+	else:
+		round_result.enemy_missed = true
 	if round_result.damage_received > 0:
 		round_result.wound_added = PlayerState.serious_wound(round_result.damage_received,
 			_player.max_hp, _player.wound_hp, false, _wound_rng.randi_range(0, 99))
@@ -87,7 +130,7 @@ func resolve(input: String, now_ms: int) -> Round:
 func _difficulty(action: Action) -> int:
 	var enemy_pressure: int = (enemy.level - 1) / maxi(1, _balance.levels_per_difficulty)
 	var reduction: int = mini(_balance.max_intellect_reduction, _player.intellect / maxi(1, _balance.intellect_per_difficulty))
-	var difficulty: int = _balance.base_difficulty + enemy_pressure + enemy.profile.challenge_modifier - reduction
+	var difficulty: int = _balance.base_difficulty + enemy_pressure + enemy.challenge_modifier - reduction
 	var base: int = clampi(difficulty, 1, _balance.difficulty_limit)
 	if action == Action.POWER:
 		return mini(_balance.difficulty_limit + _balance.power_difficulty, base + _balance.power_difficulty)

@@ -51,7 +51,7 @@ export/android/java_sdk_path = "$JAVA_HOME"
 SETTINGS
 
 godot --headless --editor --path "$project" --import
-for suite in run camera_controls exploration_preview diagonal_movement world_expedition atlas_integration room_generation object_interaction ambient_cycles beaver_biome lumber_outcast_biomes door_mechanics wait_turn sector_layouts field_fog professor_duel professor_integration professor_feedback professor_player_focus professor_idle shield_skeleton_duel shield_skeleton_integration shield_skeleton_group woodcut_characters battle_initiative crowd_arena force_release field_standoff skeleton_patrols rest_wounds patrol_rest_integration autorun_threat_stop field_inventory inventory_panel; do
+for suite in run camera_controls exploration_preview diagonal_movement world_expedition atlas_integration room_generation object_interaction ambient_cycles beaver_biome lumber_outcast_biomes door_mechanics wait_turn sector_layouts field_fog physical_attacks npc_traits npc_battle npc_battle_fx npc_spell_rally professor_duel professor_integration professor_feedback professor_player_focus professor_idle shield_skeleton_duel shield_skeleton_integration shield_skeleton_group woodcut_characters battle_initiative crowd_arena force_release field_standoff skeleton_patrols rest_wounds patrol_rest_integration autorun_threat_stop field_inventory inventory_panel; do
   godot --headless --path "$project" --script "tests/$suite.gd"
 done
 linux_archive="MathematicalRPG-$version-Linux-x86_64.zip"

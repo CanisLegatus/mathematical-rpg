@@ -67,8 +67,8 @@ func _basics() -> void:
 	shield.choose(A.REST)
 	var s: Dictionary = sword.last_exchange[-1]
 	var b: Dictionary = shield.last_exchange[-1]
-	_check(s.kind == "sword" and b.kind == "shield_bash" and s.damage == b.damage and s.damage > 0,
-		"Sword and shield attacks differ in choreography, not ordinary damage")
+	_check(s.kind == "sword" and b.kind == "shield_bash" and s.damage > 0 and b.damage > 0,
+		"Sword and shield are both ordinary physical attacks with different choreography")
 	_check(shield.choose(A.BLOCK) and shield.last_exchange[-1]["outcome"] == "block"
 		and shield.last_exchange[-1]["damage"] == 0, "One block stops an ordinary shield attack")
 	sword.player_dodges = true

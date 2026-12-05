@@ -7,7 +7,6 @@ const BLOCKADE_EVERY := 3
 const MAX_OPPONENTS := FieldEncounter.CAPACITY
 const PLAYER_SLOT := -1
 const BRACE_COST := 2
-const COUNTER_MULTIPLIER := 1.30
 
 var enemy_state: EnemyState
 var _ordinary_since_charge := 0
@@ -46,7 +45,7 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 	player_calc = player_calc_max
 	professor_hp_max = maxi(enemy.max_hp, 1)
 	professor_hp = clampi(enemy.hp, 0, professor_hp_max)
-	professor_calc_max = enemy.profile.spell_reserve
+	professor_calc_max = enemy.spell_reserve()
 	professor_calc = professor_calc_max
 	last_message = "Щитоносец перехватывает меч."
 	opponents.append(enemy)
@@ -54,7 +53,7 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 		if opponents.size() < MAX_OPPONENTS and ally != null and ally.hp > 0 and not opponents.has(ally):
 			opponents.append(ally)
 	for foe: EnemyState in opponents:
-		_slots.append({"hp": foe.hp, "guard": false, "charge": false, "ordinary": 0, "rebuild": false, "exposed_round": -1, "weapon_turns": 0, "calc": foe.profile.spell_reserve, "turns": 0})
+		_slots.append({"hp": foe.hp, "guard": false, "charge": false, "ordinary": 0, "rebuild": false, "exposed_round": -1, "weapon_turns": 0, "calc": foe.spell_reserve(), "turns": 0})
 	for friendly: BattleAlly in friendlies:
 		if friendly != null and friendly.hp > 0 and not friendly_actors.has(friendly):
 			friendly_actors.append(friendly)
@@ -79,7 +78,7 @@ func begin_initiative(mode: StringName, spent_stamina := 0) -> void:
 	opening_wound_hp = wound_hp
 	var speeds: Array[int] = []
 	for foe in opponents:
-		speeds.append(foe.profile.speed)
+		speeds.append(foe.speed)
 	var friendly_speeds: Array[int] = []
 	for friendly in friendly_actors:
 		friendly_speeds.append(friendly.speed)
@@ -199,7 +198,7 @@ func _load_slot(slot: int) -> void:
 	_exposed_round = int(state["exposed_round"])
 	_weapon_turns = int(state["weapon_turns"])
 	_foe_turns = int(state["turns"])
-	professor_calc_max = enemy_state.profile.spell_reserve
+	professor_calc_max = enemy_state.spell_reserve()
 	professor_calc = int(state["calc"])
 
 
@@ -319,12 +318,20 @@ func _perform_friendly_turn(index: int, notes: Array[String]) -> void:
 
 func _friendly_book(friendly: BattleAlly, slot: int, target: int, heavy: bool, notes: Array[String]) -> void:
 	friendly.charged = false
-	var attack := friendly.damage + (7 if heavy else 0)
+	var energy := PhysicalAttack.freshness(friendly.stamina, friendly.stamina_max) if friendly.use_fatigue else 1.0
+	var outcome := "hit"
+	if professor_guarding:
+		outcome = "block"
+	elif _physical_rng.randf() >= PhysicalAttack.hit_chance(friendly.agility, enemy_state.agility,
+			energy, _physical_energy(false)):
+		outcome = "dodge"
 	if friendly.use_fatigue:
-		attack = _fatigued_damage(attack, friendly.stamina, friendly.stamina_max)
 		friendly.stamina = maxi(0, friendly.stamina - (CHARGED_BOOK_COST if heavy else BOOK_COST))
-	var outcome := "block" if professor_guarding else ("dodge" if _physical_evaded(false) else "hit")
-	var raw := maxi(1, roundi(float(attack) * 0.42)) if outcome == "block" and heavy else (attack if outcome == "hit" else 0)
+	var raw := 0
+	if outcome != "dodge":
+		var move := PhysicalAttack.Move.HEAVY if heavy else PhysicalAttack.Move.BOOK
+		raw = PhysicalAttack.mitigate(_roll_damage(friendly.strength, friendly.level, move, energy),
+			enemy_state.armor, outcome == "block", heavy)
 	var damage := _damage(false, raw)
 	_event("ally", "book", {"source_slot": slot, "target_slot": target,
 		"damage": damage, "outcome": outcome, "charged": heavy})
@@ -344,7 +351,7 @@ func _friendly_cast(friendly: BattleAlly, slot: int, target: int, notes: Array[S
 func _enemy_cast(target: int, notes: Array[String]) -> void:
 	professor_calc -= FORCE_COST
 	if target == PLAYER_SLOT:
-		var power := enemy_state.profile.spell_damage
+		var power := enemy_state.spell_damage()
 		if player_calc >= DEFENSE_COST:
 			_start_spell("professor", power, false, notes)
 		else:
@@ -356,7 +363,7 @@ func _enemy_cast(target: int, notes: Array[String]) -> void:
 				"spell_id": _spell_id, "hops": 0, "source_slot": _active_slot, "target_slot": PLAYER_SLOT, "target": "player"})
 			notes.append("%s применяет Исчисление: −%d здоровья." % [enemy_state.profile.title, damage])
 	else:
-		_resolve_npc_spell(_active_slot, target, enemy_state.profile.spell_damage, notes)
+		_resolve_npc_spell(_active_slot, target, enemy_state.spell_damage(), notes)
 
 
 func _npc_spell_defense(slot: int) -> Action:
@@ -451,24 +458,22 @@ func _enemy_target_slot() -> int:
 	return slot
 
 
-func _attack_friendly(kind: String, target: int, raw_bonus: int, notes: Array[String]) -> void:
+func _attack_friendly(kind: String, target: int, energy: float, notes: Array[String]) -> void:
 	var friendly := friendly_actors[BattleInitiative.friendly_index(target)]
 	var charged := kind == "ram"
-	var base_damage := maxi(1, enemy_state.damage)
-	var raw := maxi(1, base_damage + 3 - friendly.armor)
-	if charged:
-		raw = maxi(1, maxi(17, base_damage * 3) + 9 + maxi(0, enemy_state.level - 1) - friendly.armor)
-		_exposed_round = round_number + 1
-	raw = maxi(1, raw - raw_bonus)
+	var target_energy := PhysicalAttack.freshness(friendly.stamina, friendly.stamina_max)
+	var odds := PhysicalAttack.hit_chance(enemy_state.agility, friendly.agility, energy, target_energy,
+		friendly.guarding)
 	var outcome := "hit"
-	var evasive := clampf(0.08 + 0.12 * float(friendly.stamina) / float(friendly.stamina_max)
-		+ (STANCE_EVASION_BONUS if friendly.guarding else 0.0), 0.0, 0.70)
-	if (not charged or friendly.guarding) and _rng.randf() < evasive:
+	if (not charged or friendly.guarding) and _physical_rng.randf() >= odds:
 		outcome = "dodge"
-		raw = 0
 	elif friendly.guarding:
 		outcome = "block"
-		raw = maxi(1, roundi(float(raw) * 0.42)) if charged else 0
+	var raw := 0
+	if outcome != "dodge":
+		raw = _roll_skeleton_damage(kind, energy, friendly.armor, outcome == "block")
+	if charged:
+		_exposed_round = round_number + 1
 	var damage := mini(friendly.hp, raw)
 	friendly.hp -= damage
 	_event("professor", kind, {"target_slot": target, "outcome": outcome, "damage": damage, "charged": charged,
@@ -495,7 +500,7 @@ func _perform_enemy_turn(notes: Array[String]) -> void:
 		professor_guarding = false
 		professor_charged = false
 		_enemy_weapon_attack("ram", notes)
-	elif enemy_state.profile.spell_damage > 0 and professor_calc >= FORCE_COST and _foe_turns % 3 == 1:
+	elif enemy_state.spell_damage() > 0 and professor_calc >= FORCE_COST and _foe_turns % 3 == 1:
 		_enemy_cast(_enemy_target_slot(), notes)
 	elif _wants_blockade():
 		_ordinary_since_charge = 0
@@ -522,30 +527,24 @@ func _normal_attack_kind() -> String:
 func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
 	var target := _enemy_target_slot()
 	var charged := kind == "ram"
-	var penalty := 0
-	if enemy_state.field_battle_stamina >= 0:
-		var head := (maxi(17, enemy_state.damage * 3) + 9) if charged else (enemy_state.damage + 3)
-		penalty = head - _fatigued_damage(head, enemy_state.field_battle_stamina, enemy_state.field_stamina_max())
-		enemy_state.field_battle_stamina = maxi(0, enemy_state.field_battle_stamina - 1)
+	var energy := _physical_energy(false)
 	if target != PLAYER_SLOT:
-		_attack_friendly(kind, target, penalty, notes)
+		_spend_skeleton_stamina(charged)
+		_attack_friendly(kind, target, energy, notes)
 		return
-	var base_damage := maxi(1, enemy_state.damage)
-	var raw := maxi(1, base_damage + 3 - _armor)
-	if charged:
-		raw = maxi(1, maxi(17, base_damage * 3) + 9 + maxi(0, enemy_state.level - 1) - _armor)
-	raw = maxi(1, raw - penalty)
 	var outcome := "hit"
 	var braced := false
 	if (not charged or player_guarding) and _physical_evaded(true):
 		outcome = "dodge"
-		raw = 0
 	elif player_guarding:
 		outcome = "block"
-		raw = maxi(1, roundi(float(raw) * 0.42)) if charged else 0
 		if charged and player_stamina >= BRACE_COST:
 			braced = true
 			player_stamina -= BRACE_COST
+	_spend_skeleton_stamina(charged)
+	var raw := 0
+	if outcome != "dodge":
+		raw = _roll_skeleton_damage(kind, energy, _armor, outcome == "block")
 	var damage := _damage(true, raw)
 	var wound := 0
 	if not braced:
@@ -574,8 +573,41 @@ func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
 		notes.append("Щитоносец открыт для контрудара.")
 
 
-static func _fatigued_damage(raw: int, stamina: int, max_stamina: int) -> int:
-	return maxi(1, roundi(raw * lerpf(0.55, 1.0, float(stamina) / float(maxi(1, max_stamina)))))
+func _roll_skeleton_damage(kind: String, energy: float, armor: int, blocked: bool) -> int:
+	var move := PhysicalAttack.Move.SWORD if kind == "sword" else PhysicalAttack.Move.SHIELD
+	if kind == "ram":
+		move = PhysicalAttack.Move.RAM
+	return PhysicalAttack.mitigate(_roll_damage(enemy_state.strength, enemy_state.level, move, energy),
+		armor, blocked, kind == "ram")
+
+
+func _spend_skeleton_stamina(charged: bool) -> void:
+	var current := enemy_state.field_stamina_max() if enemy_state.field_battle_stamina < 0 else enemy_state.field_battle_stamina
+	enemy_state.field_battle_stamina = maxi(0, current - (2 if charged else 1))
+
+
+func _physical_energy(is_player: bool) -> float:
+	if is_player:
+		return super(is_player)
+	if enemy_state.field_battle_stamina < 0:
+		return 1.0
+	return PhysicalAttack.freshness(enemy_state.field_battle_stamina, enemy_state.field_stamina_max())
+
+
+func _opponent_strength() -> float:
+	return enemy_state.strength
+
+
+func _opponent_agility() -> float:
+	return enemy_state.agility
+
+
+func _opponent_level() -> int:
+	return enemy_state.level
+
+
+func _opponent_armor() -> int:
+	return enemy_state.armor
 
 
 func can_choose(action: int) -> bool:
@@ -590,9 +622,10 @@ func _physical_attack(player_attacks: bool, charged: bool, notes: Array[String])
 		_enemy_weapon_attack("ram" if charged else _normal_attack_kind(), notes)
 		return
 	if exposed_at(_active_slot) and not professor_guarding:
-		var raw := _spend_basic_strike()
-		player_stamina = maxi(0, player_stamina)
-		var damage := _damage(false, maxi(raw + 1, roundi(raw * COUNTER_MULTIPLIER)))
+		var energy := _physical_energy(true)
+		_spend_basic_strike()
+		var raw := _roll_damage(float(_strength), _level, PhysicalAttack.Move.COUNTER, energy)
+		var damage := _damage(false, PhysicalAttack.mitigate(raw, enemy_state.armor))
 		_event("player", "strike", {"outcome": "hit", "damage": damage, "counter": true, "target_alive": professor_hp > 0})
 		notes.append("Контрудар: −%d здоровья." % damage)
 		return

@@ -190,7 +190,7 @@ func _refresh_occupancy_for_combat(actor: EnemyState) -> void:
 
 func _sees_hero(actor: EnemyState) -> bool:
 	var relative := (actor.cell - world.player.cell).abs()
-	return maxi(relative.x, relative.y) <= actor.profile.detection and world._visible_from(actor.cell, world.player.cell)
+	return maxi(relative.x, relative.y) <= actor.detection and world._visible_from(actor.cell, world.player.cell)
 
 
 func _step(actor: EnemyState, destination: Vector2i) -> void:
@@ -415,6 +415,7 @@ func _spawn_batch(budget: int, stream: int, ensure_group := false) -> int:
 		var elite := world.floor_number >= 2 and wanted >= 4 and i == 0 and rng.randf() < 0.38
 		var profile := world.elite_profile if elite else world.regular_profile
 		var actor := EnemyState.new(profile, spots[i], world.floor_number, elite, world.balance)
+		actor.apply_birth_variation(hash([world.seed_value, world.coordinates, sector.patrol_turns, stream, i, spots[i]]), true)
 		actor.patrol_id = group_id
 		actor.patrol_leader = group_id > 0 and i == 0
 		actor.patrol_heading = DungeonMap.DIRECTIONS[rng.randi_range(0, DungeonMap.DIRECTIONS.size() - 1)]

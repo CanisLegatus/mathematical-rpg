@@ -19,6 +19,7 @@ var mentor_cell := Vector2i(-1, -1)
 # -1 grants default combat health; 0 means withdrawn from further assistance.
 var mentor_battle_hp := -1
 var mentor_battle_stamina := -1
+var mentor_traits: Dictionary = {}
 var npc_battle: NpcBattle
 var npc_battle_cooldown := 0
 var portals: Dictionary[Vector2i, Vector3i] = {}

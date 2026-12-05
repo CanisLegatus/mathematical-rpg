@@ -96,16 +96,19 @@ func _build_floor() -> void:
 	else:
 		map = WorldGenerator.generate(dungeon_settings, floor_seed)
 	player.cell = map.start
-	enemies = _new_enemies(map, floor_number)
+	enemies = _new_enemies(map, floor_number, floor_seed)
 	_seed_medkit(map, enemies, floor_seed)
 
 
-func _new_enemies(layout: DungeonMap, depth: int) -> Array[EnemyState]:
+func _new_enemies(layout: DungeonMap, depth: int, local_seed: int) -> Array[EnemyState]:
 	var result: Array[EnemyState] = []
 	for i in range(layout.enemy_spawns.size()):
 		var elite := (i + 1) % maxi(1, balance.elite_interval) == 0
 		var profile := elite_profile if elite else regular_profile
-		result.append(EnemyState.new(profile, layout.enemy_spawns[i], depth, elite, balance))
+		var actor := EnemyState.new(profile, layout.enemy_spawns[i], depth, elite, balance)
+		actor.apply_birth_variation(hash([local_seed, i, actor.cell]),
+			layout.biome == RoomCatalog.Biome.STARTER and (_themed_run or global_map != null))
+		result.append(actor)
 	return result
 
 
@@ -325,6 +328,10 @@ func _activate(at: Vector3i, local: Dictionary, arrival: Vector2i) -> void:
 	player.cell = arrival
 	if at == WorldAtlas.ORIGIN and map.mentor_cell == NO_EXIT and not RoomDungeon.topology(map).is_empty():
 		map.mentor_cell = _choose_mentor_stand(map, enemies, arrival)
+		if map.is_floor(map.mentor_cell):
+			var mentor := BattleAlly.new("Профессор Жульбэн", map.mentor_cell)
+			mentor.apply_birth_variation(hash([seed_value, at, &"professor"]))
+			map.mentor_traits = mentor.encode_traits()
 	_arrival_hold = arrival if map.portals.has(arrival) else NO_EXIT
 	_charted[at] = VISITED
 	reveal_from_player()
@@ -385,7 +392,7 @@ func _get_sector(at: Vector3i) -> Dictionary:
 		var layout := SectorLayouts.generate(biome, 1 + at.z * 2, local_seed, at == WorldAtlas.ORIGIN)
 		_install_portals(layout, at)
 		_install_internal_doors(layout, local_seed)
-		local = {"map": layout, "enemies": _new_enemies(layout, at.z + 1)}
+		local = {"map": layout, "enemies": _new_enemies(layout, at.z + 1, local_seed)}
 	_seed_medkit(local["map"], local["enemies"], global_map.local_seed(at))
 	_residents[at] = local
 	return local
