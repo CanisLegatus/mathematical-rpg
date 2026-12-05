@@ -148,6 +148,16 @@ func _choice_timeout() -> void:
 		"Ready turn presents its own seven-second undivided timer")
 	_arena._deadline_ms = Time.get_ticks_msec() + 70
 	_check(await _until(func() -> bool: return _arena._playing), "Choice timeout automatically presents a full enemy turn")
+	_check(await _until(func() -> bool: return _arena._accents._contacts.any(
+		func(hit: ProfessorCombatImpact.Contact) -> bool: return hit.kind == &"blood")),
+		"An unblocked book strike emits visible blood at contact")
+	for hit: ProfessorCombatImpact.Contact in _arena._accents._contacts:
+		if hit.kind != &"blood":
+			continue
+		_check(hit.motes.size() == 4, "A normal attack still emits only four droplets")
+		for mote: ProfessorCombatImpact.Mote in hit.motes:
+			_check(mote.motion.dot(hit.forward) > absf(mote.motion.y) * 1.3 and mote.drift < 35.0,
+				"Impact sends droplets along the blow rather than dropping straight down")
 	_check(await _done(), "The enemy turn plays before reopening the menu")
 	_check(duel.player_hp < hp and not duel.player_guarding and duel.round_number == 2
 		and _arena._shown_events[0]["kind"] == "pass" and _arena._deadline_ms > Time.get_ticks_msec(),

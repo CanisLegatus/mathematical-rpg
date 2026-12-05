@@ -12,8 +12,8 @@ const BLUE := Color("#6ab6fc")
 const DEEP_BLUE := Color("#527bf1")
 const SILVER := Color("#c4d2ec")
 const FAINT := Color("#92a1bb")
-const BLOOD := Color("#bd2746")
-const BLOOD_LIGHT := Color("#f1687c")
+const BLOOD := Color("#dc243b")
+const BLOOD_LIGHT := Color("#ff4c61")
 const BLOOD_EDGE := Color("#491321")
 const DUST := Color("#c2a789")
 const SOUNDS := {
@@ -166,12 +166,12 @@ func _spawn_motes(c: Contact) -> void:
 				m.shard = true
 				fast *= 1.6
 			&"blood":
-				heading = c.forward.rotated(-signf(c.forward.x) * 0.26)
-				# Spread the same few drops instead of letting them overlap in a narrow streak.
-				angle = lerpf(-0.74, 0.74, float(i) / float(count - 1)) + angle * 0.12
+				heading = c.forward.rotated(-signf(c.forward.x) * 0.12)
+				# Most momentum follows the hit, with a fan narrow enough to read as one burst.
+				angle = lerpf(-0.48, 0.48, float(i) / float(count - 1)) + angle * 0.08
 				m.tint = BLOOD_LIGHT if i == 0 or i == 3 else BLOOD
 				m.shard = false
-				fast = _rng.randf_range(108.0, 225.0)
+				fast = _rng.randf_range(235.0, 370.0)
 			&"dust":
 				heading = -c.forward
 				angle = _rng.randf_range(-0.2, 0.2)
@@ -201,7 +201,7 @@ func _spawn_motes(c: Contact) -> void:
 			&"blood":
 				# Keep a readable minimum at phone scale, without spawning extra drops.
 				m.radius = lerpf(3.55, 2.40, float(i % 4) / 3.0) * clampf(scale_now, 0.90, 1.30)
-				m.drift *= 1.60
+				m.drift = _rng.randf_range(12.0, 32.0) * scale_now
 				m.birth *= 0.20
 			&"dust":
 				m.radius = _rng.randf_range(1.9, 4.5) * scale_now
@@ -289,7 +289,10 @@ func _draw_motes(c: Contact) -> void:
 		if c.kind == &"blood":
 			var opacity := 1.0 - smoothstep(0.27, 1.0, t)
 			var radius := m.radius * lerpf(1.0, 0.72, t)
-			var previous := c.point + m.motion * tail_drag + Vector2.DOWN * (m.drift * tail * tail)
+			var blood_drag := (1.0 - exp(-3.8 * age)) / 3.8
+			var blood_tail := (1.0 - exp(-3.8 * tail)) / 3.8
+			p = c.point + m.motion * blood_drag + Vector2.DOWN * (m.drift * age * age)
+			var previous := c.point + m.motion * blood_tail + Vector2.DOWN * (m.drift * tail * tail)
 			draw_line(previous, p, Color(BLOOD_EDGE, opacity * 0.87), radius * 1.48, true)
 			draw_line(previous, p, Color(m.tint, opacity * 0.78), radius * 0.84, true)
 			draw_circle(p, radius + 0.8, Color(BLOOD_EDGE, opacity * 0.95), true, -1.0, true)
