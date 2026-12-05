@@ -51,6 +51,8 @@ func _run() -> void:
 		"Closed door is visible while enemy behind it is hidden")
 	_check(fog._image.get_pixelv(enemy.cell).a > 0.99 and fog._image.get_pixelv(threshold).a < 0.01,
 		"Fog renders visited door and fully covers unseen floor")
+	_check(fog._transition.get_pixelv(enemy.cell).b == 1.0,
+		"Never-seen tiles use the shader's always opaque branch")
 	_check(ExplorationMap.charted_route(world, enemy.cell).is_empty(), "A hidden enemy cannot be selected as a destination")
 	game._route_to(enemy.cell)
 	_check(game._path.is_empty() and not game._route_active, "Tapping darkness doesn't plot a route")
@@ -59,6 +61,13 @@ func _run() -> void:
 	game._refresh()
 	_check(fog.sees(enemy.cell) and view._enemy_sprites[0].visible and fog._image.get_pixelv(enemy.cell).a < 0.01,
 		"Open doorway reveals enemy on the ray")
+	var reveal := fog._transition.get_pixelv(enemy.cell)
+	_check(reveal.r == 1.0 and reveal.g == 0.0 and reveal.b == 0.0 and fog._blend == 0.0,
+		"A revealed tile starts fully shaded and fades independently of exact live sight")
+	await create_timer(FieldFog.TRANSITION_SECONDS * 0.48).timeout
+	_check(fog._blend > 0.0 and fog._blend < 1.0, "Exploration shade traverses intermediate alpha")
+	await create_timer(FieldFog.TRANSITION_SECONDS).timeout
+	_check(fog._blend == 1.0 and not fog.is_processing(), "Feather animation stops once settled")
 	_check(not fog.sees(Vector2i(11, 5)) and not fog.sees(Vector2i(7, 2)),
 		"Opening a doorway does not reveal the whole room, through a jamb or beyond range")
 	_check(map.is_floor(Vector2i(7, 3)) and not world._visible_from(Vector2i(5, 5), Vector2i(7, 3)),
@@ -74,9 +83,12 @@ func _run() -> void:
 	world.reveal_from_player()
 	game._refresh()
 	_check(world.explored_cells().has(threshold) and not fog.sees(threshold)
-		and is_equal_approx(fog._image.get_pixelv(threshold).a, 186.0 / 255.0),
+		and absf(fog._image.get_pixelv(threshold).a - FieldFog.MEMORY.a) < 1.0 / 255.0,
 		"Leaving sight leaves a visible but subdued map memory")
-	_check(not view._enemy_sprites[0].visible and fog._image.get_pixelv(enemy.cell).a > 0.69,
+	var memory := fog._transition.get_pixelv(threshold)
+	_check(memory.r == 0.0 and memory.g < 0.65 and memory.g > 0.50 and memory.b == 0.0,
+		"Known tiles ease from live to readable remembered shade")
+	_check(not view._enemy_sprites[0].visible and fog._image.get_pixelv(enemy.cell).a > 0.55,
 		"An enemy on explored floor outside sight isn't rendered")
 	_check(world.remembered_doors().get(threshold) == DungeonDoor.State.OPEN
 		and view._door_sprites[threshold]._state == DungeonDoor.State.OPEN,
