@@ -51,7 +51,7 @@ func _fixture(enemy_count: int, fast := false) -> ShieldSkeletonDuel:
 	var player := PlayerState.new(balance)
 	var archetype := EnemyProfile.new()
 	archetype.health = 36
-	archetype.combat_speed = 125 if fast else 100
+	archetype.speed = 125 if fast else 100
 	var enemy := EnemyState.new(archetype, Vector2i.RIGHT, 1, false, balance)
 	var allies: Array[EnemyState] = []
 	for row in range(1, enemy_count):

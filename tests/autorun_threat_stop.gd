@@ -35,6 +35,7 @@ func _fixture(enemy_x: int = -1, chase := false) -> EnemyState:
 	if enemy_x > 0:
 		enemy = EnemyState.new(_game.SKELETON, Vector2i(enemy_x, 5), 1, false, _game.BALANCE)
 		if chase:
+			enemy.field_step_remainder = 25
 			enemy.behavior = EnemyState.Behavior.CHASE
 		_world.enemies.append(enemy)
 	_world._residents[_world.coordinates] = {"map": room, "enemies": _world.enemies}
@@ -80,6 +81,21 @@ func _run() -> void:
 	_game._advance_route(4.0)
 	_check(foe.cell.x == 12 and _world.player.cell.x == 6 and _game._turns.turn_count == 1,
 		"An already advancing patrol entering sight on its own turn also stops the run")
+
+	foe = _fixture(13)
+	foe.field_step_origin = foe.cell
+	foe.field_step_path = [Vector2i(12, 5), Vector2i(11, 5), Vector2i(12, 5), Vector2i(13, 5)]
+	_check(not _game._route_visible_enemies(_world).has(foe) and _game._route_visible_enemies(_world, true).has(foe),
+		"A hostile that crosses the sight boundary is seen even when its final tile is hidden")
+	_game._dungeon_view._refresh_visibility(_world)
+	var sprite: Sprite2D = _game._dungeon_view._sprite_by_foe[foe]
+	var motion: Tween = _game._dungeon_view._motions[sprite]
+	motion.custom_step(_game._dungeon_view.STEP_SECONDS * 0.50)
+	_check(sprite.visible and sprite.position.is_equal_approx(_game._dungeon_view._tile_position(Vector2i(11, 5))),
+		"Fast movement follows the intervening visible waypoint instead of jumping to the final tile")
+	motion.custom_step(_game._dungeon_view.STEP_SECONDS)
+	_check(not sprite.visible and sprite.position.is_equal_approx(_game._dungeon_view._tile_position(foe.cell)),
+		"Fast movement finishes hidden if the final tile is outside sight")
 
 	_fixture()
 	_game._route_to(GOAL)

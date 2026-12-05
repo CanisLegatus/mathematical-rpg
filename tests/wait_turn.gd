@@ -30,6 +30,7 @@ func _run() -> void:
 	world.map.exit = origin
 	var pursuer := EnemyState.new(REGULAR, Vector2i(6, 3), 1, false, BALANCE)
 	pursuer.behavior = EnemyState.Behavior.ALERT
+	pursuer.field_step_remainder = 25
 	world.enemies.assign([pursuer])
 	var turns := TurnSystem.new(world, ARITHMETIC)
 	_check(turns.wait_turn(10) and turns.turn_count == 1, "Wait must spend exactly one turn")

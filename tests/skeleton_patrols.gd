@@ -34,8 +34,10 @@ func _fixture(biome := RoomCatalog.Biome.STARTER) -> WorldState:
 	return world
 
 
-func _foe(world: WorldState, tile: Vector2i, pack := 0, leader := false) -> EnemyState:
-	var actor := EnemyState.new(REGULAR, tile, 1, false, RULES)
+func _foe(world: WorldState, tile: Vector2i, pack := 0, leader := false, speed := 75) -> EnemyState:
+	var profile := REGULAR.duplicate() as EnemyProfile
+	profile.speed = speed
+	var actor := EnemyState.new(profile, tile, 1, false, RULES)
 	actor.patrol_id = pack
 	actor.patrol_leader = leader
 	world.enemies.append(actor)
@@ -46,7 +48,7 @@ func _test_roaming() -> void:
 	var world := _fixture()
 	var leader := _foe(world, Vector2i(18, 8), 3, true)
 	var tail := _foe(world, Vector2i(17, 7), 3)
-	var back := _foe(world, Vector2i(16, 8), 3)
+	var back := _foe(world, Vector2i(16, 8), 3, false, 100)
 	var loner := _foe(world, Vector2i(20, 15))
 	var original := [leader.cell, tail.cell, back.cell, loner.cell]
 	var turns := TurnSystem.new(world, MATH, true, true)
@@ -73,9 +75,9 @@ func _test_dead_end() -> void:
 	world.map.carve(world.player.cell)
 	for x in range(12, 19):
 		world.map.carve(Vector2i(x, 8))
-	var head := _foe(world, Vector2i(18, 8), 3, true)
-	var middle := _foe(world, Vector2i(17, 8), 3)
-	var back := _foe(world, Vector2i(16, 8), 3)
+	var head := _foe(world, Vector2i(18, 8), 3, true, 100)
+	var middle := _foe(world, Vector2i(17, 8), 3, false, 100)
+	var back := _foe(world, Vector2i(16, 8), 3, false, 100)
 	var turns := TurnSystem.new(world, MATH, true, true)
 	turns.wait_turn(1)
 	_check(head.cell == Vector2i(17, 8) and middle.cell == Vector2i(16, 8)
@@ -92,7 +94,7 @@ func _test_pursuit() -> void:
 	var door := DungeonDoor.new(Vector2i(10, 8), Vector2i.RIGHT, DungeonDoor.State.CLOSED)
 	world.map.add_door(door)
 	world.reveal_from_player(2)
-	var enemy := _foe(world, Vector2i(11, 8))
+	var enemy := _foe(world, Vector2i(11, 8), 0, false, 100)
 	enemy.patrol_heading = Vector2i.LEFT
 	var turns := TurnSystem.new(world, MATH, true, true)
 	turns.wait_turn(1)
@@ -172,12 +174,106 @@ func _test_spawn_distribution() -> void:
 	_check(large > 0 and large < ordinary / 6.0, "Large patrols are uncommon, not the default")
 
 
+func _speed_map() -> WorldState:
+	var world := _fixture()
+	world.map.tiles.fill(0)
+	for x in range(2, 19):
+		world.map.carve(Vector2i(x, 8))
+	world.map.start = Vector2i(2, 8)
+	world.player.cell = world.map.start
+	world.reveal_from_player()
+	return world
+
+
+func _test_field_speed() -> void:
+	var patterns := {50: [0, 1, 0, 1], 75: [0, 1, 1, 1], 100: [1, 1, 1, 1], 200: [2, 2, 2, 2]}
+	for patrols in [false, true]:
+		for speed: int in patterns:
+			var world := _speed_map()
+			var actor := _foe(world, Vector2i(15, 8), 0, false, speed)
+			actor.behavior = EnemyState.Behavior.CHASE
+			actor.patrol_target = world.player.cell
+			actor.patrol_memory = SkeletonPatrols.MEMORY_TURNS
+			var turns := TurnSystem.new(world, MATH, patrols, patrols)
+			var steps: Array[int] = []
+			var legal := true
+			for turn in range(4):
+				var before := actor.cell
+				turns.wait_turn(turn)
+				steps.append(before.x - actor.cell.x)
+				legal = legal and actor.cell.y == before.y and actor.field_step_origin == before and actor.field_step_path.size() == steps[-1]
+				for i in range(actor.field_step_path.size()):
+					legal = legal and actor.field_step_path[i] == before + Vector2i.LEFT * (i + 1)
+			_check(steps == patterns[speed] and legal and actor.field_step_remainder == 0,
+				"%d%% speed follows exact legal tile schedule in the %s loop" % [speed, "patrol" if patrols else "classic"])
+
+	var world := _speed_map()
+	var actor := _foe(world, Vector2i(15, 8), 0, false, 75)
+	var budget := 0
+	for i in range(1000):
+		budget += actor.take_field_steps()
+	_check(budget == 750 and actor.field_step_remainder == 0, "Fixed-point field clock does not drift")
+	actor.take_field_steps()
+	var saved := ExpeditionSave.encode_local(world.map, world.enemies)
+	var restored := ExpeditionSave.decode_local(saved, REGULAR, ELITE, RULES)
+	_check(restored["enemies"][0].field_step_remainder == 75
+		and restored["enemies"][0].take_field_steps() == 1, "Fractional movement survives a real save/load")
+	saved["enemies"][0].erase("field_step_remainder")
+	var old := ExpeditionSave.decode_local(saved, REGULAR, ELITE, RULES)
+	_check(old["enemies"][0].field_step_remainder == 0
+		and old["enemies"][0].take_field_steps() == 0, "A legacy actor loads with a clean movement clock")
+	_check(REGULAR.speed == 75 and ELITE.speed == 125, "Production profiles define shared speed")
+
+
+func _test_discard_blocked_steps() -> void:
+	var world := _speed_map()
+	world.map.tiles.fill(0)
+	world.map.carve(world.player.cell)
+	var cell := Vector2i(15, 8)
+	world.map.carve(cell)
+	var actor := _foe(world, cell, 0, false, 200)
+	var turns := TurnSystem.new(world, MATH, true, true)
+	for i in range(5):
+		turns.wait_turn(i)
+	_check(actor.cell == cell and actor.field_step_remainder == 0,
+		"Five blocked turns do not accumulate a burst of ten steps")
+	for x in range(16, 19):
+		world.map.carve(Vector2i(x, 8))
+	turns.wait_turn(6)
+	_check(actor.cell == cell + Vector2i(2, 0) and actor.field_step_path.size() == 2,
+		"Opening a lane gives only the two steps earned this turn")
+
+
+func _test_speed_with_combat_interrupt() -> void:
+	var world := _speed_map()
+	var runner := _foe(world, Vector2i(4, 8), 0, false, 200)
+	var tail := _foe(world, Vector2i(14, 8), 0, false, 75)
+	for actor: EnemyState in [runner, tail]:
+		actor.behavior = EnemyState.Behavior.CHASE
+		actor.patrol_target = world.player.cell
+		actor.patrol_memory = SkeletonPatrols.MEMORY_TURNS
+	var round := SkeletonPatrols.new(world)
+	_check(round.advance(null) == runner and runner.field_step_path == [Vector2i(3, 8)],
+		"A fast enemy checks melee on its next legal opportunity rather than walking into the hero")
+	_check(tail.field_step_remainder == 75 and tail.field_step_path.is_empty(),
+		"An interrupted round budgets the remaining actors without moving them yet")
+	runner.hp = 0
+	round.refresh_after_combat()
+	_check(round.advance(null) == null and tail.field_step_remainder == 75 and tail.cell == Vector2i(14, 8),
+		"Returning from combat does not grant another movement budget")
+	_check(SkeletonPatrols.new(world).advance(null) == null and tail.field_step_path == [Vector2i(13, 8)]
+		and tail.field_step_remainder == 50, "Only the next world turn accrues more movement")
+
+
 func _run() -> void:
 	_test_roaming()
 	_test_dead_end()
 	_test_pursuit()
 	_test_spawning()
 	_test_spawn_distribution()
+	_test_field_speed()
+	_test_discard_blocked_steps()
+	_test_speed_with_combat_interrupt()
 	await process_frame
 	if _errors == 0:
 		print("SKELETON_PATROLS_OK: %d checks" % _checks)

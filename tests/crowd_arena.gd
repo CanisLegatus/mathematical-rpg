@@ -28,7 +28,7 @@ func _run() -> void:
 	var opponents: Array[EnemyState] = []
 	for n in range(ShieldSkeletonDuel.MAX_OPPONENTS):
 		var profile := SKELETON.duplicate() as EnemyProfile
-		profile.combat_speed = 170 if n == ShieldSkeletonDuel.MAX_OPPONENTS - 1 else 100
+		profile.speed = 170 if n == ShieldSkeletonDuel.MAX_OPPONENTS - 1 else 100
 		var enemy := EnemyState.new(profile, Vector2i(n + 10, 4), 1, false, BALANCE)
 		enemy.hp = 30
 		enemy.max_hp = 30

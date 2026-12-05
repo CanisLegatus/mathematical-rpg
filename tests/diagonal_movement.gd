@@ -46,6 +46,8 @@ func _spawn(world: WorldState, cell: Vector2i, alerted := false) -> EnemyState:
 	var enemy := EnemyState.new(REGULAR, cell, 1, false, BALANCE)
 	if alerted:
 		enemy.behavior = EnemyState.Behavior.ALERT
+		# Exercise routing on a tick where the 75% pursuer can step.
+		enemy.field_step_remainder = 25
 	world.enemies.append(enemy)
 	return enemy
 

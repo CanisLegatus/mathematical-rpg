@@ -101,6 +101,13 @@ func _ram() -> void:
 	_check(guarded.choose(A.STRIKE) and guarded.last_exchange[0].get("counter", false)
 		and guarded.last_exchange[0]["damage"] > 0 and not guarded.exposed_at(0),
 		"Opening converts the next normal strike into a counter and then expires")
+	var last_reserve := _fixture()
+	_active_blockade(last_reserve)
+	last_reserve.player_stamina = ShieldSkeletonDuel.BRACE_COST
+	last_reserve.choose(A.BLOCK)
+	_check(last_reserve.player_stamina == 0 and last_reserve.choose(A.STRIKE)
+		and last_reserve.last_exchange[0].get("counter", false) and last_reserve.player_stamina == 0,
+		"The last stamina spent on bracing does not lock the earned counter")
 	var tired := _fixture()
 	_active_blockade(tired)
 	tired.player_stamina = 0

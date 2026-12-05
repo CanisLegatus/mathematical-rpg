@@ -94,7 +94,7 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 			"swing": door.swing_direction})
 	var foes: Array[Dictionary] = []
 	for enemy in enemies:
-		var data := {"cell": enemy.cell, "elite": enemy.elite}
+		var data := {"cell": enemy.cell, "elite": enemy.elite, "field_step_remainder": enemy.field_step_remainder}
 		if enemy.patrol_id > 0 or enemy.patrol_heading != Vector2i.ZERO or enemy.patrol_memory > 0:
 			data["patrol"] = [enemy.patrol_id, enemy.patrol_leader, enemy.patrol_heading,
 				enemy.patrol_target, enemy.patrol_memory]
@@ -217,6 +217,8 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 		var enemy := EnemyState.new(elite if foe["elite"] else regular, foe["cell"], 1, foe["elite"], balance)
 		for field in ENEMY_FIELDS:
 			enemy.set(field, foe[field])
+		var remainder: Variant = foe.get("field_step_remainder", 0)
+		enemy.field_step_remainder = clampi(remainder, 0, EnemyState.FIELD_STEP_UNIT - 1) if remainder is int else 0
 		var patrol: Variant = foe.get("patrol")
 		if patrol is Array and patrol.size() == 5 and patrol[0] is int and patrol[1] is bool \
 				and patrol[2] is Vector2i and patrol[3] is Vector2i and patrol[4] is int:

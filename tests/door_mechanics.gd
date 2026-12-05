@@ -106,6 +106,7 @@ func _test_turns_and_fog() -> void:
 		"Closed door is visible while floor behind it is occluded")
 	var enemy := EnemyState.new(REGULAR, Vector2i(6, 3), 1, false, RULES)
 	enemy.behavior = EnemyState.Behavior.CHASE
+	enemy.field_step_remainder = 25
 	world.enemies.append(enemy)
 	var turns := TurnSystem.new(world, MATH)
 	_check(not turns.move(Vector2i.RIGHT, 100) and turns.turn_count == 0,

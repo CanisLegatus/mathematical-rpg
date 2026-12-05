@@ -71,7 +71,7 @@ func begin_initiative(mode: StringName, spent_stamina := 0) -> void:
 	opening_wound_hp = wound_hp
 	var speeds: Array[int] = []
 	for foe in opponents:
-		speeds.append(foe.profile.combat_speed)
+		speeds.append(foe.profile.speed)
 	_initiative = BattleInitiative.new(100 + (_agility - 1) * 7, speeds, mode)
 	var notes: Array[String] = []
 	_run_until_player(notes)
@@ -280,12 +280,20 @@ func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
 		notes.append("Щитоносец открыт для контрудара.")
 
 
+func can_choose(action: int) -> bool:
+	# A last-ditch brace must not take away the answer it just earned.
+	if action == Action.STRIKE and phase == Phase.CHOOSE and exposed_at(_active_slot) and not professor_guarding:
+		return true
+	return super(action)
+
+
 func _physical_attack(player_attacks: bool, charged: bool, notes: Array[String]) -> void:
 	if not player_attacks:
 		_enemy_weapon_attack("ram" if charged else _normal_attack_kind(), notes)
 		return
 	if exposed_at(_active_slot) and not professor_guarding:
 		var raw := _spend_basic_strike()
+		player_stamina = maxi(0, player_stamina)
 		var damage := _damage(false, maxi(raw + 1, roundi(raw * COUNTER_MULTIPLIER)))
 		_event("player", "strike", {"outcome": "hit", "damage": damage, "counter": true, "target_alive": professor_hp > 0})
 		notes.append("Контрудар: −%d здоровья." % damage)

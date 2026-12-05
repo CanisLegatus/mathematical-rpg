@@ -382,6 +382,7 @@ func _advance_enemies(now_ms: int) -> void:
 		_enemy_cursor += 1
 		if enemy.hp == 0 or enemy == _attacked_by_player:
 			continue
+		var movement_steps := enemy.take_field_steps()
 		var separation: Vector2i = (enemy.cell - player_cell).abs()
 		if enemy.behavior == EnemyState.Behavior.IDLE and maxi(separation.x, separation.y) > enemy.profile.detection:
 			continue
@@ -398,11 +399,18 @@ func _advance_enemies(now_ms: int) -> void:
 		if distance < 1:
 			continue
 		enemy.behavior = EnemyState.Behavior.CHASE
-		var destination := _pursuit_step(enemy.cell, player_cell, distances, distance, occupied)
-		if destination != enemy.cell:
+		for substep in range(movement_steps):
+			if substep > 0:
+				distance = distances[world.map.index(enemy.cell)]
+				if distance == 1 and world.map.can_step(enemy.cell, player_cell, occupied):
+					_begin_combat(enemy, now_ms)
+					return
+			var destination := _pursuit_step(enemy.cell, player_cell, distances, distance, occupied)
+			if destination == enemy.cell:
+				break
 			occupied.erase(enemy.cell)
-			enemy.cell = destination
-			occupied[enemy.cell] = true
+			enemy.move_on_field(destination)
+			occupied[destination] = true
 
 	_attacked_by_player = null
 	if _using_stairs:

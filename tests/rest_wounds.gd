@@ -92,6 +92,7 @@ func _test_danger() -> void:
 	world.player.hp -= 15
 	var foe := EnemyState.new(SKELETON, HERO + Vector2i(3, 0), 1, false, RULES)
 	foe.behavior = EnemyState.Behavior.CHASE
+	foe.field_step_remainder = 25
 	world.enemies.append(foe)
 	_check(turns.begin_rest() == TurnSystem.Rest.CONTINUES, "Threat starts beyond reduced sight")
 	var before := world.player.hp

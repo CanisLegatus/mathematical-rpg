@@ -1,6 +1,6 @@
 class_name SkeletonPatrols
 extends RefCounted
-## Active-sector simulation only. Wandering takes one local decision per actor;
+## Active-sector simulation only. Each earned tile gets one local decision;
 ## alerted actors share short distance fields to the last observed player tile.
 
 const MAX_LIVING := 32
@@ -18,7 +18,8 @@ var cohort: Array[EnemyState] = []
 var leaders: Dictionary[int, EnemyState] = {}
 var leader_old_cells: Dictionary[int, Vector2i] = {}
 var pack_sight: Dictionary[int, bool] = {}
-var yielded: Dictionary[EnemyState, bool] = {}
+var budgets: Dictionary[EnemyState, int] = {}
+var _budgeted := false
 var occupied: Dictionary = {}
 var fields: Dictionary[Vector2i, PackedInt32Array] = {}
 
@@ -60,11 +61,17 @@ func _init(state: WorldState) -> void:
 
 
 func advance(attacked_by_player: EnemyState) -> EnemyState:
-	# A combat can pause a turn here; the same cursor resumes afterward.
+	# The round survives a combat pause. Accrue each field clock exactly once,
+	# before leaders can ask followers to give ground in a dead end.
+	if not _budgeted:
+		_budgeted = true
+		for actor: EnemyState in cohort:
+			if actor.hp > 0 and actor != attacked_by_player:
+				budgets[actor] = actor.take_field_steps()
 	while cursor < cohort.size():
 		var actor := cohort[cursor]
 		cursor += 1
-		if actor.hp <= 0 or actor == attacked_by_player or yielded.has(actor):
+		if actor.hp <= 0 or actor == attacked_by_player:
 			_refresh_occupancy_for_combat(actor)
 			continue
 		var hero := world.player.cell
@@ -80,17 +87,18 @@ func advance(attacked_by_player: EnemyState) -> EnemyState:
 		elif actor.patrol_memory > 0:
 			actor.patrol_memory -= 1
 		elif actor.behavior == EnemyState.Behavior.CHASE and actor.patrol_target == NONE:
-			# A successful field escape marks the attackers as pursuing even
-			# while the retreat cross-fades the map. Give them one real trail.
+			# A successful escape gives the attackers one real trail.
 			actor.patrol_target = hero
 			actor.patrol_memory = MEMORY_TURNS
-		if actor.patrol_memory > 0:
-			actor.behavior = EnemyState.Behavior.CHASE
-			_step(actor, _chase(actor))
-		else:
+		var chasing := actor.patrol_memory > 0
+		actor.behavior = EnemyState.Behavior.CHASE if chasing else EnemyState.Behavior.IDLE
+		if not chasing:
 			actor.patrol_target = NONE
-			actor.behavior = EnemyState.Behavior.IDLE
-			_step(actor, _wander(actor))
+		for substep in range(budgets.get(actor, 0)):
+			budgets[actor] -= 1
+			if substep > 0 and world.map.can_step(actor.cell, hero, occupied, true):
+				return actor
+			_step(actor, _chase(actor) if chasing else _wander(actor))
 	return null
 
 
@@ -120,16 +128,13 @@ func _step(actor: EnemyState, destination: Vector2i) -> void:
 		return
 	occupied.erase(actor.cell)
 	actor.patrol_heading = destination - actor.cell
-	actor.cell = destination
+	actor.move_on_field(destination)
 	occupied[destination] = true
 
 
 func _wander(actor: EnemyState) -> Vector2i:
 	var leader: EnemyState = leaders.get(actor.patrol_id)
 	var follows := leader != null and leader != actor and leader.hp > 0
-	var pace := actor.patrol_id if actor.patrol_id > 0 else world.enemies.find(actor)
-	if (world.map.patrol_turns + pace) % 2 == 0 and actor.patrol_heading != Vector2i.ZERO:
-		return actor.cell
 	var target := leader.cell if follows else actor.cell
 	if follows:
 		var spacing := (target - actor.cell).abs()
@@ -183,7 +188,7 @@ func _yield_dead_end(leader: EnemyState) -> void:
 	# around without walking through bodies or sticking forever.
 	var tail: Array[EnemyState] = []
 	for actor: EnemyState in cohort:
-		if actor != leader and actor.patrol_id == leader.patrol_id and actor.hp > 0 and actor.patrol_memory == 0:
+		if actor != leader and actor.patrol_id == leader.patrol_id and actor.hp > 0 and actor.patrol_memory == 0 and budgets.get(actor, 0) > 0:
 			tail.append(actor)
 	tail.sort_custom(func(a: EnemyState, b: EnemyState) -> bool:
 		var da := (a.cell - leader.cell).length_squared()
@@ -199,7 +204,7 @@ func _yield_dead_end(leader: EnemyState) -> void:
 				best = next
 				distance = separation
 		if best != follower.cell:
-			yielded[follower] = true
+			budgets[follower] -= 1
 			_step(follower, best)
 
 
@@ -252,8 +257,9 @@ func _chase(actor: EnemyState) -> Vector2i:
 			door.state = DungeonDoor.State.BROKEN
 			door.foe_break_direction = d
 			world.reveal_from_player(world.sight_radius)
-			# Breaking is the actor's whole turn, and restores the route for
-			# later allies rather than teleporting it through the doorway.
+			# Breaking costs this step, and restores the route for a later
+			# step or other actors rather than crossing without paying.
+			fields.clear()
 			return actor.cell
 	return _follow_corner(actor.cell, target)
 

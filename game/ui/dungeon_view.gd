@@ -64,6 +64,7 @@ var _walking_phase := 0.0
 var _last_hero_visual := Vector2.ZERO
 var _enemy_sprites: Array[Sprite2D] = []
 var _sprite_by_foe: Dictionary[EnemyState, Sprite2D] = {}
+var _drawn_field_paths: Dictionary[EnemyState, Array] = {}
 var _decorations := Node2D.new()
 var _objects := Node2D.new()
 var _medkit_layer := Node2D.new()
@@ -227,9 +228,19 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 		var enemy: EnemyState = world.enemies[i]
 		var sprite: Sprite2D = _enemy_sprites[i]
 		var spotted := enemy.hp > 0 and _fog.sees(enemy.cell)
-		if spotted:
-			_move_sprite(sprite, _tile_position(enemy.cell), rebuilt or not sprite.visible)
-		sprite.visible = spotted
+		var fresh_path := not is_same(_drawn_field_paths.get(enemy), enemy.field_step_path)
+		if fresh_path:
+			_drawn_field_paths[enemy] = enemy.field_step_path
+		var target := _tile_position(enemy.cell)
+		var step_animation := not rebuilt and fresh_path and enemy.hp > 0 and enemy.field_step_path.size() > 1
+		if step_animation and enemy.field_step_path.back() == enemy.cell:
+			_move_enemy_on_path(sprite, enemy.field_step_origin, enemy.field_step_path)
+		elif rebuilt or fresh_path or enemy.hp <= 0 or _targets.get(sprite, target) != target or not _motions.has(sprite):
+			if spotted:
+				_move_sprite(sprite, target, rebuilt or not sprite.visible)
+			elif _motions.has(sprite):
+				_move_sprite(sprite, target, true)
+			sprite.visible = spotted
 	for resident in _residents.get_children():
 		resident.visible = _fog.sees(resident.get_meta(&"cell"))
 	for effect in _ambient_objects.get_children():
@@ -275,6 +286,8 @@ func animate_field_encounter(encounter: FieldEncounter, world: WorldState) -> Si
 		if slot < 0 or route.is_empty():
 			continue
 		var sprite := _enemy_sprites[slot]
+		# The standoff owns movement from this authoritative starting tile.
+		_move_sprite(sprite, _tile_position(enemy.cell), true)
 		var waypoint := PackedVector2Array([_tile_position(enemy.cell)])
 		for cell: Vector2i in route:
 			waypoint.append(_tile_position(cell))
@@ -426,6 +439,35 @@ func _move_sprite(sprite: Sprite2D, target: Vector2, snap: bool) -> void:
 	var step := (target - previous_target).abs()
 	var diagonal := is_equal_approx(step.x, CELL) and is_equal_approx(step.y, CELL)
 	motion.tween_property(sprite, "position", target, STEP_SECONDS * sqrt(2.0) if diagonal else STEP_SECONDS)
+	motion.finished.connect(func() -> void: _motions.erase(sprite))
+
+
+func _move_enemy_on_path(sprite: Sprite2D, origin: Vector2i, path: Array[Vector2i]) -> void:
+	var start := _tile_position(origin)
+	var finish := _tile_position(path[-1])
+	_move_sprite(sprite, start, true)
+	sprite.visible = _fog.sees(origin)
+	var points: Array[Vector2i] = [origin]
+	points.append_array(path)
+	var visible := false
+	for cell: Vector2i in points:
+		visible = visible or _fog.sees(cell)
+	if not visible:
+		_move_sprite(sprite, finish, true)
+		return
+	_targets[sprite] = finish
+	var motion := create_tween().set_trans(Tween.TRANS_LINEAR)
+	_motions[sprite] = motion
+	var duration := STEP_SECONDS / (points.size() - 1)
+	for i in range(1, points.size()):
+		var source := points[i - 1]
+		var destination := points[i]
+		var from := _tile_position(source)
+		var to := _tile_position(destination)
+		motion.tween_method(func(t: float) -> void:
+			sprite.position = from.lerp(to, t)
+			sprite.visible = _fog.sees(source if t < 0.5 else destination)
+		, 0.0, 1.0, duration)
 	motion.finished.connect(func() -> void: _motions.erase(sprite))
 
 
@@ -635,6 +677,7 @@ func _sync_enemy_sprites(world: WorldState, reset := false) -> void:
 		_actors.remove_child(former)
 		former.queue_free()
 		_sprite_by_foe.erase(enemy)
+		_drawn_field_paths.erase(enemy)
 	_enemy_sprites.clear()
 	for enemy: EnemyState in world.enemies:
 		var sprite: Sprite2D = _sprite_by_foe.get(enemy)

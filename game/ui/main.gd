@@ -1087,7 +1087,7 @@ func _step_route() -> void:
 	if _turns.phase != TurnSystem.Phase.PLAYER:
 		_cancel_route()
 	elif not _path.is_empty():
-		for enemy: EnemyState in _route_visible_enemies(world):
+		for enemy: EnemyState in _route_visible_enemies(world, true):
 			if not before.has(enemy):
 				_cancel_route()
 				_show_toast("Враг впереди. Путник остановился.")
@@ -1103,11 +1103,18 @@ func _route_can_see(world: WorldState, cell: Vector2i) -> bool:
 	return world.global_map == null or world.visible_cells().has(cell)
 
 
-func _route_visible_enemies(world: WorldState) -> Dictionary:
+func _route_visible_enemies(world: WorldState, include_steps := false) -> Dictionary:
 	var spotted := {}
 	for enemy: EnemyState in world.enemies:
-		if enemy.hp > 0 and _route_can_see(world, enemy.cell):
+		if enemy.hp <= 0:
+			continue
+		if _route_can_see(world, enemy.cell):
 			spotted[enemy] = true
+		elif include_steps:
+			for step: Vector2i in enemy.field_step_path:
+				if _route_can_see(world, step):
+					spotted[enemy] = true
+					break
 	return spotted
 
 
