@@ -27,6 +27,8 @@ var patrol_leader := false
 var patrol_heading := Vector2i.ZERO
 var patrol_target := Vector2i(-1, -1)
 var patrol_memory := 0
+# A focus is ephemeral: reopening a map re-evaluates threats from sight.
+var field_focus := 0
 var field_step_remainder := 0
 var field_battle_stamina := -1
 var field_step_origin: Vector2i

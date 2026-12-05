@@ -278,6 +278,7 @@ func resolve_field_flee(answer_text: String, now_ms: int) -> int:
 	_patrol_round = null
 	for enemy: EnemyState in encounter.roster:
 		enemy.behavior = EnemyState.Behavior.CHASE
+		enemy.field_focus = SkeletonPatrols.HERO_ID
 	escape_arrival.assign(retreat)
 	world.player.cell = retreat[-1]
 	_using_stairs = false
@@ -399,14 +400,16 @@ func _advance_enemies(now_ms: int) -> void:
 		if _patrol_round == null:
 			_patrol_round = SkeletonPatrols.new(world)
 		var ambusher := _patrol_round.advance(_attacked_by_player)
+		if not _patrol_round.npc_contacts.is_empty():
+			_start_npc_battle(_patrol_round.npc_contacts)
+			_patrol_round.npc_contacts.clear()
+			_patrol_round.refresh_after_combat()
+			_catch_up_npc_battle()
 		if ambusher != null:
 			_begin_combat(ambusher, now_ms)
 			return
 		_patrol_round = null
 		_attacked_by_player = null
-		if world.map.npc_battle_cooldown == 0 and (world.map.npc_battle == null or not world.map.npc_battle.is_active()):
-			_try_start_npc_battle()
-			_catch_up_npc_battle()
 		phase = Phase.PLAYER
 		return
 	var distances := PackedInt32Array()
@@ -579,24 +582,22 @@ func _tick_npc_battle() -> void:
 		return
 	if sector.npc_battle_cooldown > 0:
 		sector.npc_battle_cooldown -= 1
-		return
-	_try_start_npc_battle()
-	_catch_up_npc_battle()
 
 
-func _try_start_npc_battle() -> void:
+func _start_npc_battle(contacts: Array[EnemyState]) -> void:
 	var sector := world.map
 	var mentor_cell := sector.mentor_cell
-	if sector.mentor_battle_hp == 0 or not sector.is_floor(mentor_cell):
+	if sector.mentor_battle_hp == 0 or not sector.is_floor(mentor_cell) \
+			or (sector.npc_battle != null and sector.npc_battle.is_active()):
 		return
 	var occupied := world.traversal_occupancy()
+	occupied[world.player.cell] = true
 	var foes: Array[EnemyState] = []
-	for enemy in world.enemies:
-		if enemy.hp <= 0 or enemy == _attacked_by_player or enemy.profile not in [world.regular_profile, world.elite_profile]:
+	for enemy in contacts:
+		if not foes.is_empty() and enemy.profile.field_faction != foes[0].profile.field_faction:
 			continue
-		if not SkeletonPatrols.prefers_mentor(world, enemy, occupied) or not sector.can_step(enemy.cell, mentor_cell, occupied, true):
-			continue
-		foes.append(enemy)
+		if enemy.hp > 0 and sector.can_step(enemy.cell, mentor_cell, occupied, true):
+			foes.append(enemy)
 	if foes.is_empty():
 		return
 	for foe in foes:
@@ -606,7 +607,10 @@ func _try_start_npc_battle() -> void:
 			foe.field_battle_stamina = foe.field_stamina_max()
 	var mentor := FieldEncounter.mentor_snapshot(sector)
 	var battle := NpcBattle.new([mentor], foes)
-	battle.gather_reinforcements(world)
+	var hostile_faction := foes[0].profile.field_faction
+	var pool := world.enemies.filter(func(foe: EnemyState) -> bool:
+		return foe.profile.field_faction == hostile_faction and foe != _attacked_by_player)
+	battle.gather_reinforcements(world, [], {}, pool)
 	for foe in battle.opponents:
 		_prepare_shield_skeleton(foe)
 	sector.npc_battle = battle

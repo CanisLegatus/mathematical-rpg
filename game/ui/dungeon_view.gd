@@ -71,6 +71,7 @@ var _last_hero_visual := Vector2.ZERO
 var _enemy_sprites: Array[Sprite2D] = []
 var _sprite_by_foe: Dictionary[EnemyState, Sprite2D] = {}
 var _drawn_field_paths: Dictionary[EnemyState, Array] = {}
+var _drawn_mentor_path: Array[Vector2i] = []
 var _decorations := Node2D.new()
 var _objects := Node2D.new()
 var _medkit_layer := Node2D.new()
@@ -254,8 +255,9 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 			elif _motions.has(sprite):
 				_move_sprite(sprite, target, true)
 			sprite.visible = spotted
+	_sync_mentor_step(world.map, rebuilt)
 	for resident in _residents.get_children():
-		if not _npc_stride_targets.has(resident) and (not _mentor_approaching or resident.name != &"ProfessorZhulben"):
+		if not _npc_stride_targets.has(resident) and resident.name != &"ProfessorZhulben":
 			resident.visible = _fog.sees(resident.get_meta(&"cell"))
 	for effect in _ambient_objects.get_children():
 		var seen := false
@@ -265,6 +267,23 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 				seen = seen or _fog.sees(Vector2i(x, y))
 		effect.visible = seen
 	_refresh_npc_battle(world, rebuilt)
+
+
+func _sync_mentor_step(map: DungeonMap, rebuilt: bool) -> void:
+	var mentor := _residents.get_node_or_null("ProfessorZhulben") as Sprite2D
+	if mentor == null or _mentor_approaching or _npc_stride_targets.has(mentor):
+		return
+	var current := map.mentor_cell
+	var fresh := not is_same(_drawn_mentor_path, map.mentor_step_path)
+	var moved: bool = mentor.get_meta(&"cell") != current
+	mentor.set_meta(&"cell", current)
+	_drawn_mentor_path = map.mentor_step_path
+	var in_clash := map.npc_battle != null and map.npc_battle.locks_mentor(current)
+	if fresh and moved and not rebuilt and not in_clash and not map.mentor_step_path.is_empty():
+		_move_enemy_on_path(mentor, map.mentor_step_origin, map.mentor_step_path)
+	elif moved or rebuilt or not _motions.has(mentor):
+		_move_sprite(mentor, _tile_position(current), rebuilt or in_clash or not mentor.visible)
+		mentor.visible = _fog.sees(current)
 
 
 func _refresh_npc_battle(world: WorldState, rebuilt: bool) -> void:

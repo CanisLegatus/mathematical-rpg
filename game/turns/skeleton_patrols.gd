@@ -8,8 +8,9 @@ const MAX_RECORDS := 80
 const SPAWN_PERIOD := 24
 const SPAWN_CLEARANCE := WorldState.FOG_RADIUS + 2
 const PURSUIT_HORIZON := 15
-const MENTOR_SPOT_RANGE := 5
-const MENTOR_ROUTE_LIMIT := 6
+const RESIDENT_SIGHT := WorldState.FOG_RADIUS
+const HERO_ID := -1
+const RESIDENT_ID := -2
 const MEMORY_TURNS := 7
 const MAX_GROUP := 15
 const NONE := Vector2i(-1, -1)
@@ -22,6 +23,8 @@ var leader_old_cells: Dictionary[int, Vector2i] = {}
 var pack_sight: Dictionary[int, bool] = {}
 var budgets: Dictionary[EnemyState, int] = {}
 var _budgeted := false
+var npc_contacts: Array[EnemyState] = []
+var _field_pursuers: Array[FieldAggro.Target] = []
 var occupied: Dictionary = {}
 var fields: Dictionary[Vector2i, PackedInt32Array] = {}
 
@@ -45,7 +48,7 @@ func _init(state: WorldState) -> void:
 	for actor: EnemyState in world.enemies:
 		if not actor.hp or actor.patrol_id == 0:
 			continue
-		if _sees_hero(actor):
+		if _hostile_to_hero(actor) and _sees_hero(actor):
 			pack_sight[actor.patrol_id] = true
 		if not leaders.has(actor.patrol_id) or actor.patrol_leader:
 			leaders[actor.patrol_id] = actor
@@ -70,19 +73,33 @@ func advance(attacked_by_player: EnemyState) -> EnemyState:
 		for actor: EnemyState in cohort:
 			if actor.hp > 0 and actor != attacked_by_player and not _locked(actor):
 				budgets[actor] = actor.take_field_steps()
+		world.map.mentor_step_path = []
+		world.map.mentor_step_origin = world.map.mentor_cell
 	while cursor < cohort.size():
 		var actor := cohort[cursor]
 		cursor += 1
-		if actor.hp <= 0 or actor == attacked_by_player or _locked(actor):
+		if actor.hp <= 0 or actor == attacked_by_player or _locked(actor) or npc_contacts.has(actor):
 			_refresh_occupancy_for_combat(actor)
 			continue
 		var hero := world.player.cell
+		var focus := _resident_challenge(actor)
+		if focus != null:
+			if _close_on_resident(actor, focus):
+				return actor
+			continue
+		if not _hostile_to_hero(actor):
+			actor.patrol_target = NONE
+			actor.patrol_memory = 0
+			actor.behavior = EnemyState.Behavior.IDLE
+			for substep in range(budgets.get(actor, 0)):
+				budgets[actor] -= 1
+				_step(actor, _wander(actor))
+			continue
 		if world.map.can_step(actor.cell, hero, occupied, true):
 			return actor
-		if _approach_mentor(actor):
-			continue
 		var sees := pack_sight.has(actor.patrol_id) if actor.patrol_id != 0 else _sees_hero(actor)
 		if sees:
+			actor.field_focus = HERO_ID
 			actor.patrol_target = hero
 			actor.patrol_memory = MEMORY_TURNS
 			if actor.behavior == EnemyState.Behavior.IDLE:
@@ -90,82 +107,135 @@ func advance(attacked_by_player: EnemyState) -> EnemyState:
 				continue
 		elif actor.patrol_memory > 0:
 			actor.patrol_memory -= 1
-		elif actor.behavior == EnemyState.Behavior.CHASE and actor.patrol_target == NONE:
+		elif actor.behavior == EnemyState.Behavior.CHASE and actor.patrol_target == NONE and actor.field_focus != RESIDENT_ID:
 			# A successful escape gives the attackers one real trail.
+			actor.field_focus = HERO_ID
 			actor.patrol_target = hero
 			actor.patrol_memory = MEMORY_TURNS
 		var chasing := actor.patrol_memory > 0
 		actor.behavior = EnemyState.Behavior.CHASE if chasing else EnemyState.Behavior.IDLE
 		if not chasing:
 			actor.patrol_target = NONE
+			actor.field_focus = 0
 		for substep in range(budgets.get(actor, 0)):
+			# A quick actor can see a new, closer enemy after the first tile.
+			if substep > 0:
+				focus = _resident_challenge(actor)
+				if focus != null:
+					if _close_on_resident(actor, focus):
+						return actor
+					break
+				if world.map.can_step(actor.cell, hero, occupied, true):
+					return actor
 			budgets[actor] -= 1
-			if substep > 0 and world.map.can_step(actor.cell, hero, occupied, true):
-				return actor
 			_step(actor, _chase(actor) if chasing else _wander(actor))
+	if npc_contacts.is_empty():
+		_advance_resident(attacked_by_player)
 	return null
 
 
-static func prefers_mentor(state: WorldState, actor: EnemyState, blockers: Dictionary) -> bool:
-	var sector := state.map
-	var mentor := sector.mentor_cell
-	if actor.behavior != EnemyState.Behavior.IDLE or sector.mentor_battle_hp == 0 or not sector.is_floor(mentor):
-		return false
-	if actor.profile not in [state.regular_profile, state.elite_profile]:
-		return false
-	var distance := actor.cell.distance_squared_to(mentor)
-	if distance > MENTOR_SPOT_RANGE * MENTOR_SPOT_RANGE or not state._visible_from(actor.cell, mentor):
-		return false
-	var hero := state.player.cell
-	if sector.can_step(actor.cell, hero, blockers, true):
-		return false
-	return actor.cell.distance_squared_to(hero) > distance or not state._visible_from(actor.cell, hero)
+func _hostile_to_hero(actor: EnemyState) -> bool:
+	return FieldAggro.hostile(world.map.field_hostilities, actor.profile.field_faction, FieldAggro.EXPLORERS)
 
 
-func _approach_mentor(actor: EnemyState) -> bool:
+func _resident_available() -> bool:
 	var sector := world.map
-	if (sector.npc_battle != null and sector.npc_battle.is_active()) or sector.npc_battle_cooldown > 0:
+	return sector.mentor_battle_hp != 0 and sector.is_floor(sector.mentor_cell) \
+		and (sector.npc_battle == null or not sector.npc_battle.is_active())
+
+
+func _in_disengagement(actor: EnemyState) -> bool:
+	# Cooldown is for the same opponents after an inconclusive fight, not
+	# immunity for a different fighter who arrives during those turns.
+	var sector := world.map
+	return sector.npc_battle_cooldown > 0 and sector.npc_battle != null and sector.npc_battle.opponents.has(actor)
+
+
+func _resident_challenge(actor: EnemyState) -> FieldAggro.Choice:
+	if not _resident_available() or _in_disengagement(actor):
+		return null
+	var sector := world.map
+	var delta := (actor.cell - sector.mentor_cell).abs()
+	if maxi(delta.x, delta.y) > actor.detection or not world._visible_from(actor.cell, sector.mentor_cell) \
+			or not FieldAggro.hostile(sector.field_hostilities, actor.profile.field_faction, FieldAggro.EXPLORERS):
+		return null
+	var candidates: Array[FieldAggro.Target] = [
+		FieldAggro.Target.new(HERO_ID, world.player.cell, FieldAggro.EXPLORERS),
+		FieldAggro.Target.new(RESIDENT_ID, sector.mentor_cell, FieldAggro.EXPLORERS),
+	]
+	var preferred := actor.field_focus
+	if preferred == 0 and (actor.behavior == EnemyState.Behavior.CHASE or actor.patrol_memory > 0):
+		preferred = HERO_ID
+	var choice := FieldAggro.pick(world, actor.cell, actor.profile.field_faction, actor.detection, candidates, occupied, preferred)
+	return choice if choice != null and choice.target.id == RESIDENT_ID else null
+
+
+func _close_on_resident(actor: EnemyState, choice: FieldAggro.Choice) -> bool:
+	actor.field_focus = RESIDENT_ID
+	actor.patrol_target = NONE
+	actor.patrol_memory = 0
+	actor.behavior = EnemyState.Behavior.CHASE
+	if choice.distance == 0:
+		_register_contact(actor)
 		return false
-	if not prefers_mentor(world, actor, occupied):
-		return false
-	if sector.can_step(actor.cell, sector.mentor_cell, occupied, true):
-		return true
-	var step := _mentor_step(actor.cell)
-	if step == actor.cell:
-		return false
-	for _substep in range(budgets.get(actor, 0)):
+	while budgets.get(actor, 0) > 0:
 		budgets[actor] -= 1
-		_step(actor, step)
-		if sector.can_step(actor.cell, sector.mentor_cell, occupied, true):
-			break
-		step = _mentor_step(actor.cell)
-		if step == actor.cell:
-			break
-	return true
+		_step(actor, choice.step)
+		choice = _resident_challenge(actor)
+		if choice == null:
+			# The next available tile may be toward the hero again.
+			var hero := world.player.cell
+			if _hostile_to_hero(actor) and _sees_hero(actor):
+				actor.field_focus = HERO_ID
+				actor.patrol_target = hero
+				actor.patrol_memory = MEMORY_TURNS
+				while budgets.get(actor, 0) > 0 and not world.map.can_step(actor.cell, hero, occupied, true):
+					budgets[actor] -= 1
+					_step(actor, _chase(actor))
+				return world.map.can_step(actor.cell, hero, occupied, true)
+			return false
+		if choice.distance == 0:
+			_register_contact(actor)
+			return false
+	return false
 
 
-func _mentor_step(start: Vector2i) -> Vector2i:
+func _advance_resident(attacked_by_player: EnemyState) -> void:
 	var sector := world.map
-	var goal := sector.mentor_cell
-	var queue: Array[Vector2i] = [start]
-	var depth: Dictionary[Vector2i, int] = {start: 0}
-	var first: Dictionary[Vector2i, Vector2i] = {start: start}
-	var head := 0
-	while head < queue.size():
-		var tile := queue[head]
-		head += 1
-		if sector.can_step(tile, goal, occupied, true):
-			return first[tile]
-		if depth[tile] >= MENTOR_ROUTE_LIMIT:
-			continue
-		for delta in DungeonMap.MOVE_DIRECTIONS:
-			var next := tile + delta
-			if depth.has(next) or not sector.can_step(tile, next, occupied):
-				continue
-			depth[next] = depth[tile] + 1
-			first[next] = next if tile == start else first[tile]
-			queue.append(next)
-	return start
+	if not _resident_available():
+		return
+	_field_pursuers.clear()
+	for enemy in cohort:
+		if enemy != attacked_by_player and enemy.hp > 0 and not _locked(enemy) and not _in_disengagement(enemy):
+			_field_pursuers.append(FieldAggro.Target.new(enemy.get_instance_id(), enemy.cell, enemy.profile.field_faction, enemy))
+	var speed := int(sector.mentor_traits.get("speed", 100))
+	var credit := sector.mentor_step_remainder + maxi(0, speed)
+	sector.mentor_step_remainder = credit % EnemyState.FIELD_STEP_UNIT
+	@warning_ignore("integer_division")
+	var steps: int = credit / EnemyState.FIELD_STEP_UNIT
+	for i in range(steps + 1):
+		var origin := sector.mentor_cell
+		var choice := FieldAggro.pick(world, origin, FieldAggro.EXPLORERS, RESIDENT_SIGHT,
+			_field_pursuers, occupied, sector.mentor_focus)
+		if choice == null:
+			sector.mentor_focus = 0
+			break
+		sector.mentor_focus = choice.target.id
+		if choice.distance == 0:
+			_register_contact(choice.target.body)
+			break
+		if i >= steps:
+			break
+		occupied.erase(origin)
+		sector.mentor_cell = choice.step
+		occupied[choice.step] = true
+		sector.mentor_step_path.append(choice.step)
+		fields.clear()
+
+
+func _register_contact(actor: EnemyState) -> void:
+	if not npc_contacts.has(actor):
+		npc_contacts.append(actor)
 
 
 func _locked(actor: EnemyState) -> bool:

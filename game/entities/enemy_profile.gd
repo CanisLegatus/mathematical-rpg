@@ -2,6 +2,7 @@ class_name EnemyProfile
 extends Resource
 
 @export var title: String = "Скелет"
+@export var field_faction: StringName = &"marauders"
 @export_range(1, 100) var level: int = 1
 @export_range(1, 10000) var health: int = 12
 @export_range(1, 1000) var damage: int = 5

@@ -20,6 +20,16 @@ var mentor_cell := Vector2i(-1, -1)
 var mentor_battle_hp := -1
 var mentor_battle_stamina := -1
 var mentor_traits: Dictionary = {}
+# This authored resident is one field actor; target selection accepts any faction.
+var mentor_step_remainder := 0
+var mentor_focus := 0
+var mentor_step_origin := Vector2i(-1, -1)
+var mentor_step_path: Array[Vector2i] = []
+var field_hostilities: Dictionary = {
+	&"explorers": [&"marauders"],
+	&"marauders": [&"explorers"],
+}
+
 var npc_battle: NpcBattle
 var npc_battle_cooldown := 0
 var portals: Dictionary[Vector2i, Vector3i] = {}

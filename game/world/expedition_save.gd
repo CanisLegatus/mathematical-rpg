@@ -106,7 +106,7 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 		"size": map.size, "tiles": map.tiles, "start": map.start,
 		"biome": map.biome, "rooms": map.rooms, "spawns": map.enemy_spawns, "mentor_cell": map.mentor_cell,
 		"mentor_battle_hp": map.mentor_battle_hp, "mentor_battle_stamina": map.mentor_battle_stamina,
-		"mentor_traits": map.mentor_traits,
+		"mentor_traits": map.mentor_traits, "mentor_step_remainder": map.mentor_step_remainder,
 		"npc_battle": map.npc_battle.encode(enemies) if map.npc_battle != null else {},
 		"npc_battle_cooldown": map.npc_battle_cooldown,
 		"room_types": map.room_types, "room_bounds": map.room_bounds,
@@ -199,6 +199,7 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 	var mentor: Variant = data.get("mentor_cell", Vector2i(-1, -1))
 	if mentor is Vector2i and map.is_floor(mentor) and not map.portals.has(mentor) and map.door_at(mentor) == null:
 		map.mentor_cell = mentor
+		map.mentor_step_remainder = NpcTraits.integer(data, "mentor_step_remainder", 0, 0, EnemyState.FIELD_STEP_UNIT - 1)
 		var traits: Variant = data.get("mentor_traits")
 		if traits is Dictionary and not traits.is_empty():
 			var actor := BattleAlly.new()
