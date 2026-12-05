@@ -73,6 +73,8 @@ var _residents := Node2D.new()
 var _mist := OutcastMist.new()
 var _camera := ExplorationCamera.new()
 var _inventory_camera := false
+var _inventory_start_zoom := Vector2.ONE
+var _inventory_start_offset := Vector2.ZERO
 var _inventory_lens: Tween
 var _viewport := SubViewport.new()
 var _atlas: Texture2D
@@ -317,23 +319,33 @@ func frame_inventory_window(window_height: float) -> void:
 	if window_height <= 0.0:
 		if _inventory_camera:
 			_inventory_camera = false
-			_camera.offset = Vector2.ZERO
+			_camera.offset = _inventory_start_offset
+			_camera.zoom = _camera.exploration_zoom(_inventory_start_zoom)
 			_camera.force_update_scroll()
 			_camera.set_process(true)
 		return
-	if size.y <= 0 or _kick_time > 0.0:
+	if size.y <= 0.0 or _kick_time > 0.0:
 		return
+	if not _inventory_camera:
+		_inventory_start_zoom = _camera.zoom
+		_inventory_start_offset = _camera.offset
 	_inventory_camera = true
 	_camera.set_process(false)
-	var hero_pixel := _viewport.get_canvas_transform() * _hero.position
+	var base_zoom := _camera.exploration_zoom(_inventory_start_zoom)
+	var lens := minf(ExplorationCamera.MAX_ZOOM * RASTER, base_zoom.x * 1.24) if window_height >= 125.0 else base_zoom.x
+	var zoom_from := _camera.zoom
+	var offset_from := _camera.offset
 	var desired_y := (window_height * 0.68) * float(_viewport.size.y) / size.y
 	var window_center := Vector2(float(_viewport.size.x) * 0.5, desired_y)
-	var wanted := _camera.offset + (hero_pixel - window_center) / _camera.zoom
 	_inventory_lens = create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_inventory_lens.tween_method(func(value: Vector2) -> void:
-		_camera.offset = value
+	_inventory_lens.tween_method(func(t: float) -> void:
+		_camera.zoom = zoom_from.lerp(Vector2.ONE * lens, t)
 		_camera.force_update_scroll()
-	, _camera.offset, wanted, 0.16)
+		var hero_pixel := _viewport.get_canvas_transform() * _hero.position
+		var wanted := _camera.offset + (hero_pixel - window_center) / _camera.zoom
+		_camera.offset = offset_from.lerp(wanted, t)
+		_camera.force_update_scroll()
+	, 0.0, 1.0, 0.16)
 
 
 func focus_on(cell: Vector2i) -> void:

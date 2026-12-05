@@ -46,6 +46,10 @@ func set_raster_scale(value: float) -> void:
 	force_update_scroll()
 
 
+func exploration_zoom(before_overlay: Vector2) -> Vector2:
+	return before_overlay if _chosen_zoom else Vector2.ONE * (_default_zoom * _raster)
+
+
 func set_default_zoom(value: float) -> void:
 	var next := clampf(value, MIN_ZOOM, MAX_ZOOM)
 	if is_equal_approx(next, _default_zoom):

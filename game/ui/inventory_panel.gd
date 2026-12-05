@@ -22,12 +22,12 @@ const TABS := [
 	["books", "Книги", "book"],
 ]
 const WEAR := [
-	["head", "Голова", "armor"],
+	["head", "Голова", "hood"],
 	["cloak", "Плащ", "armor"],
-	["hand", "Рука", "book"],
+	["hand", "Рука", "hand"],
 	["amulet", "Амулет", "amulet"],
-	["belt", "Пояс", "backpack"],
-	["relic", "Реликвия", "book"],
+	["belt", "Пояс", "belt"],
+	["relic", "Реликвия", "relic"],
 ]
 const GLYPHS := {"backpack": "♟", "potion": "♧", "armor": "♜", "key": "⚿", "book": "▤", "medkit": "+", "amulet": "◇"}
 
@@ -43,7 +43,7 @@ var _page := 0
 
 var _back: ColorRect
 var _sheet: Panel
-var _material: TextureRect
+var _material: NinePatchRect
 var _header: TextureRect
 var _title_plate: TextureRect
 var _contents_plate: TextureRect
@@ -64,6 +64,8 @@ var _detail: Panel
 var _item_name: Label
 var _item_detail: Label
 var _action: Button
+var _action_caption: Label
+var _action_mark: TextureRect
 var _prev: Button
 var _next: Button
 var _page_count: Label
@@ -124,8 +126,11 @@ func _build() -> void:
 	_sheet.clip_contents = true
 	add_child(_sheet)
 
-	_material = _paint(_sheet)
-	_material.stretch_mode = TextureRect.STRETCH_SCALE
+	_material = NinePatchRect.new()
+	_material.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for edge in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
+		_material.set_patch_margin(edge, 16)
+	_sheet.add_child(_material)
 	_connectors = Control.new()
 	_connectors.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_sheet.add_child(_connectors)
@@ -160,7 +165,7 @@ func _build() -> void:
 		var b := _button("", 11)
 		b.name = "Category_" + str(tab[0])
 		(b.get_node("Caption") as Label).text = str(tab[1])
-		_set_icon(b, str(tab[2]))
+		_set_icon(b, str(tab[2]), true)
 		b.pressed.connect(_set_category.bind(str(tab[0])))
 		_tabs.append(b)
 
@@ -212,8 +217,27 @@ func _build() -> void:
 	_item_detail.max_lines_visible = 2
 	_item_detail.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_action = _button("", 17)
-	_action.icon = _asset("res://assets/ui/inventory/hand.svg")
-	_action.add_theme_constant_override("icon_max_width", 22)
+	# Keep native Button text for accessibility; draw the word and hand as one centered group.
+	for font_variant in ["font_color", "font_hover_color", "font_pressed_color", "font_disabled_color", "font_focus_color", "font_hover_pressed_color"]:
+		_action.add_theme_color_override(font_variant, Color.TRANSPARENT)
+	var action_center := CenterContainer.new()
+	action_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_action.add_child(action_center)
+	action_center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var action_line := HBoxContainer.new()
+	action_line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	action_line.add_theme_constant_override("separation", 10)
+	action_center.add_child(action_line)
+	_action_mark = _paint(action_line)
+	_action_mark.texture = _asset("res://assets/ui/inventory/hand.svg")
+	_action_mark.custom_minimum_size = Vector2(26, 29)
+	_action_mark.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_action_caption = _label(action_line, "", 18, PALE, true)
+	_action_caption.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_action.add_theme_stylebox_override("normal", _action_background(Color.WHITE))
+	_action.add_theme_stylebox_override("hover", _action_background(Color(1.11, 1.10, 1.04)))
+	_action.add_theme_stylebox_override("pressed", _action_background(Color(0.82, 0.78, 0.66)))
+	_action.add_theme_stylebox_override("disabled", _action_background(Color(0.58, 0.55, 0.47)))
 	_action.name = "SelectedItemAction"
 	_action.pressed.connect(_activate)
 
@@ -258,14 +282,14 @@ func _layout() -> void:
 		for i in range(_tabs.size()):
 			var button := _tabs[i]
 			_rect(button, 14.0 + i * (tab_width + tab_gap), 66, tab_width, 48)
-			_place_decor(button, 0.15, 0.07, 0.70, 0.55)
+			_place_decor(button, 0.16, 0.05, 0.68, 0.62)
 			_place_caption(button, 0.0, 0.57, 1.0, 0.37)
 			(button.get_node("Caption") as Label).add_theme_font_size_override("font_size", 10 if tab_width >= 69 else 9)
 	else:
 		var center_hero := width * (0.255 if wide else 0.50)
 		var portrait_width := minf(width * (0.31 if wide else 0.56), 242.0)
 		var portrait_top := 67.0
-		var portrait_height := height - 153.0 if wide else height * 0.445
+		var portrait_height := height - 153.0 if wide else height * (0.49 if height >= 690.0 else 0.445)
 		_rect(_portrait, center_hero - portrait_width * 0.5, portrait_top, portrait_width, portrait_height)
 		var scenery := minf(portrait_width, portrait_height * 0.69)
 		_rect(_hero_halo, center_hero - scenery * 0.50, portrait_top + 2.0, scenery, scenery)
@@ -287,7 +311,7 @@ func _layout() -> void:
 			_rect(_wear_labels[i], _wear_slots[i].position.x - 6, p.y + s + 1, s + 12, 17)
 		_connectors.queue_redraw()
 
-	var grid_top := 121.0 if bag else (106.0 if wide else height * 0.60)
+	var grid_top := 121.0 if bag else (106.0 if wide else height * (0.645 if height >= 690.0 else 0.60))
 	var grid_bottom := height - (112.0 if bag else 113.0)
 	var grid_x := 14.0
 	var grid_width := width - 28.0
@@ -364,7 +388,8 @@ func _refresh() -> void:
 	_sheet.add_theme_stylebox_override("panel", StyleBoxEmpty.new() if _material.texture != null else
 		_box(Color("#d2b685") if bag else Color("#172a25"), BROWN if bag else GOLD, 2, 8))
 	_material.modulate = Color.WHITE
-	_header.texture = _asset("backpack" if bag else "armor")
+	_header.texture = _glyph_texture("backpack" if bag else "armor")
+	_header.modulate = INK if bag else PALE
 	_title.text = "РЮКЗАК" if bag else "СНАРЯЖЕНИЕ"
 	_title_plate.visible = not bag and _title_plate.texture != null
 	_title.add_theme_color_override("font_color", INK if bag or _title_plate.visible else PALE)
@@ -389,6 +414,7 @@ func _refresh() -> void:
 		_set_skin(_tabs[i], marked, "button")
 		var tab_label := _tabs[i].get_node("Caption") as Label
 		tab_label.add_theme_color_override("font_color", INK if marked else PALE)
+		(_tabs[i].get_node("ItemArt") as TextureRect).modulate = INK if marked else PALE
 	for i in range(_wear_slots.size()):
 		var s := _wear_slots[i]
 		var key := str(WEAR[i][0])
@@ -396,9 +422,10 @@ func _refresh() -> void:
 		s.visible = not bag
 		s.tooltip_text = str(item.get("name", WEAR[i][1]))
 		_set_skin(s, _selected_slot == key and not bag, "slot_dark")
-		_set_icon(s, str(item.get("icon", WEAR[i][2])))
-		(s.get_node("ItemArt") as TextureRect).modulate.a = 1.0 if not item.is_empty() else 0.35
-		(s.get_node("Glyph") as Label).modulate.a = 1.0 if not item.is_empty() else 0.35
+		_set_icon(s, str(item.get("icon", WEAR[i][2])), item.is_empty())
+		var slot_tint := Color("#a49b715e") if item.is_empty() else Color.WHITE
+		(s.get_node("ItemArt") as TextureRect).modulate = slot_tint
+		(s.get_node("Glyph") as Label).modulate = slot_tint
 		_wear_labels[i].visible = not bag
 
 	_visible_items.clear()
@@ -448,9 +475,11 @@ func _refresh_detail() -> void:
 	_action.disabled = action.is_empty() or not bool(entry.get("enabled", true))
 	var default_labels := {"use": "Использовать", "equip": "Надеть", "unequip": "Снять"}
 	var caption := str(entry.get("action_label", default_labels.get(action, "Использовать")))
-	_action.text = ("☞  " if bag and _action.icon == null else "") + caption
-	_action.add_theme_stylebox_override("disabled", _box(Color("#22322a"), Color("#8c7449"), 1, 4))
-	_action.add_theme_color_override("font_disabled_color", Color("#c1ab7d"))
+	_action.text = caption
+	_action_caption.text = caption if not bag else caption.to_upper()
+	var action_tint := MUTED if _action.disabled else PALE
+	_action_caption.add_theme_color_override("font_color", action_tint)
+	_action_mark.modulate = Color(0.7, 0.65, 0.55) if _action.disabled else Color.WHITE
 
 
 func _selection() -> Dictionary:
@@ -605,14 +634,22 @@ func _skin(art: String, color: Color, selected: bool, modulate: Color) -> StyleB
 	box.modulate_color = modulate
 	for edge in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
 		box.set_content_margin(edge, 5.0)
-		box.set_texture_margin(edge, 16.0 if art == "button" else 9.0)
+		box.set_texture_margin(edge, 13.0 if art.ends_with("action-frame.svg") else 9.0)
 	return box
 
 
-func _set_icon(button: Button, key: String) -> void:
+func _glyph_texture(key: String) -> Texture2D:
+	return _asset(ART + "glyphs/" + key + ".svg")
+
+
+func _action_background(tint: Color) -> StyleBox:
+	return _skin(ART + "action-frame.svg", TEAL, false, tint)
+
+
+func _set_icon(button: Button, key: String, as_glyph := false) -> void:
 	var art := button.get_node("ItemArt") as TextureRect
 	var glyph := button.get_node("Glyph") as Label
-	art.texture = _asset(key)
+	art.texture = _glyph_texture(key) if as_glyph else _asset(key)
 	art.visible = art.texture != null
 	glyph.text = str(GLYPHS.get(key, ""))
 	glyph.visible = art.texture == null and not glyph.text.is_empty()

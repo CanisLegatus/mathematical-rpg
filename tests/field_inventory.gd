@@ -40,7 +40,11 @@ func _run() -> void:
 	game._kit_pickup_button.pressed.emit()
 	_check(inventory.bag.get("medkit") == 1 and not world.map.medkits.has(location)
 		and game._turns.turn_count == 1, "Picking up consumes one turn and removes the map entity")
+	var base_zoom: Vector2 = game._dungeon_view._camera.zoom
 	game._inventory_button.pressed.emit()
+	await create_timer(0.23).timeout
+	_check(game._dungeon_view._camera.zoom.x > base_zoom.x and player.cell == location,
+		"The live inventory lens draws the hero larger without moving the player")
 	_check(panel.is_open() and game._game.visible and not game._dungeon_view.is_processing_input(),
 		"Bag leaves the real world visible and disables its pointer input")
 	var turn: int = game._turns.turn_count
@@ -89,6 +93,8 @@ func _run() -> void:
 	_check(inventory.bag.get("ward") == 1 and player.effective_defense() == base_def, "Unequip returns item exactly once")
 	panel.closed.emit()
 	_check(not panel.is_open() and game._dungeon_view.is_processing_input(), "Closing restores game input")
+	_check(game._dungeon_view._camera.zoom.is_equal_approx(base_zoom)
+		and game._dungeon_view._camera.offset.is_zero_approx(), "Closing restores the exact exploration lens")
 	_check(not inventory.equip("invalid"), "Unknown item cannot be equipped")
 	inventory.decode({"bag": {"medkit": 999, "unknown": 2, "ward": 1}, "equipped": {"amulet": "ward", "head": "ward"}})
 	_check(inventory.bag.get("medkit") == 99 and inventory.bag.size() == 1 and inventory.equipped.size() == 1,
