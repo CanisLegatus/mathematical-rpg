@@ -94,6 +94,7 @@ var _rig_homes: Array[Vector2] = []
 var _friendly_rigs: Array[ProfessorAnimator] = []
 var _friendly_homes: Array[Vector2] = []
 var _friendly_badges: Array[Label] = []
+var _friendly_strip: HFlowContainer
 var _friendly_hp: Array[int] = []
 var _friendly_focus := -1
 var _friendly_fanned := false
@@ -163,6 +164,12 @@ func _ready() -> void:
 	_root.add_child(fighters)
 	_left = _fighter(fighters, "Путник", Color("#7db7bc"))
 	_right = _fighter(fighters, "Профессор Жульбэн", Color("#d48466"))
+	_friendly_strip = HFlowContainer.new()
+	_friendly_strip.add_theme_constant_override("h_separation", 6)
+	_friendly_strip.add_theme_constant_override("v_separation", 4)
+	_friendly_strip.mouse_filter = MOUSE_FILTER_IGNORE
+	_root.add_child(_friendly_strip)
+	_friendly_strip.hide()
 	_target_row = HBoxContainer.new()
 	_target_row.add_theme_constant_override("separation", 5)
 	_root.add_child(_target_row)
@@ -406,15 +413,13 @@ func _add_friendly_rig() -> void:
 	rig.impact.connect(_on_friendly_book)
 	_friendly_rigs.append(rig)
 	_friendly_homes.append(Vector2.ZERO)
-	var badge := DungeonStyle.label("", 13, BLUE, true)
+	var chip := _pill("", 12, BLUE, Color("#42626b"))
+	chip.mouse_filter = MOUSE_FILTER_IGNORE
+	_friendly_strip.add_child(chip)
+	var badge := chip.get_child(0) as Label
 	badge.mouse_filter = MOUSE_FILTER_IGNORE
-	badge.add_theme_constant_override("outline_size", 6)
-	badge.add_theme_color_override("font_outline_color", Color("#151219"))
-	badge.z_index = 8
-	_scene.add_child(badge)
-	badge.hide()
+	chip.hide()
 	_friendly_badges.append(badge)
-
 
 func _friendly_point(index: int) -> Vector2:
 	var rig := _friendly_rigs[index]
@@ -427,18 +432,18 @@ func _friendly_center(index: int) -> Vector2:
 
 
 func _refresh_friendly_badges() -> void:
-	for i in range(_friendly_rigs.size()):
+	_friendly_strip.visible = not _friendly_hp.is_empty()
+	for i in range(_friendly_badges.size()):
 		var badge := _friendly_badges[i]
-		var rig := _friendly_rigs[i]
-		badge.visible = i < _friendly_hp.size() and rig.visible and _friendly_hp[i] > 0
-		if badge.visible:
+		var chip := badge.get_parent() as PanelContainer
+		chip.visible = i < _friendly_hp.size()
+		if chip.visible:
 			var ally := (_duel as ShieldSkeletonDuel).friendly_actors[i]
-			var caption := "%s · %d" % [ally.title.trim_prefix("Профессор "), _friendly_hp[i]]
+			var title := ally.title.trim_prefix("Профессор ")
+			var caption := "Союзник · %s %d/%d" % [title, _friendly_hp[i], ally.max_hp] if _friendly_hp[i] > 0 else "%s · отступил" % title
 			if badge.text != caption:
 				badge.text = caption
-				badge.reset_size()
-			badge.position = Vector2(rig.position.x + (rig.size.x - badge.size.x) * 0.5, rig.position.y + rig.size.y * 0.065)
-
+				badge.add_theme_color_override("font_color", BLUE if _friendly_hp[i] > 0 else MUTED)
 
 func _configure_friendlies(duel: ProfessorDuel) -> void:
 	_friendly_hp.clear()
@@ -1227,7 +1232,6 @@ func _process(delta: float) -> void:
 			if _is_massive() and _fan_stack < 0:
 				offset.y -= 9.0
 			badge.position = rig.position + offset
-	_refresh_friendly_badges()
 	for stack in range(_stack_markers.size()):
 		var marker := _stack_markers[stack]
 		marker.hide()

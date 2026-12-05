@@ -159,6 +159,9 @@ func _test_ally_arena(arena: ProfessorArena, world: WorldState, roster: Array[En
 	_check(arena._friendly_rigs[0].visible and arena._friendly_rigs[0].position.x < arena._rig_homes[0].x
 		and arena._friendly_rigs[0].scale.x < 0.0 and arena._friendly_badges[0].visible,
 		"Mentor enters as a separate mirrored fighter on the hero side")
+	_check(arena._friendly_strip.is_visible_in_tree() and arena._friendly_strip.is_ancestor_of(arena._friendly_badges[0])
+		and not arena._stage.is_ancestor_of(arena._friendly_badges[0]),
+		"The ally status is in the combat HUD, never over his sprite")
 	_check(rail._slots.has(friendly_slot) and rail._portraits[rail._slots.find(friendly_slot)].texture == rail._mentor_icon,
 		"The live turn queue shows a mentor portrait rather than an enemy number")
 	if "--capture-allies" in OS.get_cmdline_user_args():
