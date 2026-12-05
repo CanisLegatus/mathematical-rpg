@@ -13,6 +13,7 @@ var experience: int = 0
 var experience_target: int
 var stamina_spent := 0
 var wound_hp := 0
+var inventory := FieldInventory.new()
 
 
 func _init(balance: GameBalance) -> void:
@@ -23,6 +24,10 @@ func _init(balance: GameBalance) -> void:
 	agility = balance.initial_agility
 	intellect = balance.initial_intellect
 	experience_target = maxi(1, balance.initial_experience_target)
+
+
+func effective_defense() -> int:
+	return defense + inventory.armor()
 
 
 func field_stamina_max() -> int:

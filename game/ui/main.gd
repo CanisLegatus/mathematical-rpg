@@ -1,5 +1,6 @@
 extends Control
 
+const InventoryPanel = preload("res://game/ui/inventory_panel.gd")
 const BALANCE: GameBalance = preload("res://data/balance.tres")
 const DUNGEON: DungeonSettings = preload("res://data/dungeon.tres")
 const ARITHMETIC: MathSettings = preload("res://data/arithmetic.tres")
@@ -32,6 +33,10 @@ var _stats_grid: GridContainer
 var _menu_button: Button
 var _wait_button: Button
 var _stop_button: Button
+var _stop_pointer_held := false
+var _inventory_button: Button
+var _inventory_panel: InventoryPanel
+var _kit_pickup_button: Button
 var _rest_button: Button
 var _rest_clock := 0.0
 var _medkit_sound: AudioStreamPlayer
@@ -100,6 +105,12 @@ func _ready() -> void:
 	shade.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_build_menu()
 	_build_exploration()
+	_inventory_panel = InventoryPanel.new()
+	add_child(_inventory_panel)
+	_inventory_panel.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_inventory_panel.closed.connect(_close_inventory)
+	_inventory_panel.world_window_changed.connect(_dungeon_view.frame_inventory_window)
+	_inventory_panel.item_action_requested.connect(_inventory_action)
 	_battle = BattleView.new()
 	add_child(_battle)
 	_battle.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -339,7 +350,7 @@ func _build_exploration() -> void:
 	_stop_button.offset_right = _wait_button.offset_right
 	_stop_button.offset_top = _wait_button.offset_top
 	_stop_button.offset_bottom = _wait_button.offset_bottom
-	_stop_button.pressed.connect(_stop_walking)
+	_stop_button.pressed.connect(_stop_button_pressed)
 	_stop_button.hide()
 	_rest_button = _overlay_button("Отдых", 44, 15)
 	_rest_button.focus_mode = Control.FOCUS_NONE
@@ -352,6 +363,21 @@ func _build_exploration() -> void:
 	_rest_button.offset_bottom = -66
 	_rest_button.pressed.connect(_toggle_rest)
 	_rest_button.hide()
+	_inventory_button = _overlay_button("", 48, 15, true)
+	_inventory_button.icon = preload("res://assets/ui/inventory/backpack.png")
+	_inventory_button.expand_icon = true
+	_inventory_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_inventory_button.add_theme_constant_override("icon_max_width", 32)
+	_inventory_button.tooltip_text = "Рюкзак (I)"
+	_inventory_button.focus_mode = Control.FOCUS_NONE
+	_hud.add_child(_inventory_button)
+	_inventory_button.set_anchors_and_offsets_preset(PRESET_BOTTOM_LEFT)
+	_inventory_button.offset_left = 12
+	_inventory_button.offset_right = 65
+	_inventory_button.offset_top = -166
+	_inventory_button.offset_bottom = -116
+	_inventory_button.pressed.connect(_open_inventory)
+	_inventory_button.hide()
 
 	_context = DungeonStyle.column(5)
 	_hud.add_child(_context)
@@ -375,6 +401,11 @@ func _build_exploration() -> void:
 	_object_button.size_flags_horizontal = SIZE_EXPAND_FILL
 	_object_button.pressed.connect(_open_nearby_object)
 	_door_actions.add_child(_object_button)
+	_kit_pickup_button = _overlay_button("В рюкзак", 46, 14)
+	_kit_pickup_button.size_flags_horizontal = SIZE_EXPAND_FILL
+	_kit_pickup_button.pressed.connect(_pick_up_kit)
+	_door_actions.add_child(_kit_pickup_button)
+	_kit_pickup_button.hide()
 	_door_main_button = _overlay_button("Открыть", 46, 14, true)
 	_door_main_button.size_flags_horizontal = SIZE_EXPAND_FILL
 	_door_main_button.pressed.connect(_use_door.bind(false))
@@ -447,7 +478,7 @@ func _build_exploration() -> void:
 
 	# The map uses _input for camera gestures; reserve overlay controls before
 	# that stage consumes a tap and prevents normal Control handling.
-	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _stop_button, _rest_button, _context, _stats_panel])
+	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _stop_button, _rest_button, _inventory_button, _context, _stats_panel])
 
 
 func _show_toast(message: String) -> void:
@@ -663,6 +694,99 @@ func _advance_rest(delta: float) -> void:
 	_queue_save()
 
 
+func _pick_up_kit() -> void:
+	if _turns == null or _preview_biome >= 0 or _door_strike_pending or _escape_animating:
+		return
+	var world := _turns.world
+	var cell := world.map.nearby_medkit(world.player.cell)
+	if cell == WorldState.NO_EXIT:
+		return
+	if not world.player.inventory.can_add("medkit"):
+		_show_toast("В рюкзаке нет места для аптечки.")
+		return
+	_stop_walking()
+	if _turns.collect_medkit(cell, Time.get_ticks_msec()):
+		_refresh()
+		_show_toast("Аптечка убрана в рюкзак.")
+		_queue_save()
+
+
+func _inventory_item(id: String, count: int, put_on: bool = false) -> Dictionary:
+	var item: Dictionary = FieldInventory.CATALOG[id].duplicate()
+	item["id"] = id
+	item["count"] = count
+	item["enabled"] = true
+	if id == "medkit":
+		var player := _turns.world.player
+		var restore := player.max_hp - player.hp
+		item["description"] = "Восстанавливает %d ОЗ и снимает все тяжёлые ранения." % restore \
+			if restore > 0 else "Здоровье полное. Аптечка снимает тяжёлые ранения и восстанавливает все ОЗ."
+		item["action"] = "use"
+		item["action_label"] = "Использовать"
+		item["enabled"] = restore > 0 or player.wound_hp > 0
+	else:
+		item["action"] = "unequip" if put_on else "equip"
+		item["action_label"] = "Снять" if put_on else "Надеть"
+	return item
+
+
+func _inventory_rows() -> Array:
+	var result := []
+	for id: String in _turns.world.player.inventory.bag:
+		result.append(_inventory_item(id, _turns.world.player.inventory.bag[id]))
+	return result
+
+
+func _inventory_equipped() -> Dictionary:
+	var result := {}
+	var equipped := _turns.world.player.inventory.equipped
+	for slot: String in equipped:
+		result[slot] = _inventory_item(equipped[slot], 1, true)
+	return result
+
+
+func _open_inventory() -> void:
+	if _turns == null or _preview_biome >= 0 or _turns.phase != TurnSystem.Phase.PLAYER \
+			or _door_strike_pending or _escape_animating or _menu.visible or not _game.visible \
+			or _professor_arena.visible or _professor_dialogue.visible or _object_view.object != null \
+			or _atlas_view.visible or _inventory_panel.is_open():
+		return
+	_stop_rest()
+	_stop_walking()
+	_set_stats(false)
+	_dungeon_view.set_input_enabled(false)
+	_toast.hide()
+	_inventory_panel.present(_inventory_rows(), _inventory_equipped())
+
+
+func _close_inventory() -> void:
+	_inventory_panel.dismiss()
+	_dungeon_view.frame_inventory_window(0.0)
+	_refresh()
+
+
+func _inventory_action(id: String, action: String) -> void:
+	if not _inventory_panel.is_open() or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+		return
+	var changed := false
+	var now := Time.get_ticks_msec()
+	if action == "use" and id == "medkit":
+		changed = _turns.use_carried_medkit(now)
+		if changed:
+			_medkit_sound.play()
+	elif action in ["equip", "unequip"]:
+		changed = _turns.change_equipment(id, action == "equip", now)
+	if not changed:
+		return
+	if _turns.phase != TurnSystem.Phase.PLAYER:
+		_inventory_panel.dismiss()
+		_dungeon_view.frame_inventory_window(0.0)
+	else:
+		_inventory_panel.update_state(_inventory_rows(), _inventory_equipped())
+	_refresh()
+	_queue_save()
+
+
 func _use_field_medkit(cell: Vector2i) -> void:
 	if _turns == null or _preview_biome >= 0 or _door_strike_pending or _escape_animating:
 		return
@@ -777,6 +901,9 @@ func _close_atlas() -> void:
 
 
 func _return_to_menu() -> void:
+	_restore_wait_after_stop()
+	_inventory_panel.dismiss()
+	_dungeon_view.frame_inventory_window(0.0)
 	_stop_rest()
 	_persist_run()
 	_save_timer.stop()
@@ -813,6 +940,28 @@ func _refresh_walk_buttons() -> void:
 	_stop_button.visible = field_ready and moving
 	_wait_button.visible = field_ready and _preview_biome < 0 and not moving
 	_rest_button.visible = field_ready and _preview_biome < 0
+	_inventory_button.visible = _rest_button.visible
+
+
+func _stop_button_pressed() -> void:
+	# The mobile touch also emits a synthetic mouse button. Do not let its
+	# release trigger Wait when that button reappears in the same position.
+	_stop_pointer_held = true
+	_wait_button.disabled = true
+	_stop_walking()
+
+
+func _input(event: InputEvent) -> void:
+	if not _stop_pointer_held:
+		return
+	if (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed) \
+			or (event is InputEventScreenTouch and not event.pressed):
+		_restore_wait_after_stop.call_deferred()
+
+
+func _restore_wait_after_stop() -> void:
+	_stop_pointer_held = false
+	_wait_button.disabled = false
 
 
 func _stop_walking() -> void:
@@ -944,6 +1093,8 @@ func _route_visible_enemies(world: WorldState) -> Dictionary:
 
 
 func _process(delta: float) -> void:
+	if _inventory_panel != null and _inventory_panel.is_open():
+		return
 	if _turns != null and _turns.resting:
 		_advance_rest(delta)
 		return
@@ -1063,7 +1214,9 @@ func _notification(what: int) -> void:
 			_stop_rest()
 		_persist_run()
 	elif what == NOTIFICATION_WM_GO_BACK_REQUEST and is_node_ready():
-		if _professor_arena.visible or _professor_dialogue.visible:
+		if _inventory_panel.is_open():
+			_close_inventory()
+		elif _professor_arena.visible or _professor_dialogue.visible:
 			_close_professor_overlay()
 		elif _atlas_view.visible:
 			_close_atlas()
@@ -1264,7 +1417,7 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 	_hud.visible = _turns.phase == TurnSystem.Phase.PLAYER
 	if not _hud.visible:
 		_set_stats(false)
-	_dungeon_view.set_input_enabled(_turns.phase == TurnSystem.Phase.PLAYER and not _door_strike_pending)
+	_dungeon_view.set_input_enabled(_turns.phase == TurnSystem.Phase.PLAYER and not _door_strike_pending and not _inventory_panel.is_open())
 	if not full_combat:
 		var shown_biome := maxi(world.map.biome, 0)
 		_floor_label.text = ExplorationMap.NAMES[_preview_biome] if _preview_biome >= 0 else "Этаж %d · %s" % [world.floor_number, ExplorationMap.NAMES[shown_biome]]
@@ -1291,7 +1444,7 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		_health_label.tooltip_text = "Тяжёлые ранения: −%d к максимуму. Устраняет аптечка." % player.wound_hp if player.wound_hp > 0 else "Здоровье"
 		_experience_label.text = "Ур. %d    Опыт %d/%d" % [player.level, player.experience, player.experience_target]
 		var stat_names := ["Сила", "Защита", "Ловкость", "Интеллект"]
-		var stat_values := [player.strength, player.defense, player.agility, player.intellect]
+		var stat_values := [player.strength, player.effective_defense(), player.agility, player.intellect]
 		for i in range(stat_names.size()):
 			(_stats_grid.get_child(i) as Label).text = "%s   %d" % [stat_names[i], stat_values[i]]
 		(_stats_grid.get_child(4) as Label).text = "Выносливость   %d/%d" % [player.field_stamina(), player.field_stamina_max()]
@@ -1305,7 +1458,8 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		var crossing := not _door_strike_pending and _turns.can_cross_broken_gateway()
 		var kit := not _door_strike_pending and _preview_biome < 0 and world.map.nearby_medkit(player.cell) != WorldState.NO_EXIT
 		_object_button.visible = (kit or adjacent != null) and not crossing and not _turns.resting
-		_object_button.text = "Аптечка" if kit else "Осмотреть"
+		_kit_pickup_button.visible = kit and not crossing and not _turns.resting
+		_object_button.text = "Лечиться" if kit else "Осмотреть"
 		_object_button.tooltip_text = "Использовать аптечку" if kit else adjacent.display_name() if adjacent != null else ""
 		var mentor := _turns.phase == TurnSystem.Phase.PLAYER and world.near_mentor() and not _door_strike_pending
 		_professor_button.visible = mentor and not crossing
@@ -1338,6 +1492,11 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 func _unhandled_key_input(event: InputEvent) -> void:
 	var key := event as InputEventKey
 	if not key.pressed:
+		return
+	if _inventory_panel.is_open():
+		if key.keycode == KEY_ESCAPE or key.physical_keycode == KEY_I:
+			_close_inventory()
+		get_viewport().set_input_as_handled()
 		return
 	if _door_strike_pending or _escape_animating or (_turns != null and _turns.phase == TurnSystem.Phase.STANDOFF):
 		get_viewport().set_input_as_handled()
@@ -1381,6 +1540,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif key.physical_keycode == KEY_E and not key.echo and (_nearby_door() != null or _turns.can_cross_broken_gateway()):
 		_use_door(false)
+		get_viewport().set_input_as_handled()
+	elif key.physical_keycode == KEY_I and not key.echo:
+		_open_inventory()
 		get_viewport().set_input_as_handled()
 	elif key.physical_keycode == KEY_M and not key.echo:
 		_open_atlas()

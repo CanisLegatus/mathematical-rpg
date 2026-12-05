@@ -72,6 +72,8 @@ var _ambient_objects := Node2D.new()
 var _residents := Node2D.new()
 var _mist := OutcastMist.new()
 var _camera := ExplorationCamera.new()
+var _inventory_camera := false
+var _inventory_lens: Tween
 var _viewport := SubViewport.new()
 var _atlas: Texture2D
 var _features: Texture2D
@@ -307,6 +309,30 @@ func animate_field_escape(path: Array[Vector2i]) -> Signal:
 	for cell: Vector2i in path:
 		fling.tween_property(_hero, "position", _tile_position(cell), 0.135)
 	return fling.finished
+
+
+func frame_inventory_window(window_height: float) -> void:
+	if _inventory_lens != null and _inventory_lens.is_running():
+		_inventory_lens.kill()
+	if window_height <= 0.0:
+		if _inventory_camera:
+			_inventory_camera = false
+			_camera.offset = Vector2.ZERO
+			_camera.force_update_scroll()
+			_camera.set_process(true)
+		return
+	if size.y <= 0 or _kick_time > 0.0:
+		return
+	_inventory_camera = true
+	_camera.set_process(false)
+	var hero_pixel := _viewport.get_canvas_transform() * _hero.position
+	var desired_y := (window_height * 0.68) * float(_viewport.size.y) / size.y
+	var wanted := _camera.offset + Vector2(0, (hero_pixel.y - desired_y) / _camera.zoom.y)
+	_inventory_lens = create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_inventory_lens.tween_method(func(value: Vector2) -> void:
+		_camera.offset = value
+		_camera.force_update_scroll()
+	, _camera.offset, wanted, 0.16)
 
 
 func focus_on(cell: Vector2i) -> void:

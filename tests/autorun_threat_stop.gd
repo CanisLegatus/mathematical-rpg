@@ -124,7 +124,6 @@ func _run() -> void:
 	await process_frame
 	_check(not _game._route_active and _game._path.is_empty(),
 		"Touch presses the same Stop control before lift-off")
-	print("PRESSED ", _world.player.cell, " ", _game._turns.turn_count)
 	var release := touch.duplicate() as InputEventScreenTouch
 	release.pressed = false
 	Input.parse_input_event(release)
@@ -132,7 +131,6 @@ func _run() -> void:
 	_game._advance_route(4.0)
 	_check(_world.player.cell == START + Vector2i.RIGHT and _game._turns.turn_count == 1,
 		"The released touchscreen tap likewise never leaks to the adjacent HUD or map")
-	print("RELEASED ", _world.player.cell, " ", _game._turns.turn_count)
 
 	foe = _fixture(6)
 	_game._route_to(foe.cell)

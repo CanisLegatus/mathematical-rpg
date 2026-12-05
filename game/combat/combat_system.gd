@@ -66,7 +66,7 @@ func resolve(input: String, now_ms: int) -> Round:
 			round_result.experience = enemy.experience
 			round_result.levels = ProgressionSystem.award(_player, enemy.experience, _balance)
 			return round_result
-	var damage: int = enemy.damage - _player.defense
+	var damage: int = enemy.damage - _player.effective_defense()
 	if success and last_action == Action.GUARD:
 		damage = floori(damage * _balance.guard_multiplier) - fast
 	round_result.damage_received = mini(_player.hp, maxi(_balance.minimum_damage, damage))

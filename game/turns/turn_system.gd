@@ -165,6 +165,42 @@ func use_medkit(cell: Vector2i, now_ms: int) -> bool:
 	return true
 
 
+func collect_medkit(cell: Vector2i, now_ms: int) -> bool:
+	if phase != Phase.PLAYER or not world.map.medkits.has(cell):
+		return false
+	if cell != world.player.cell and not DungeonMap.DIRECTIONS.has(cell - world.player.cell):
+		return false
+	if not world.player.inventory.add("medkit"):
+		return false
+	stop_rest()
+	world.map.medkits.erase(cell)
+	_spend_action_turn(now_ms)
+	return true
+
+
+func use_carried_medkit(now_ms: int) -> bool:
+	if phase != Phase.PLAYER or (world.player.hp == world.player.max_hp and world.player.wound_hp == 0):
+		return false
+	if not world.player.inventory.consume("medkit"):
+		return false
+	stop_rest()
+	world.player.use_medkit()
+	_spend_action_turn(now_ms)
+	return true
+
+
+func change_equipment(id: String, put_on: bool, now_ms: int) -> bool:
+	if phase != Phase.PLAYER:
+		return false
+	var inventory := world.player.inventory
+	var changed := inventory.equip(id) if put_on else inventory.unequip(id)
+	if not changed:
+		return false
+	stop_rest()
+	_spend_action_turn(now_ms)
+	return true
+
+
 func _spend_action_turn(now_ms: int) -> void:
 	_recover_on_field()
 	turn_count += 1

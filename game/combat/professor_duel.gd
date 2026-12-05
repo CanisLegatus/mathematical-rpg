@@ -73,7 +73,7 @@ var _heal_charges := 1
 func _init(player: PlayerState, seed: int, school_rank: int = 1, question_rank: int = 2,
 		stamina_stat: int = 1) -> void:
 	_strength = maxi(1, player.strength)
-	_armor = maxi(0, player.defense)
+	_armor = maxi(0, player.effective_defense())
 	_agility = maxi(1, player.agility)
 	_intellect = maxi(1, player.intellect)
 	_school_rank = clampi(school_rank, 1, 50)
