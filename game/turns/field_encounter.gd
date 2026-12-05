@@ -78,6 +78,8 @@ func _find_reinforcements() -> void:
 	for enemy: EnemyState in _world.enemies:
 		if enemy == leader or enemy.hp <= 0 or enemy.profile not in [_world.regular_profile, _world.elite_profile]:
 			continue
+		if sector.npc_battle != null and sector.npc_battle.locks(enemy):
+			continue
 		var distance := (enemy.cell - hero_cell).abs()
 		if maxi(distance.x, distance.y) <= _approach_limit(enemy):
 			candidates.append(enemy)
@@ -106,8 +108,14 @@ func _find_friendlies() -> void:
 	var sector := _world.map
 	if player_initiated or not sector.is_floor(sector.mentor_cell) or sector.mentor_battle_hp == 0:
 		return
+	if sector.npc_battle != null and sector.npc_battle.locks_mentor(sector.mentor_cell):
+		return
 	var initial := MENTOR_MAX_HP if sector.mentor_battle_hp < 0 else sector.mentor_battle_hp
-	_admit_friendly(BattleAlly.new("Профессор Жульбэн", sector.mentor_cell, initial, MENTOR_MAX_HP, 100))
+	var mentor := BattleAlly.new("Профессор Жульбэн", sector.mentor_cell, initial, MENTOR_MAX_HP, 100)
+	if sector.mentor_battle_stamina >= 0:
+		mentor.stamina = sector.mentor_battle_stamina
+		mentor.use_fatigue = true
+	_admit_friendly(mentor)
 
 
 func _admit_friendly(candidate: BattleAlly) -> void:

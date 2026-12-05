@@ -8,6 +8,8 @@ const MAX_RECORDS := 80
 const SPAWN_PERIOD := 24
 const SPAWN_CLEARANCE := WorldState.FOG_RADIUS + 2
 const PURSUIT_HORIZON := 15
+const MENTOR_SPOT_RANGE := 5
+const MENTOR_ROUTE_LIMIT := 6
 const MEMORY_TURNS := 7
 const MAX_GROUP := 15
 const NONE := Vector2i(-1, -1)
@@ -66,17 +68,19 @@ func advance(attacked_by_player: EnemyState) -> EnemyState:
 	if not _budgeted:
 		_budgeted = true
 		for actor: EnemyState in cohort:
-			if actor.hp > 0 and actor != attacked_by_player:
+			if actor.hp > 0 and actor != attacked_by_player and not _locked(actor):
 				budgets[actor] = actor.take_field_steps()
 	while cursor < cohort.size():
 		var actor := cohort[cursor]
 		cursor += 1
-		if actor.hp <= 0 or actor == attacked_by_player:
+		if actor.hp <= 0 or actor == attacked_by_player or _locked(actor):
 			_refresh_occupancy_for_combat(actor)
 			continue
 		var hero := world.player.cell
 		if world.map.can_step(actor.cell, hero, occupied, true):
 			return actor
+		if _approach_mentor(actor):
+			continue
 		var sees := pack_sight.has(actor.patrol_id) if actor.patrol_id != 0 else _sees_hero(actor)
 		if sees:
 			actor.patrol_target = hero
@@ -100,6 +104,72 @@ func advance(attacked_by_player: EnemyState) -> EnemyState:
 				return actor
 			_step(actor, _chase(actor) if chasing else _wander(actor))
 	return null
+
+
+static func prefers_mentor(state: WorldState, actor: EnemyState, blockers: Dictionary) -> bool:
+	var sector := state.map
+	var mentor := sector.mentor_cell
+	if actor.behavior != EnemyState.Behavior.IDLE or sector.mentor_battle_hp == 0 or not sector.is_floor(mentor):
+		return false
+	if actor.profile not in [state.regular_profile, state.elite_profile]:
+		return false
+	var distance := actor.cell.distance_squared_to(mentor)
+	if distance > MENTOR_SPOT_RANGE * MENTOR_SPOT_RANGE or not state._visible_from(actor.cell, mentor):
+		return false
+	var hero := state.player.cell
+	if sector.can_step(actor.cell, hero, blockers, true):
+		return false
+	return actor.cell.distance_squared_to(hero) > distance or not state._visible_from(actor.cell, hero)
+
+
+func _approach_mentor(actor: EnemyState) -> bool:
+	var sector := world.map
+	if (sector.npc_battle != null and sector.npc_battle.is_active()) or sector.npc_battle_cooldown > 0:
+		return false
+	if not prefers_mentor(world, actor, occupied):
+		return false
+	if sector.can_step(actor.cell, sector.mentor_cell, occupied, true):
+		return true
+	var step := _mentor_step(actor.cell)
+	if step == actor.cell:
+		return false
+	for _substep in range(budgets.get(actor, 0)):
+		budgets[actor] -= 1
+		_step(actor, step)
+		if sector.can_step(actor.cell, sector.mentor_cell, occupied, true):
+			break
+		step = _mentor_step(actor.cell)
+		if step == actor.cell:
+			break
+	return true
+
+
+func _mentor_step(start: Vector2i) -> Vector2i:
+	var sector := world.map
+	var goal := sector.mentor_cell
+	var queue: Array[Vector2i] = [start]
+	var depth: Dictionary[Vector2i, int] = {start: 0}
+	var first: Dictionary[Vector2i, Vector2i] = {start: start}
+	var head := 0
+	while head < queue.size():
+		var tile := queue[head]
+		head += 1
+		if sector.can_step(tile, goal, occupied, true):
+			return first[tile]
+		if depth[tile] >= MENTOR_ROUTE_LIMIT:
+			continue
+		for delta in DungeonMap.MOVE_DIRECTIONS:
+			var next := tile + delta
+			if depth.has(next) or not sector.can_step(tile, next, occupied):
+				continue
+			depth[next] = depth[tile] + 1
+			first[next] = next if tile == start else first[tile]
+			queue.append(next)
+	return start
+
+
+func _locked(actor: EnemyState) -> bool:
+	return world.map.npc_battle != null and world.map.npc_battle.locks(actor)
 
 
 func refresh_after_combat() -> void:
@@ -308,7 +378,7 @@ func _replenish() -> void:
 	# Defeated roaming creatures have no corpse UI. Keep old records from
 	# accumulating forever during an exceptionally long expedition.
 	while world.enemies.size() > MAX_RECORDS:
-		var dead := world.enemies.find_custom(func(actor: EnemyState) -> bool: return actor.hp <= 0)
+		var dead := world.enemies.find_custom(func(actor: EnemyState) -> bool: return actor.hp <= 0 and not _locked(actor))
 		if dead < 0:
 			break
 		world.enemies.remove_at(dead)

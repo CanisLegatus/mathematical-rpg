@@ -114,6 +114,7 @@ func _run() -> void:
 			"Return persists all real deaths, leaves the out-of-sight enemy alone and awards XP")
 	if not demo:
 		await _test_ally_arena(arena, world, duel.opponents)
+		await _test_ally_spell_animation(arena, world, duel.opponents[0])
 	WorldState.clear_saved_expedition(game._save_path)
 	if demo:
 		root.get_node("AmbientMusic").stop()
@@ -186,6 +187,30 @@ func _test_ally_arena(arena: ProfessorArena, world: WorldState, roster: Array[En
 		"Separate rendered HP: friendly %s/model %s, badge %s; player %d/model %d" % [
 			arena._friendly_hp, duel.friendly_hp_snapshot(), arena._friendly_badges[0].text,
 			int((arena._left["hp"]["bar"] as ProgressBar).value), duel.player_hp])
+
+
+func _test_ally_spell_animation(arena: ProfessorArena, world: WorldState, original: EnemyState) -> void:
+	var mentor := BattleAlly.new()
+	var enemy := EnemyState.new(original.profile, original.cell, 1, false, world.balance)
+	enemy.hp = 40
+	enemy.max_hp = 40
+	var duel := ShieldSkeletonDuel.new(world.player, enemy, 81, 1, 2, 1, [], [mentor])
+	duel.wound_hp = 0
+	duel.player_hp = duel.player_hp_max
+	duel.begin_initiative(&"enemy")
+	duel.professor_charged = true
+	duel.professor_guarding = true
+	arena.present(duel)
+	await process_frame
+	var animation := [false]
+	arena._rigs[0].shatter_finished.connect(func() -> void: animation[0] = true, CONNECT_ONE_SHOT)
+	arena._action(ProfessorDuel.Action.BLOCK)
+	_check(await _wait(arena), "Ally casting and skeleton shatter return the arena to player control")
+	var magic: Array[Dictionary] = duel.last_exchange.filter(func(event: Dictionary) -> bool:
+		return event["actor"] == "ally" and event["kind"] == "spell")
+	_check(magic.size() == 1 and magic[0]["outcome"] == "hit" and magic[0]["interrupted"]
+		and duel.hp_at(0) < 40 and animation[0] and duel.phase == ProfessorDuel.Phase.CHOOSE,
+		"Mentor auto-casts at the charged skeleton; no reflection, bones shatter on the real arena")
 
 
 func _wait(arena: ProfessorArena) -> bool:

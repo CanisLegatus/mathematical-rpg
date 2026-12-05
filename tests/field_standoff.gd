@@ -19,7 +19,7 @@ func _check(condition: bool, why: String) -> void:
 		push_error(why)
 
 
-func _fixture(specs: Array[Vector2i], start := Vector2i(8, 8)) -> void:
+func _fixture(specs: Array[Vector2i], start := Vector2i(8, 8), mentor := WorldState.NO_EXIT) -> void:
 	_game._seed_input.text = "42"
 	_game._start()
 	_turns = _game._turns
@@ -27,6 +27,7 @@ func _fixture(specs: Array[Vector2i], start := Vector2i(8, 8)) -> void:
 	var room := DungeonMap.new(Vector2i(20, 17))
 	room.biome = RoomCatalog.Biome.STARTER
 	room.start = start
+	room.mentor_cell = mentor
 	room.exit = WorldState.NO_EXIT
 	for y in range(3, 14):
 		for x in range(3, 14):
@@ -152,6 +153,44 @@ func _test_friendly_admission() -> void:
 		"A withdrawn mentor stays at his post but no longer joins new battles")
 
 
+func _test_npc_battle_join() -> void:
+	_game._professor_arena.hide()
+	_fixture([Vector2i(9, 8)], Vector2i(5, 8), Vector2i(8, 8))
+	var enemy := _world.enemies[0]
+	var hero_hp := _world.player.hp
+	_game._wait_button.pressed.emit()
+	var battle: NpcBattle = _world.map.npc_battle
+	_check(battle != null and battle.is_active() and battle.elapsed_turns == 1
+		and _turns.phase == TurnSystem.Phase.PLAYER,
+		"A hostile patrol and nearby mentor fight during Wait without attacking the hero")
+	if battle == null:
+		return
+	_check(not _game._npc_join_button.visible and _world.player.hp == hero_hp,
+		"At a distance the player observes without losing health or getting a join action")
+	_game._wait_button.pressed.emit()
+	_game._move(Vector2i.RIGHT)
+	_game._move(Vector2i.RIGHT)
+	_check(_turns.phase == TurnSystem.Phase.PLAYER and _game._npc_join_button.is_visible_in_tree()
+		and not _game._professor_button.visible and battle.elapsed_turns == 4,
+		"At the melee edge the real HUD offers participation, not talking to a fighting mentor")
+	if not battle.is_active():
+		return
+	var before_join := enemy.hp
+	var mentor_hp: int = battle.allies[0].hp
+	_check(before_join < enemy.max_hp and mentor_hp < battle.allies[0].max_hp,
+		"Both parties already have wounds before the late player joins")
+	if "--capture-npc-battle" in OS.get_cmdline_user_args():
+		await RenderingServer.frame_post_draw
+		root.get_texture().get_image().save_png("/tmp/KRPG-NPC-Стычка.png")
+	_game._npc_join_button.pressed.emit()
+	var duel := _turns.skeleton_duel
+	_check(duel != null and not _game._npc_side_menu.visible and _game._professor_arena.visible,
+		"Only one eligible side: actual join button enters without a picker")
+	if duel != null:
+		_check(duel.hp_at(0) == before_join and duel.friendly_actors[0].hp == mentor_hp,
+			"The battle arena inherits the exact damaged HP of both existing participants")
+
+
 func _run() -> void:
 	_demo = OS.get_cmdline_user_args().has("demo")
 	root.size = Vector2i(444, 888)
@@ -266,6 +305,7 @@ func _run() -> void:
 		await _until(func() -> bool: return not _game._professor_arena._playing)
 	if not _demo:
 		await _test_friendly_admission()
+		await _test_npc_battle_join()
 	if _demo:
 		await _wait(0.72)
 		root.get_node("AmbientMusic").stop()

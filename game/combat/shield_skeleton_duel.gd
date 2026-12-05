@@ -255,6 +255,10 @@ func _perform_friendly_turn(index: int, notes: Array[String]) -> void:
 	for slot in range(opponents.size()):
 		if hp_at(slot) <= 0:
 			continue
+		var threat := professor_charged if slot == _active_slot else bool(_slots[slot]["charge"])
+		if threat and friendly.calc >= FORCE_COST:
+			best = slot
+			break
 		var guards := professor_guarding if slot == _active_slot else bool(_slots[slot]["guard"])
 		var best_guards := best >= 0 and (professor_guarding if best == _active_slot else bool(_slots[best]["guard"]))
 		# Prefer an open target, then focus wounded opponents. No input from the player.
@@ -263,16 +267,80 @@ func _perform_friendly_turn(index: int, notes: Array[String]) -> void:
 	if best < 0:
 		return
 	_load_slot(best)
+	var slot := friendly_slot(index)
+	friendly.turns_taken += 1
+	friendly.guarding = false
+	# He saves calculation for a charged foe whenever one threatens; otherwise
+	# interleaves a cast with book attacks rather than opening every fight with it.
+	if friendly.calc >= FORCE_COST and professor_charged:
+		_friendly_cast(friendly, slot, best, notes)
+		return
+	if friendly.heal_charges > 0 and friendly.hp * 5 <= friendly.max_hp * 2:
+		var amount := mini(HEAL_AMOUNT, friendly.max_hp - friendly.hp)
+		friendly.hp += amount
+		friendly.heal_charges -= 1
+		_event("ally", "heal", {"source_slot": slot, "target_slot": slot, "amount": amount})
+		notes.append("%s залечивает раны: +%d здоровья." % [friendly.title, amount])
+		return
+	if friendly.charged:
+		_friendly_book(friendly, slot, best, true, notes)
+		return
+	if friendly.calc >= FORCE_COST and friendly.turns_taken % 4 == 3:
+		_friendly_cast(friendly, slot, best, notes)
+		return
+	if professor_charged or (friendly.hp * 2 < friendly.max_hp and friendly.turns_taken % 3 == 0):
+		friendly.guarding = true
+		_event("ally", "guard", {"source_slot": slot, "target_slot": slot})
+		notes.append("%s защищается." % friendly.title)
+		return
+	if friendly.stamina <= 2:
+		var amount := mini(REST_AMOUNT, friendly.stamina_max - friendly.stamina)
+		friendly.stamina += amount
+		_event("ally", "rest", {"source_slot": slot, "target_slot": slot, "amount": amount})
+		notes.append("%s переводит дух." % friendly.title)
+		return
+	if friendly.turns_taken % 5 == 4 and not professor_guarding and friendly.stamina >= CHARGED_BOOK_COST:
+		friendly.charged = true
+		_event("ally", "charge", {"source_slot": slot, "target_slot": slot})
+		notes.append("%s готовит мощный удар." % friendly.title)
+		return
+	_friendly_book(friendly, slot, best, false, notes)
+
+
+func _friendly_book(friendly: BattleAlly, slot: int, target: int, heavy: bool, notes: Array[String]) -> void:
+	friendly.charged = false
+	var attack := friendly.damage + (7 if heavy else 0)
+	if friendly.use_fatigue:
+		attack = _fatigued_damage(attack, friendly.stamina, friendly.stamina_max)
+		friendly.stamina = maxi(0, friendly.stamina - (CHARGED_BOOK_COST if heavy else BOOK_COST))
 	var outcome := "block" if professor_guarding else ("dodge" if _physical_evaded(false) else "hit")
-	var damage := _damage(false, maxi(1, friendly.damage)) if outcome == "hit" else 0
-	_event("ally", "book", {"source_slot": friendly_slot(index), "target_slot": best,
-		"damage": damage, "outcome": outcome, "charged": false})
+	var raw := maxi(1, roundi(float(attack) * 0.42)) if outcome == "block" and heavy else (attack if outcome == "hit" else 0)
+	var damage := _damage(false, raw)
+	_event("ally", "book", {"source_slot": slot, "target_slot": target,
+		"damage": damage, "outcome": outcome, "charged": heavy})
 	if damage > 0:
 		notes.append("%s бьёт щитоносца: −%d здоровья." % [friendly.title, damage])
 	elif outcome == "block":
 		notes.append("Щит остановил удар союзника.")
 	else:
 		notes.append("Щитоносец увернулся от союзника.")
+
+
+func _friendly_cast(friendly: BattleAlly, slot: int, target: int, notes: Array[String]) -> void:
+	friendly.calc -= FORCE_COST
+	_spell_id += 1
+	var damage := _damage(false, 13)
+	var interrupted := professor_charged and damage > 0
+	if damage > 0:
+		professor_charged = false
+		professor_guarding = false
+		_reassembling = professor_hp > 0
+	_event("ally", "spell", {"source_slot": slot, "target_slot": target, "target": "professor",
+		"damage": damage, "outcome": "hit", "charged": false, "spell_id": _spell_id, "weak": false,
+		"hops": 0, "shatter": damage > 0, "interrupted": interrupted})
+	notes.append("%s применяет Исчисление: −%d здоровья." % [friendly.title, damage])
+	if interrupted:
+		notes.append("Блокада сорвана.")
 
 
 func _enemy_target_slot() -> int:
@@ -285,7 +353,7 @@ func _enemy_target_slot() -> int:
 	return slot
 
 
-func _attack_friendly(kind: String, target: int, notes: Array[String]) -> void:
+func _attack_friendly(kind: String, target: int, raw_bonus: int, notes: Array[String]) -> void:
 	var friendly := friendly_actors[BattleInitiative.friendly_index(target)]
 	var charged := kind == "ram"
 	var base_damage := maxi(1, enemy_state.damage)
@@ -293,11 +361,26 @@ func _attack_friendly(kind: String, target: int, notes: Array[String]) -> void:
 	if charged:
 		raw = maxi(1, maxi(17, base_damage * 3) + 9 + maxi(0, enemy_state.level - 1) - friendly.armor)
 		_exposed_round = round_number + 1
+	raw = maxi(1, raw - raw_bonus)
+	var outcome := "hit"
+	var evasive := clampf(0.08 + 0.12 * float(friendly.stamina) / float(friendly.stamina_max)
+		+ (STANCE_EVASION_BONUS if friendly.guarding else 0.0), 0.0, 0.70)
+	if (not charged or friendly.guarding) and _rng.randf() < evasive:
+		outcome = "dodge"
+		raw = 0
+	elif friendly.guarding:
+		outcome = "block"
+		raw = maxi(1, roundi(float(raw) * 0.42)) if charged else 0
 	var damage := mini(friendly.hp, raw)
 	friendly.hp -= damage
-	_event("professor", kind, {"target_slot": target, "outcome": "hit", "damage": damage, "charged": charged,
+	_event("professor", kind, {"target_slot": target, "outcome": outcome, "damage": damage, "charged": charged,
 		"braced": false, "wound_added": 0, "wound_total": wound_hp, "ally_withdrawn": friendly.hp == 0})
-	notes.append("Щитоносец бьёт союзника: −%d здоровья." % damage)
+	if damage > 0:
+		notes.append("Щитоносец бьёт союзника: −%d здоровья." % damage)
+	elif outcome == "dodge":
+		notes.append("%s уклоняется." % friendly.title)
+	else:
+		notes.append("%s блокирует удар." % friendly.title)
 	if friendly.hp == 0:
 		notes.append("%s выходит из боя." % friendly.title)
 	if charged:
@@ -337,14 +420,20 @@ func _normal_attack_kind() -> String:
 
 func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
 	var target := _enemy_target_slot()
-	if target != PLAYER_SLOT:
-		_attack_friendly(kind, target, notes)
-		return
 	var charged := kind == "ram"
+	var penalty := 0
+	if enemy_state.field_battle_stamina >= 0:
+		var head := (maxi(17, enemy_state.damage * 3) + 9) if charged else (enemy_state.damage + 3)
+		penalty = head - _fatigued_damage(head, enemy_state.field_battle_stamina, enemy_state.field_stamina_max())
+		enemy_state.field_battle_stamina = maxi(0, enemy_state.field_battle_stamina - 1)
+	if target != PLAYER_SLOT:
+		_attack_friendly(kind, target, penalty, notes)
+		return
 	var base_damage := maxi(1, enemy_state.damage)
 	var raw := maxi(1, base_damage + 3 - _armor)
 	if charged:
 		raw = maxi(1, maxi(17, base_damage * 3) + 9 + maxi(0, enemy_state.level - 1) - _armor)
+	raw = maxi(1, raw - penalty)
 	var outcome := "hit"
 	var braced := false
 	if (not charged or player_guarding) and _physical_evaded(true):
@@ -382,6 +471,10 @@ func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
 		notes.append("%s: −%d здоровья." % [label, damage])
 	if charged and player_hp > 0:
 		notes.append("Щитоносец открыт для контрудара.")
+
+
+static func _fatigued_damage(raw: int, stamina: int, max_stamina: int) -> int:
+	return maxi(1, roundi(raw * lerpf(0.55, 1.0, float(stamina) / float(maxi(1, max_stamina)))))
 
 
 func can_choose(action: int) -> bool:

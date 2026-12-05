@@ -9,6 +9,15 @@ var max_hp: int
 var speed: int
 var damage := 9
 var armor := 2
+var stamina_max := 15
+var stamina := 15
+var use_fatigue := true
+var calc_max := 8
+var calc := 8
+var heal_charges := 1
+var guarding := false
+var charged := false
+var turns_taken := 0
 
 
 func _init(display_title: String = "Профессор Жульбэн", location: Vector2i = Vector2i.ZERO,

@@ -20,6 +20,7 @@ var _patrol_round: SkeletonPatrols
 var _attacked_by_player: EnemyState
 var _using_stairs: bool = false
 var resting := false
+var _npc_processed_turn := -1
 
 
 func _init(state: WorldState, arithmetic: MathSettings, cinematic_encounters := false, field_encounters := false) -> void:
@@ -39,11 +40,14 @@ func move(direction: Vector2i, now_ms: int) -> bool:
 	var target: Vector2i = world.player.cell + direction
 	if (target == world.map.mentor_cell and world.map.contains(target)) or not world.map.can_step(world.player.cell, target, world.traversal_occupancy(), true):
 		return false
+	var target_foe := world.enemy_at(target)
+	if target_foe != null and world.map.npc_battle != null and world.map.npc_battle.locks(target_foe):
+		return false
 	stop_rest()
 	turn_count += 1
 	_enemy_cursor = 0
 	_using_stairs = false
-	_attacked_by_player = world.enemy_at(target)
+	_attacked_by_player = target_foe
 	if _attacked_by_player != null:
 		_begin_combat(_attacked_by_player, now_ms)
 	else:
@@ -51,6 +55,7 @@ func move(direction: Vector2i, now_ms: int) -> bool:
 		world.player.cell = target
 		world.reveal_from_player()
 		if world.transition_via(target):
+			_catch_up_npc_battle()
 			return true
 		_using_stairs = world.global_map == null and target == world.map.exit
 		_advance_enemies(now_ms)
@@ -106,6 +111,7 @@ func cross_broken_gateway() -> bool:
 	_enemy_cursor = 0
 	_using_stairs = false
 	_attacked_by_player = null
+	_catch_up_npc_battle()
 	return true
 
 
@@ -307,6 +313,8 @@ func _skeleton_allies(enemy: EnemyState) -> Array[EnemyState]:
 	for candidate: EnemyState in world.enemies:
 		if candidate == enemy or candidate.hp <= 0 or candidate.profile not in [world.regular_profile, world.elite_profile]:
 			continue
+		if world.map.npc_battle != null and world.map.npc_battle.locks(candidate):
+			continue
 		if (candidate.cell - enemy.cell).length_squared() > 16 or (candidate.cell - world.player.cell).length_squared() > 25:
 			continue
 		if world._visible_from(world.player.cell, candidate.cell) and world._visible_from(enemy.cell, candidate.cell):
@@ -350,6 +358,8 @@ func finish_skeleton_duel(now_ms: int) -> int:
 	for friendly: BattleAlly in duel.friendly_actors:
 		if friendly.cell == world.map.mentor_cell:
 			world.map.mentor_battle_hp = clampi(friendly.hp, 0, FieldEncounter.MENTOR_MAX_HP)
+			if friendly.use_fatigue:
+				world.map.mentor_battle_stamina = friendly.stamina
 	skeleton_duel = null
 	if _patrol_round != null:
 		_patrol_round.refresh_after_combat()
@@ -364,6 +374,7 @@ func finish_skeleton_duel(now_ms: int) -> int:
 func _advance_enemies(now_ms: int) -> void:
 	phase = Phase.ENEMIES
 	if _field_encounters and SkeletonPatrols.enabled(world):
+		_tick_npc_battle()
 		if _patrol_round == null:
 			_patrol_round = SkeletonPatrols.new(world)
 		var ambusher := _patrol_round.advance(_attacked_by_player)
@@ -372,6 +383,9 @@ func _advance_enemies(now_ms: int) -> void:
 			return
 		_patrol_round = null
 		_attacked_by_player = null
+		if world.map.npc_battle_cooldown == 0 and (world.map.npc_battle == null or not world.map.npc_battle.is_active()):
+			_try_start_npc_battle()
+			_catch_up_npc_battle()
 		phase = Phase.PLAYER
 		return
 	var distances := PackedInt32Array()
@@ -422,6 +436,121 @@ func _advance_enemies(now_ms: int) -> void:
 		world.descend()
 		_using_stairs = false
 	phase = Phase.PLAYER
+
+
+func can_join_npc_battle() -> bool:
+	if phase != Phase.PLAYER or not _field_encounters:
+		return false
+	var battle := world.map.npc_battle
+	if battle == null or not battle.joinable_sides().has(0):
+		return false
+	var occupied := world.traversal_occupancy()
+	for foe in battle.living_foes():
+		if world.map.can_step(world.player.cell, foe.cell, occupied, true) and world._visible_from(world.player.cell, foe.cell):
+			return true
+	for ally in battle.living_friends():
+		if world.map.can_step(world.player.cell, ally.cell, occupied, true) and world._visible_from(world.player.cell, ally.cell):
+			return true
+	return false
+
+
+func join_npc_battle(_now_ms: int, side: int = 0) -> bool:
+	# The authored encounter pairs our mentor archetype with shield skeletons.
+	# Side relations are data-driven; there is no hostile professor arena yet.
+	if side != 0 or not can_join_npc_battle():
+		return false
+	var battle := world.map.npc_battle
+	var foes := battle.living_foes()
+	var friendlies := battle.living_friends()
+	stop_rest()
+	turn_count += 1
+	_enemy_cursor = 0
+	_using_stairs = false
+	_attacked_by_player = null
+	_npc_processed_turn = turn_count
+	battle.joined = true
+	battle.release()
+	battle.last_exchange = []
+	world.map.npc_battle_cooldown = 6
+	var leader: EnemyState = foes.pop_front()
+	leader.behavior = EnemyState.Behavior.FIGHT
+	for foe in foes:
+		foe.behavior = EnemyState.Behavior.FIGHT
+	for ally in friendlies:
+		ally.use_fatigue = true
+	var seed := world.seed_value ^ (turn_count * 0x31a72) ^ world.map.index(leader.cell)
+	skeleton_duel = ShieldSkeletonDuel.new(world.player, leader, seed, 1, 2, 1, foes, friendlies)
+	skeleton_duel.last_message = "Вы вступили в уже идущую стычку."
+	skeleton_duel.event_log.assign([skeleton_duel.last_message])
+	skeleton_duel.begin_initiative(&"player", world.player.stamina_spent)
+	field_encounter = null
+	combat = null
+	phase = Phase.COMBAT
+	return true
+
+
+func _tick_npc_battle() -> void:
+	if _npc_processed_turn == turn_count:
+		return
+	_npc_processed_turn = turn_count
+	var sector := world.map
+	if sector.npc_battle != null and sector.npc_battle.is_active():
+		_catch_up_npc_battle()
+		return
+	if sector.npc_battle_cooldown > 0:
+		sector.npc_battle_cooldown -= 1
+		return
+	_try_start_npc_battle()
+	_catch_up_npc_battle()
+
+
+func _try_start_npc_battle() -> void:
+	var sector := world.map
+	var mentor_cell := sector.mentor_cell
+	if sector.mentor_battle_hp == 0 or not sector.is_floor(mentor_cell):
+		return
+	var occupied := world.traversal_occupancy()
+	var foes: Array[EnemyState] = []
+	for enemy in world.enemies:
+		if enemy.hp <= 0 or enemy == _attacked_by_player or enemy.profile not in [world.regular_profile, world.elite_profile]:
+			continue
+		if not SkeletonPatrols.prefers_mentor(world, enemy, occupied) or not sector.can_step(enemy.cell, mentor_cell, occupied, true):
+			continue
+		foes.append(enemy)
+	if foes.is_empty():
+		return
+	for foe in foes:
+		_prepare_shield_skeleton(foe)
+		# A fresh encounter grants default reserves; ongoing damage is never reset on join.
+		if foe.field_battle_stamina < 0:
+			foe.field_battle_stamina = foe.field_stamina_max()
+	var mentor := BattleAlly.new("Профессор Жульбэн", mentor_cell,
+		FieldEncounter.MENTOR_MAX_HP if sector.mentor_battle_hp < 0 else sector.mentor_battle_hp, FieldEncounter.MENTOR_MAX_HP, 100)
+	if sector.mentor_battle_stamina >= 0:
+		mentor.stamina = sector.mentor_battle_stamina
+	sector.npc_battle = NpcBattle.new([mentor], foes)
+
+
+func _catch_up_npc_battle() -> void:
+	var sector := world.map
+	var battle := sector.npc_battle
+	if battle == null or not battle.is_active() or turn_count <= battle.last_world_turn:
+		return
+	var delay := 1 if battle.last_world_turn < 0 else mini(NpcBattle.MAX_TURNS, turn_count - battle.last_world_turn)
+	for _step in range(delay):
+		if not battle.is_active():
+			break
+		battle.advance()
+	# Don't replay an out-of-sight battle montage after entering the sector.
+	if delay > 1:
+		battle.last_exchange = []
+	battle.last_world_turn = turn_count
+	for ally in battle.allies:
+		if ally.cell == sector.mentor_cell:
+			sector.mentor_battle_hp = ally.hp
+			sector.mentor_battle_stamina = ally.stamina
+	if not battle.is_active():
+		sector.npc_battle_cooldown = 6
 
 
 func _pursuit_step(cell: Vector2i, player_cell: Vector2i, distances: PackedInt32Array,

@@ -90,6 +90,8 @@ var _object_view: ObjectInteraction
 var _professor_dialogue: ProfessorDialogue
 var _professor_arena: ProfessorArena
 var _professor_button: Button
+var _npc_join_button: Button
+var _npc_side_menu: PopupMenu
 var _field_panel: FieldEncounterPanel
 var _presented_encounter: FieldEncounter
 var _escape_animating := false
@@ -431,6 +433,14 @@ func _build_exploration() -> void:
 	_professor_button.pressed.connect(_open_professor)
 	_door_actions.add_child(_professor_button)
 	_professor_button.hide()
+	_npc_join_button = _overlay_button("Вступить в бой", 48, 14, true)
+	_npc_join_button.focus_mode = Control.FOCUS_NONE
+	_npc_join_button.pressed.connect(_offer_npc_join)
+	row.add_child(_npc_join_button)
+	_npc_join_button.hide()
+	_npc_side_menu = PopupMenu.new()
+	_npc_side_menu.id_pressed.connect(_commit_npc_join)
+	add_child(_npc_side_menu)
 	_door_actions.hide()
 	_context.hide()
 	_toast = PanelContainer.new()
@@ -490,7 +500,7 @@ func _build_exploration() -> void:
 
 	# The map uses _input for camera gestures; reserve overlay controls before
 	# that stage consumes a tap and prevents normal Control handling.
-	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _stop_button, _rest_button, _inventory_button, _context, _door_actions, _stats_panel])
+	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _stop_button, _rest_button, _inventory_button, _context, _door_actions, _npc_join_button, _stats_panel])
 
 
 func _fit_field_footer() -> void:
@@ -515,7 +525,7 @@ func _set_stats(open: bool) -> void:
 	_stats_panel.visible = open
 	_refresh_walk_buttons()
 	_field_footer.visible = not open and not _inventory_panel.is_open()
-	_context.visible = not open and _door_actions.visible
+	_context.visible = not open and (_door_actions.visible or _npc_join_button.visible)
 
 
 static func _overlay_box(fill: Color, stroke: Color, padding: int) -> StyleBoxFlat:
@@ -857,8 +867,53 @@ func _close_object() -> void:
 	_refresh()
 
 
+func _offer_npc_join() -> void:
+	if _turns == null or _inventory_panel.is_open() or _stats_panel.visible or _door_strike_pending:
+		return
+	if not _turns.can_join_npc_battle():
+		return
+	var battle: NpcBattle = _turns.world.map.npc_battle
+	var sides: Array[int] = battle.joinable_sides()
+	if sides.is_empty():
+		return
+	_stop_rest()
+	_cancel_route()
+	if sides.size() == 1:
+		_commit_npc_join(sides[0])
+		return
+	_npc_side_menu.clear()
+	for side in sides:
+		_npc_side_menu.add_item(battle.side_label(side), side)
+	var anchor := _npc_join_button.get_screen_position()
+	# PopupMenu occupies only this short choice; the battle clock uses turns.
+	_npc_side_menu.popup(Rect2i(Vector2i(anchor) - Vector2i(0, 94), Vector2i(maxi(184, int(_npc_join_button.size.x)), 85)))
+
+
+func _commit_npc_join(side: int) -> void:
+	if _turns == null or not _turns.join_npc_battle(Time.get_ticks_msec(), side):
+		return
+	_npc_side_menu.hide()
+	_set_stats(false)
+	_reset_route_motion()
+	_dungeon_view.focus_on(_turns.world.player.cell)
+	_refresh()
+
+
+func _mentor_in_npc_battle() -> bool:
+	if _turns == null:
+		return false
+	var map := _turns.world.map
+	var battle: NpcBattle = map.npc_battle
+	if battle == null or not battle.is_active():
+		return false
+	for ally in battle.allies:
+		if ally.hp > 0 and ally.cell == map.mentor_cell:
+			return true
+	return false
+
+
 func _open_professor() -> void:
-	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or not _turns.world.near_mentor() \
+	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or not _turns.world.near_mentor() or _mentor_in_npc_battle() \
 			or _door_strike_pending or _atlas_view.visible or _object_view.object != null:
 		return
 	_stop_rest()
@@ -1013,6 +1068,18 @@ func _route_to(cell: Vector2i) -> void:
 		return
 	_stop_rest()
 	_cancel_route()
+	var active_battle: NpcBattle = world.map.npc_battle
+	var occupant := world.enemy_at(cell)
+	var seen_battle := active_battle != null and active_battle.is_active() and _route_can_see(world, cell)
+	if seen_battle:
+		var combatant := (occupant != null and active_battle.opponents.has(occupant)) or (
+			cell == world.map.mentor_cell and _mentor_in_npc_battle())
+		if combatant and _turns.can_join_npc_battle():
+			_offer_npc_join()
+			return
+		elif combatant:
+			_show_toast("Здесь идёт бой. Подойдите ближе.")
+			return
 	if world.map.medkits.has(cell) and (world.player.cell == cell or DungeonMap.DIRECTIONS.has(cell - world.player.cell)):
 		_use_field_medkit(cell)
 		return
@@ -1487,10 +1554,12 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		_kit_pickup_button.visible = kit and not crossing and not _turns.resting
 		_object_button.text = "Аптечка" if kit else "Осмотреть"
 		_object_button.tooltip_text = "Использовать аптечку" if kit else adjacent.display_name() if adjacent != null else ""
-		var mentor := _turns.phase == TurnSystem.Phase.PLAYER and world.near_mentor() and not _door_strike_pending
-		_professor_button.visible = mentor and not crossing
-		_door_actions.visible = (door != null or adjacent != null or crossing or mentor or kit) and not _turns.resting
-		_context.visible = _door_actions.visible and not _stats_panel.visible
+		var mentor := _turns.phase == TurnSystem.Phase.PLAYER and world.near_mentor() and not _door_strike_pending and not _mentor_in_npc_battle()
+		var joins_battle: bool = not _door_strike_pending and not _turns.resting and _turns.can_join_npc_battle()
+		_npc_join_button.visible = joins_battle
+		_professor_button.visible = mentor and not crossing and not joins_battle
+		_door_actions.visible = (door != null or adjacent != null or crossing or (mentor and not joins_battle) or kit) and not _turns.resting
+		_context.visible = (_door_actions.visible or joins_battle) and not _stats_panel.visible
 		_field_footer.visible = not _stats_panel.visible and not _inventory_panel.is_open()
 		if crossing:
 			_status.text = "Открытый проход в соседний сектор"
@@ -1510,6 +1579,8 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 			_door_main_button.hide()
 			_door_break_button.hide()
 			_status.text = "Профессор Жульбэн" if mentor else "Полевая аптечка" if kit else adjacent.display_name() if adjacent != null else ""
+		if joins_battle:
+			_status.text = "Стычка рядом · ход %d" % maxi(1, world.map.npc_battle.elapsed_turns)
 	if _turns.phase == TurnSystem.Phase.COMBAT and not _door_strike_pending:
 		_battle.present(_turns.combat, player, _feedback)
 	else:
@@ -1558,6 +1629,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif key.keycode == KEY_ESCAPE and _turns.resting:
 		_stop_rest()
+		get_viewport().set_input_as_handled()
+	elif key.physical_keycode == KEY_E and not key.echo and _npc_join_button.visible:
+		_offer_npc_join()
 		get_viewport().set_input_as_handled()
 	elif key.physical_keycode == KEY_E and not key.echo and _turns.world.map.nearby_medkit(_turns.world.player.cell) != WorldState.NO_EXIT:
 		_open_nearby_object()

@@ -1295,10 +1295,13 @@ func _present_exchange() -> void:
 			"blockade":
 				await _play_blockade()
 			"reassemble":
-				_status.text = "ТАРАН СОРВАН"
+				_status.text = "ЩИТОНОСЕЦ СОБИРАЕТСЯ"
 				await get_tree().create_timer(0.16).timeout
 			"spell":
-				await _play_spell(entry)
+				if actor == "ally":
+					await _play_friendly_spell(entry)
+				else:
+					await _play_spell(entry)
 			"fizzle":
 				await _play_fizzle()
 			"pass":
@@ -1306,7 +1309,10 @@ func _present_exchange() -> void:
 				_float_feedback("Время вышло", PLAYER_X, GOLD)
 				await get_tree().create_timer(0.23).timeout
 			"guard", "heal", "rest", "charge":
-				await _play_support(entry)
+				if actor == "ally":
+					await _play_friendly_support(entry)
+				else:
+					await _play_support(entry)
 	if token != _session:
 		return
 	if _duel.phase != ProfessorDuel.Phase.REACTION and _focus_strength > 0.04:
@@ -1378,13 +1384,74 @@ func _on_friendly_book(kind: StringName) -> void:
 	var damage := int(entry.get("damage", 0))
 	var blocked: bool = entry.get("outcome") == "block"
 	var fx := &"block" if blocked else &"book"
-	_accent(point, Vector2.RIGHT, fx, 1.05)
-	_kick(Vector2.RIGHT, 0.55 if damage > 0 else 0.35)
+	var charged := bool(entry.get("charged", false))
+	_accent(point, Vector2.RIGHT, fx, 1.35 if charged else 1.05)
+	_kick(Vector2.RIGHT, 0.75 if charged and damage > 0 else (0.55 if damage > 0 else 0.35))
 	_float_feedback("Блок" if blocked else ("−%d" % damage if damage > 0 else "Уворот"), _stage_uv(point).x, BLUE)
 	if damage > 0:
 		_change_visible_hp("professor", -damage)
 		_skeleton.play(&"hurt" if bool(entry.get("target_alive", true)) else &"down")
 		_body_recoil("professor", Vector2.RIGHT, &"physical", 1.0)
+
+
+func _play_friendly_spell(entry: Dictionary) -> void:
+	var index := BattleInitiative.friendly_index(int(entry["source_slot"]))
+	if index < 0 or index >= _friendly_hp.size() or not _friendly_rigs[index].visible:
+		return
+	var rig := _friendly_rigs[index]
+	var target := _professor_contact()
+	var damage := int(entry.get("damage", 0))
+	_status.text = "ЖУЛЬБЭН · ИСЧИСЛЕНИЕ"
+	_focus(_friendly_center(index), 0.43)
+	rig.play(&"cast")
+	await rig.force_released
+	var origin := rig.get_transform() * (rig.release_origin() - rig.position)
+	var direction := origin.direction_to(target)
+	_projectile.set_rally_depth(0)
+	_projectile.appear(origin, origin, 1.03)
+	_accent(origin, direction, &"launch", 1.08)
+	_kick(-direction, 0.51)
+	var shot := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	shot.tween_method(func(t: float) -> void:
+		var point := origin.lerp(target, t)
+		_projectile.appear(origin, point, 1.03)
+		_focus(point.lerp(target, 0.20), lerpf(0.42, 0.76, t))
+	, 0.0, 1.0, 0.28)
+	await shot.finished
+	_status.text = "БЛОКАДА СОРВАНА" if bool(entry.get("interrupted", false)) else "ИСЧИСЛЕНИЕ · ПОПАДАНИЕ"
+	_projectile.burst(target, false)
+	_accent(target, direction, &"force", 1.10)
+	_change_visible_hp("professor", -damage)
+	_float_feedback("−%d" % damage, PROFESSOR_X, BLUE)
+	if bool(entry.get("interrupted", false)):
+		_float_feedback("Блокада сорвана", PROFESSOR_X, BLUE)
+	_skeleton.shatter(direction, bool(entry.get("target_alive", true)))
+	await get_tree().create_timer(0.038).timeout
+	_kick(direction, 0.97)
+	await _skeleton.shatter_finished
+	await _ease_focus(_stage.size * 0.5, 0.0, 0.21)
+
+
+func _play_friendly_support(entry: Dictionary) -> void:
+	var index := BattleInitiative.friendly_index(int(entry["source_slot"]))
+	if index < 0 or index >= _friendly_hp.size() or not _friendly_rigs[index].visible:
+		return
+	var kind := str(entry["kind"])
+	var rig := _friendly_rigs[index]
+	var amount := int(entry.get("amount", 0))
+	var hp_after: Array = entry.get("friendly_hp", [])
+	if index < hp_after.size():
+		_friendly_hp[index] = int(hp_after[index])
+		_refresh_friendly_badges()
+	var words := {"guard":"Защита", "charge":"Готовит удар", "heal":"+%d здоровья" % amount, "rest":"Передышка"}
+	var brush := {"guard":&"block", "charge":&"cast", "heal":&"counter", "rest":&"breath"}
+	var label: String = words[kind]
+	_status.text = "ЖУЛЬБЭН · " + label.to_upper()
+	rig.play(StringName(kind))
+	var point := _friendly_point(index)
+	_accent(point, Vector2.UP, brush[kind], 0.84)
+	_float_feedback(label, 0.0, BLUE, point)
+	await get_tree().create_timer(0.29 if kind == "charge" else 0.23).timeout
 
 
 func _play_physical(entry: Dictionary) -> void:
@@ -1488,7 +1555,7 @@ func _friendly_hit(index: int, entry: Dictionary) -> void:
 	_friendly_hp[index] = int(hp_after[index]) if index < hp_after.size() else maxi(0, _friendly_hp[index] - damage)
 	var down := _friendly_hp[index] <= 0
 	_refresh_friendly_badges()
-	_float_feedback(("Отступает" if down else ("−%d" % damage if damage > 0 else "Уворот")), _stage_uv(point).x, BLUE)
+	_float_feedback(("Отступает" if down else ("−%d" % damage if damage > 0 else "Уворот")), 0.0, BLUE, point)
 	if damage <= 0:
 		rig.play(&"dodge")
 		return
@@ -1947,7 +2014,7 @@ func _reset_visuals() -> void:
 	_apply_camera(0.0)
 
 
-func _float_feedback(caption: String, anchor: float, color: Color) -> void:
+func _float_feedback(caption: String, anchor: float, color: Color, world_pin := Vector2.INF) -> void:
 	if caption.is_empty():
 		return
 	var marker := DungeonStyle.label(caption, roundi(22.0 * _chrome_scale), color, true)
@@ -1962,7 +2029,8 @@ func _float_feedback(caption: String, anchor: float, color: Color) -> void:
 		head_y = _skeleton.position.y + _skeleton.size.y * 0.14
 	if _is_group():
 		anchor = _shadow_home.x / maxf(1.0, _stage.size.x) if anchor == PLAYER_X else (_skeleton.position.x + _skeleton.pose_origin().x) / maxf(1.0, _stage.size.x)
-	var screen_pin := _scene.position + _scene.scale * Vector2(_stage.size.x * anchor, head_y)
+	var pin := Vector2(_stage.size.x * anchor, head_y) if world_pin == Vector2.INF else world_pin
+	var screen_pin := _scene.position + _scene.scale * pin
 	var start_x := clampf(screen_pin.x - marker.size.x * 0.5, 6.0, _stage.size.x - marker.size.x - 6.0)
 	var start_y := clampf(screen_pin.y - marker.size.y - 8.0, 27.0, _stage.size.y * 0.6)
 	# If two events concern the same fighter, stagger them without cancelling either tween.

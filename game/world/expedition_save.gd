@@ -94,7 +94,8 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 			"swing": door.swing_direction})
 	var foes: Array[Dictionary] = []
 	for enemy in enemies:
-		var data := {"cell": enemy.cell, "elite": enemy.elite, "field_step_remainder": enemy.field_step_remainder}
+		var data := {"cell": enemy.cell, "elite": enemy.elite, "field_step_remainder": enemy.field_step_remainder,
+			"field_battle_stamina": enemy.field_battle_stamina}
 		if enemy.patrol_id > 0 or enemy.patrol_heading != Vector2i.ZERO or enemy.patrol_memory > 0:
 			data["patrol"] = [enemy.patrol_id, enemy.patrol_leader, enemy.patrol_heading,
 				enemy.patrol_target, enemy.patrol_memory]
@@ -104,7 +105,9 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 	return {
 		"size": map.size, "tiles": map.tiles, "start": map.start,
 		"biome": map.biome, "rooms": map.rooms, "spawns": map.enemy_spawns, "mentor_cell": map.mentor_cell,
-		"mentor_battle_hp": map.mentor_battle_hp,
+		"mentor_battle_hp": map.mentor_battle_hp, "mentor_battle_stamina": map.mentor_battle_stamina,
+		"npc_battle": map.npc_battle.encode(enemies) if map.npc_battle != null else {},
+		"npc_battle_cooldown": map.npc_battle_cooldown,
 		"room_types": map.room_types, "room_bounds": map.room_bounds,
 		"room_at": map.room_at, "room_index_at": map.room_index_at,
 		"motifs": map.room_floor_motifs, "features": map.features,
@@ -198,6 +201,9 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 		var mentor_hp: Variant = data.get("mentor_battle_hp", -1)
 		if mentor_hp is int:
 			map.mentor_battle_hp = clampi(mentor_hp, -1, FieldEncounter.MENTOR_MAX_HP)
+		var mentor_energy: Variant = data.get("mentor_battle_stamina", -1)
+		if mentor_energy is int:
+			map.mentor_battle_stamina = clampi(mentor_energy, -1, 15)
 	var kits: Variant = data.get("medkits", [])
 	if not _array_of(kits, TYPE_VECTOR2I) or kits.size() > map.tiles.size():
 		return {}
@@ -223,6 +229,8 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 			enemy.set(field, foe[field])
 		var remainder: Variant = foe.get("field_step_remainder", 0)
 		enemy.field_step_remainder = clampi(remainder, 0, EnemyState.FIELD_STEP_UNIT - 1) if remainder is int else 0
+		var stamina: Variant = foe.get("field_battle_stamina", -1)
+		enemy.field_battle_stamina = clampi(stamina, -1, enemy.field_stamina_max()) if stamina is int else -1
 		var patrol: Variant = foe.get("patrol")
 		if patrol is Array and patrol.size() == 5 and patrol[0] is int and patrol[1] is bool \
 				and patrol[2] is Vector2i and patrol[3] is Vector2i and patrol[4] is int:
@@ -232,6 +240,9 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 			enemy.patrol_target = patrol[3] if map.is_floor(patrol[3]) else Vector2i(-1, -1)
 			enemy.patrol_memory = clampi(patrol[4], 0, SkeletonPatrols.MEMORY_TURNS) if map.is_floor(enemy.patrol_target) else 0
 		enemies.append(enemy)
+	map.npc_battle = NpcBattle.decode(data.get("npc_battle"), enemies, map)
+	var cooldown: Variant = data.get("npc_battle_cooldown", 0)
+	map.npc_battle_cooldown = clampi(cooldown, 0, NpcBattle.MAX_TURNS) if cooldown is int else 0
 	return {"map": map, "enemies": enemies}
 
 

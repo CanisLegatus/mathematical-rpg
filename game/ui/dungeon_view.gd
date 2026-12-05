@@ -45,6 +45,10 @@ var _accent: Texture2D
 var _edges := FieldEdges.new()
 var _actors := Node2D.new()
 var _combat_routes := FieldEncounterRoutes.new()
+var _npc_battle_fx := NpcBattleFx.new()
+var _last_npc_battle: NpcBattle
+var _last_npc_exchange: Array = []
+var _npc_camera_bias := Vector2.ZERO
 var _field_approach: Tween
 var _gates := Node2D.new()
 var _door_layer := Node2D.new()
@@ -129,6 +133,7 @@ func _ready() -> void:
 	_viewport.add_child(_door_layer)
 	_viewport.add_child(_combat_routes)
 	_viewport.add_child(_actors)
+	_viewport.add_child(_npc_battle_fx)
 	_viewport.add_child(_fog)
 	_viewport.add_child(_camera)
 	_camera.set_raster_scale(RASTER)
@@ -252,6 +257,76 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 			for x in range(area.position.x, area.end.x):
 				seen = seen or _fog.sees(Vector2i(x, y))
 		effect.visible = seen
+	_refresh_npc_battle(world, rebuilt)
+
+
+func _refresh_npc_battle(world: WorldState, rebuilt: bool) -> void:
+	var battle := world.map.npc_battle
+	if battle == null:
+		if _last_npc_battle != null:
+			_npc_battle_fx.clear()
+		_last_npc_battle = null
+		_last_npc_exchange = []
+		return
+
+	var markers: Array[Vector2] = []
+	if battle.is_active():
+		# One crossed-swords badge marks the nearby visible clash. An unseen
+		# combatant can never change the placement of that badge.
+		for friendly: BattleAlly in battle.allies:
+			if friendly.hp <= 0 or not _fog.sees(friendly.cell):
+				continue
+			var nearest: EnemyState = null
+			var distance := 4
+			for enemy: EnemyState in battle.opponents:
+				var adjacent := (friendly.cell - enemy.cell).length_squared()
+				if enemy.hp > 0 and _fog.sees(enemy.cell) and adjacent <= 2 and adjacent < distance:
+					nearest = enemy
+					distance = adjacent
+			if nearest != null:
+				markers.append(_tile_position(friendly.cell).lerp(_tile_position(nearest.cell), 0.5))
+	_npc_battle_fx.set_markers(markers)
+	if battle == _last_npc_battle and is_same(battle.last_exchange, _last_npc_exchange):
+		return
+	_last_npc_battle = battle
+	_last_npc_exchange = battle.last_exchange
+	# Loading a saved sector can restore the icon, never a cached last hit.
+	if rebuilt:
+		return
+	var effects: Array[Dictionary] = []
+	for entry: Dictionary in battle.last_exchange:
+		var source_cell: Vector2i = entry.get("source_cell", entry["from"])
+		var target_cell: Vector2i = entry.get("target_cell", entry["to"])
+		if not _fog.sees(source_cell) or not _fog.sees(target_cell):
+			continue
+		var source_sprite := _npc_battle_sprite(entry["source"])
+		var target_sprite := _npc_battle_sprite(entry["target"])
+		if source_sprite == null or target_sprite == null or source_sprite == target_sprite:
+			continue
+		effects.append({
+			"source_cell": source_cell, "target_cell": target_cell,
+			"source_sprite": source_sprite, "target_sprite": target_sprite,
+			"from": _tile_position(source_cell), "to": _tile_position(target_cell),
+			"kind": entry.get("kind", "hit"),
+			"out": bool(entry.get("out", not (entry["target"].hp > 0))),
+			"magic": bool(entry.get("magic", false)),
+			"step": battle.elapsed_turns,
+		})
+	_npc_battle_fx.play_exchange(effects, _fog.sees)
+
+
+func _npc_battle_sprite(actor: Variant) -> Sprite2D:
+	if actor is EnemyState:
+		return _sprite_by_foe.get(actor)
+	if actor is BattleAlly:
+		return _residents.get_node_or_null("ProfessorZhulben") as Sprite2D
+	return null
+
+
+func _clear_npc_battle_camera() -> void:
+	if _npc_camera_bias != Vector2.ZERO:
+		_camera.offset -= _npc_camera_bias
+		_npc_camera_bias = Vector2.ZERO
 
 
 func _refresh_medkits(map: DungeonMap, rebuilt: bool) -> void:
@@ -274,6 +349,8 @@ func _refresh_medkits(map: DungeonMap, rebuilt: bool) -> void:
 
 
 func animate_field_encounter(encounter: FieldEncounter, world: WorldState) -> Signal:
+	_clear_npc_battle_camera()
+	_npc_battle_fx.clear()
 	var focus := _tile_position(encounter.hero_cell).lerp(_tile_position(encounter.leader.cell), 0.37)
 	_camera.begin_standoff(focus)
 	var ribbons: Array[PackedVector2Array] = []
@@ -356,6 +433,7 @@ func animate_field_escape(path: Array[Vector2i]) -> Signal:
 
 
 func frame_inventory_window(window_height: float) -> void:
+	_clear_npc_battle_camera()
 	if _inventory_lens != null and _inventory_lens.is_running():
 		_inventory_lens.kill()
 	if window_height <= 0.0:
@@ -404,6 +482,7 @@ func _walk_frames(idle: Texture2D, left_path: String, right_path: String) -> Arr
 
 
 func _process(delta: float) -> void:
+	_clear_npc_battle_camera()
 	if _kick_time > 0.0:
 		_kick_time = maxf(0.0, _kick_time - delta)
 		if _kick_time > 0.0:
@@ -430,6 +509,12 @@ func _process(delta: float) -> void:
 	_marker.position = _hero.position
 	_camera.track_player(_hero.position)
 	_mist.track(_hero.position)
+	if _kick_time <= 0.0 and not _inventory_camera and not _mentor_approaching and is_visible_in_tree() and not _npc_battle_fx.shake.is_zero_approx():
+		var contact := _npc_battle_fx.contact_point()
+		var screen := _tiles.get_canvas_transform() * contact
+		if _viewport.get_visible_rect().has_point(screen):
+			_npc_camera_bias = _npc_battle_fx.shake * RASTER / _camera.zoom.x
+			_camera.offset += _npc_camera_bias
 
 
 func hero_visual_position() -> Vector2:
@@ -585,6 +670,10 @@ func _region(atlas: Texture2D, col: int, row: int, square: int) -> AtlasTexture:
 
 
 func _rebuild(world: WorldState) -> void:
+	_clear_npc_battle_camera()
+	_npc_battle_fx.clear()
+	_last_npc_battle = null
+	_last_npc_exchange = []
 	_last_map = world.map
 	_tiles.clear()
 	_motifs.clear()
@@ -783,6 +872,7 @@ func _wind_up_strike(away: Vector2, cell: Vector2i) -> void:
 
 
 func _impact_recoil(away: Vector2) -> void:
+	_clear_npc_battle_camera()
 	if _reveal_at_impact != null:
 		_refresh_visibility(_reveal_at_impact)
 		_reveal_at_impact = null

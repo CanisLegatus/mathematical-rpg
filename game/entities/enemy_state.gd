@@ -18,6 +18,7 @@ var patrol_heading := Vector2i.ZERO
 var patrol_target := Vector2i(-1, -1)
 var patrol_memory := 0
 var field_step_remainder := 0
+var field_battle_stamina := -1
 var field_step_origin: Vector2i
 var field_step_path: Array[Vector2i] = []
 
@@ -52,3 +53,7 @@ func move_on_field(destination: Vector2i) -> void:
 	if destination != cell:
 		field_step_path.append(destination)
 		cell = destination
+
+
+func field_stamina_max() -> int:
+	return clampi(14 + int(elite) * 3 + maxi(0, level - 1), 14, 24)
