@@ -20,7 +20,8 @@ const MAGIC_COLOR := Color("#78bdf5")
 const URGENT := Color("#ff775c")
 const FAST_FLIGHT := 0.19
 const SLOW_IN := 0.16
-const ZOOM_OUT := 0.33
+const ZOOM_OUT := 0.39
+const DAMAGE_LENS: Shader = preload("res://game/ui/professor_damage_lens.gdshader")
 enum Shot { NONE, WINDUP, SLOW, FINISH, RECOVER }
 
 var _duel: ProfessorDuel
@@ -29,6 +30,16 @@ var _stage: Control
 var _scene: Control
 var _projectile: ProfessorProjectile
 var _zoom_veil: ColorRect
+var _vision: ColorRect
+var _accents: ProfessorCombatImpact
+var _angle_age := 10.0
+var _kick_power := 0.0
+var _kick_direction := Vector2.RIGHT
+var _vision_age := 10.0
+var _vision_power := 0.0
+var _vision_direction := Vector2.LEFT
+var _focus_strength := 0.0
+var _focus_point := Vector2.ZERO
 var _shot := Shot.NONE
 var _shot_age := 0.0
 var _shot_progress := 0.0
@@ -232,6 +243,9 @@ func _build_stage() -> void:
 	_projectile = ProfessorProjectile.new()
 	_scene.add_child(_projectile)
 	_projectile.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_accents = ProfessorCombatImpact.new()
+	_scene.add_child(_accents)
+	_accents.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_feedback = Control.new()
 	_feedback.mouse_filter = MOUSE_FILTER_IGNORE
 	_scene.add_child(_feedback)
@@ -253,6 +267,13 @@ void fragment() {
 	var veil_material := ShaderMaterial.new()
 	veil_material.shader = veil_shader
 	_zoom_veil.material = veil_material
+	_vision = DungeonStyle.shade(Color.WHITE)
+	_stage.add_child(_vision)
+	_vision.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	var vision_material := ShaderMaterial.new()
+	vision_material.shader = DAMAGE_LENS
+	_vision.material = vision_material
+	_vision.hide()
 	_stage.resized.connect(_layout_stage)
 	_layout_stage()
 
@@ -420,6 +441,7 @@ func present(duel: ProfessorDuel) -> void:
 	_answer.clear()
 	_clear_feedback()
 	_reset_shot()
+	_reset_impact()
 	_held = &""
 	show()
 	_update()
@@ -509,6 +531,9 @@ func _is_finished() -> bool:
 func _action(action: int) -> void:
 	if _duel == null or _playing or not _duel.choose(action):
 		return
+	# A small anticipatory jolt on each accepted move; contact adds its own directional recoil.
+	var anticipation := Vector2.RIGHT if action in [ProfessorDuel.Action.STRIKE, ProfessorDuel.Action.CAST] else Vector2.LEFT
+	_kick(anticipation, 0.17)
 	if _duel.phase != ProfessorDuel.Phase.QUESTION:
 		_play_exchange()
 		return
@@ -598,11 +623,13 @@ func _finish_question() -> void:
 
 
 func _force_released(state: StringName) -> void:
+	_accent(_muzzle(), Vector2.LEFT, &"cast", 0.53 if state == &"weak_cast" else 0.75)
+	_kick(Vector2.LEFT, 0.27)
 	if _shot == Shot.WINDUP:
 		_shot = Shot.SLOW
 		_shot_age = 0.0
 		_shot_progress = 0.08
-		_render_shot(0.0, 0.0)
+		_render_shot(0.0)
 		_begin_deadline()
 		_update()
 		_focus_answer()
@@ -634,12 +661,12 @@ func _process(delta: float) -> void:
 		Shot.SLOW:
 			var real_fraction := clampf(1.0 - float(_deadline_ms - now) / maxf(1.0, _duel.question_duration_ms), 0.0, 1.0)
 			_shot_progress = lerpf(0.08, 0.31, smoothstep(0.0, 1.0, _shot_age / SLOW_IN)) + 0.43 * real_fraction
-			_render_shot(smoothstep(0.0, 1.0, _shot_age / SLOW_IN), 0.0)
+			_render_shot(smoothstep(0.0, 1.0, _shot_age / SLOW_IN))
 		Shot.FINISH:
 			var duration := FAST_FLIGHT if _shot_result else 0.14
 			var speed := clampf(_shot_age / duration, 0.0, 1.0)
 			_shot_progress = lerpf(_shot_start, _shot_end, speed * speed)
-			_render_shot(1.0, 0.0)
+			_render_shot(1.0)
 			if speed >= 1.0:
 				_arrival = true
 				_professor.manual_impact()
@@ -651,30 +678,72 @@ func _process(delta: float) -> void:
 				_status.add_theme_color_override("font_color", BLUE if _shot_result else URGENT)
 		Shot.RECOVER:
 			var decay := 1.0 - smoothstep(0.0, 1.0, _shot_age / ZOOM_OUT)
-			var shake := sin(_shot_age * 83.0) * exp(-16.0 * _shot_age) * (3.0 if _shot_result else 9.0)
-			_render_shot(decay, shake, false)
+			_render_shot(decay, false)
 			if _shot_age >= ZOOM_OUT:
 				_reset_shot(false)
 				_playing = false
 				_held = &""
 				_update()
 				_telegraph()
+	_apply_camera(delta)
 
 
-func _render_shot(tension: float, shake: float, show_projectile := true) -> void:
+func _render_shot(tension: float, show_projectile := true) -> void:
 	var hero_point := _hero_contact()
 	var bolt := _muzzle().lerp(hero_point, _shot_progress)
 	if show_projectile:
 		_projectile.appear(_muzzle(), bolt)
-	var zoom := 1.0 + tension * (0.50 if _stage.size.x < 450.0 else 0.62)
-	var focus := hero_point.lerp(bolt, 0.43)
-	var screen_focus := _stage.size * Vector2(0.47, 0.48)
-	var aim := screen_focus - focus * zoom
-	var target := aim.clamp(_stage.size * (1.0 - zoom), Vector2.ZERO)
-	_scene.scale = Vector2.ONE * zoom
-	_scene.position = target + Vector2(shake, shake * 0.42)
+	_focus_strength = tension
+	_focus_point = hero_point.lerp(bolt, 0.43)
 	_professor.modulate.a = 1.0 - smoothstep(0.16, 0.82, tension)
 	(_zoom_veil.material as ShaderMaterial).set_shader_parameter("tension", tension)
+
+
+func _accent(point: Vector2, incoming: Vector2, kind: StringName, strength: float = 1.0) -> void:
+	_accents.strike(point, incoming, kind, strength)
+
+
+func _kick(direction: Vector2, strength: float, damage_vision: float = 0.0) -> void:
+	var residual := _kick_power * exp(-13.0 * _angle_age)
+	_kick_power = clampf(maxf(strength, residual * 0.85), 0.0, 1.0)
+	_kick_direction = direction.normalized()
+	_angle_age = 0.0
+	if damage_vision > 0.0:
+		_vision_power = maxf(damage_vision, _vision_power * exp(-8.0 * _vision_age) * 0.5)
+		_vision_direction = _kick_direction
+		_vision_age = 0.0
+
+
+func _apply_camera(delta: float) -> void:
+	_angle_age += delta
+	_vision_age += delta
+	var kick := _kick_power * exp(-14.0 * _angle_age) if _angle_age < 0.55 else 0.0
+	var recoil := 25.0 * kick * (0.28 + cos(_angle_age * 53.0) * 0.72)
+	var drift := _kick_direction * recoil + _kick_direction.orthogonal() * sin(_angle_age * 66.0) * kick * 8.0
+	var follow := Vector2(0.47, 0.48)
+	var focus := _stage.size * follow if _focus_strength <= 0.001 else _focus_point
+	# A short punch zoom also gives the moving scene a little crop buffer.
+	var zoom := 1.0 + _focus_strength * (0.50 if _stage.size.x < 450.0 else 0.62) + kick * 0.10
+	var aim := _stage.size * follow - focus * zoom
+	var target := aim.clamp(_stage.size * (1.0 - zoom), Vector2.ZERO)
+	_scene.scale = Vector2.ONE * zoom
+	_scene.position = target + drift
+	var sight := _vision_power * exp(-5.3 * _vision_age) * smoothstep(0.0, 0.034, _vision_age)
+	_vision.visible = sight > 0.009
+	if _vision.visible:
+		var material := _vision.material as ShaderMaterial
+		material.set_shader_parameter("trauma", sight)
+		material.set_shader_parameter("direction", _vision_direction)
+
+
+func _reset_impact() -> void:
+	_kick_power = 0.0
+	_angle_age = 10.0
+	_vision_power = 0.0
+	_vision_age = 10.0
+	_vision.hide()
+	_accents.clear()
+	_apply_camera(0.0)
 
 
 func _reset_shot(clear_projectile := true) -> void:
@@ -684,7 +753,7 @@ func _reset_shot(clear_projectile := true) -> void:
 	_shot_age = 0.0
 	_shot_progress = 0.0
 	_professor.manual_force_impact = false
-	_render_shot(0.0, 0.0, false)
+	_render_shot(0.0, false)
 	if clear_projectile:
 		_projectile.clear()
 
@@ -735,8 +804,11 @@ func _play_exchange() -> void:
 			var motion := _player_motion(kind, event)
 			await motion.finished
 		elif kind == "rest":
-			_sync_resources(actor == "player")
-			_float_feedback("Передышка", PLAYER_X if actor == "player" else PROFESSOR_X, STAMINA_COLOR)
+			var by_player := actor == "player"
+			_sync_resources(by_player)
+			_accent(_hero_contact() if by_player else _professor_contact(), Vector2.UP, &"breath", 0.72)
+			_kick(Vector2.UP, 0.19)
+			_float_feedback("Передышка", PLAYER_X if by_player else PROFESSOR_X, STAMINA_COLOR)
 	if token != _session:
 		return
 	if not held_played and _held != &"idle":
@@ -757,17 +829,31 @@ func _hero_response(event: Dictionary) -> void:
 func _professor_impact(state: StringName) -> void:
 	if not _playing or not _stage.has_meta(&"hero_reaction"):
 		return
-	if state != &"book" and not _arrival:
-		_normal_flight = -1.0
-		_projectile.burst(_hero_contact(), false)
 	var response: Dictionary = _stage.get_meta(&"hero_reaction")
 	_stage.remove_meta(&"hero_reaction")
 	var damage: int = response["damage"]
 	var shift := -19.0 if response["force"] else -12.0
 	var outcome: String = response["outcome"]
-	if outcome in ["Разложено", "Блок"]:
-		var contact := _stage_uv(_hero_contact())
-		_combat_fx.fire(&"ward" if outcome == "Разложено" else &"shield", contact, contact)
+	var target := _hero_contact()
+	if state != &"book" and not _arrival:
+		_normal_flight = -1.0
+		_projectile.burst(target + Vector2(-4.0, 22.0) if outcome == "Уворот" else target, false)
+	match outcome:
+		"Разложено":
+			_accent(_muzzle().lerp(target, _shot_progress), Vector2.LEFT, &"counter")
+			_kick(Vector2.RIGHT, 0.71)
+		"Блок":
+			_accent(target, Vector2.LEFT, &"block")
+			_combat_fx.fire(&"shield", _stage_uv(target), _stage_uv(target))
+			_kick(Vector2.LEFT, 0.55, 0.27 if damage > 0 else 0.0)
+		"Уворот":
+			_accent(target + Vector2(-4.0, 14.0), Vector2.LEFT, &"dodge")
+			_kick(Vector2.DOWN, 0.31)
+		_:
+			var magic: bool = response["force"]
+			_accent(target, Vector2.LEFT, &"force" if magic else &"book")
+			_kick(Vector2(-1, 0.24), 1.0 if magic else 0.82, 1.0 if magic else 0.78)
+
 	var detail := "−%d" % damage if damage > 0 else ""
 	var caption := " · ".join(PackedStringArray([outcome, detail])) if not outcome.is_empty() and not detail.is_empty() else outcome + detail
 	_float_feedback(caption, PLAYER_X, GOLD if outcome == "Блок" else (Color("#f3af8c") if damage > 0 else BLUE))
@@ -793,6 +879,8 @@ func _player_motion(kind: String, event: Dictionary) -> Tween:
 	else:
 		_hero.modulate = Color("#aee7ff")
 		motion.tween_callback(func() -> void:
+			_accent(launch, Vector2.RIGHT, &"cast" if correct else &"fizzle", 0.83)
+			_kick(Vector2.RIGHT if correct else Vector2.UP, 0.31)
 			if correct:
 				_combat_fx.fire(&"weak" if kind == "weak_force" else &"force", _stage_uv(launch), _stage_uv(target))
 		)
@@ -801,6 +889,10 @@ func _player_motion(kind: String, event: Dictionary) -> Tween:
 		if melee:
 			var contact := _stage_uv(target)
 			_combat_fx.fire(&"slash", contact - Vector2(0.035, 0.02), contact + Vector2(0.01, 0.0))
+		if correct:
+			var flavor := (&"blade" if melee else &"force") if damage > 0 else &"miss"
+			_accent(target, Vector2.RIGHT, flavor, 0.85 if damage > 0 else 0.65)
+			_kick(Vector2.RIGHT, (0.68 if melee else 0.83) if damage > 0 else 0.28)
 		if damage > 0:
 			_set_meter(_right["hp"], _duel.professor_hp, _duel.professor_hp_max)
 			_professor.play(&"hurt")
@@ -852,6 +944,7 @@ func _leave() -> void:
 	_held = &""
 	_clear_feedback()
 	_reset_shot()
+	_reset_impact()
 	_professor.play(&"idle")
 	hide()
 	closed.emit()

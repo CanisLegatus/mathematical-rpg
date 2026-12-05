@@ -93,7 +93,9 @@ func _run() -> void:
 		"A correct answer visibly shatters the projectile before contact with no HP loss")
 	await _save_frame("06-razbito.png")
 	await _until(func() -> bool: return not arena._playing)
-	_check(arena._scene.scale.is_equal_approx(Vector2.ONE), "Camera returns to wide view after the impact")
+	_check(not arena._vision.visible, "Successful interception does not distort the hero's vision")
+	await _until(func() -> bool: return arena._scene.scale.is_equal_approx(Vector2.ONE))
+	_check(arena._scene.scale.is_equal_approx(Vector2.ONE), "Camera returns to wide view after its recoil settles")
 	arena._buttons[ProfessorDuel.Action.BLOCK].pressed.emit()
 	await _until(func() -> bool: return not arena._playing)
 	arena._buttons[ProfessorDuel.Action.COUNTER].pressed.emit()
@@ -104,8 +106,14 @@ func _run() -> void:
 	await _until(func() -> bool: return arena._shot == ProfessorArena.Shot.RECOVER)
 	_check(duel.player_hp < timeout_before and arena._shot_progress == 1.0 and duel.last_message.contains("Время"),
 		"An actual UI timeout hits the hero and gives the answer feedback")
+	await create_timer(0.065).timeout
+	_check(arena._vision.visible and arena._vision_power > 0.9 and arena._kick_power > 0.9,
+		"Direct force hit kicks the camera and applies strong vision blur")
 	await _save_frame("07-udar.png")
 	await _until(func() -> bool: return not arena._playing)
+	await _until(func() -> bool: return not arena._vision.visible)
+	_check(not arena._vision.visible and arena._scene.scale.is_equal_approx(Vector2.ONE),
+		"Vision clears and the camera settles without moving the HUD")
 	arena._exit.pressed.emit()
 	_check(not arena.visible and game._game.visible and game._dungeon_view._input_enabled,
 		"Leaving sparring restores field controls")
