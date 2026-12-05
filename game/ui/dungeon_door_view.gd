@@ -10,6 +10,8 @@ const ART_SIZE := 128
 const OPEN_ANGLE := PI * 0.48
 const SWING_SECONDS := 0.28
 const ART: Texture2D = preload("res://assets/rooms/dungeon-doors.png")
+const OPEN_SFX: AudioStream = preload("res://assets/sfx/door-open.wav")
+const CLOSE_SFX: AudioStream = preload("res://assets/sfx/door-close.wav")
 
 var _frame := Sprite2D.new()
 var _hinge := Node2D.new()
@@ -19,6 +21,7 @@ var _cell: Vector2i
 var _burst: DoorBurst
 var _transition: Tween
 var _lock_badge := Label.new()
+var _foley: AudioStreamPlayer
 var _state := -1
 
 
@@ -80,9 +83,20 @@ func sync(door: DungeonDoor, animate: bool = true, hit_direction := Vector2.ZERO
 		add_child(_burst)
 		winding_up.emit(flight.rotated(rotation))
 		return
+	if next == DungeonDoor.State.OPEN or before == DungeonDoor.State.OPEN:
+		_play_foley(OPEN_SFX if next == DungeonDoor.State.OPEN else CLOSE_SFX)
 	_transition = create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	var goal := opened_angle if next == DungeonDoor.State.OPEN else 0.0
 	_transition.tween_property(_hinge, "rotation", goal, SWING_SECONDS)
+
+
+func _play_foley(stream: AudioStream) -> void:
+	if _foley == null:
+		_foley = AudioStreamPlayer.new()
+		_foley.volume_db = -5.0
+		add_child(_foley)
+	_foley.stream = stream
+	_foley.play()
 
 
 static func _part(row: int, column: int) -> AtlasTexture:

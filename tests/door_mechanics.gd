@@ -23,6 +23,7 @@ func _run() -> void:
 	_test_locked()
 	_test_occupied()
 	_test_swing()
+	_test_foley()
 	_test_charge_engages_before_a_second_step()
 	_test_gateway_charge()
 	_test_persistence()
@@ -300,3 +301,31 @@ func _test_persistence() -> void:
 	invalid = ExpeditionSave.encode_local(map, world.enemies)
 	invalid["enemies"][0]["hp"] = 1
 	_check(ExpeditionSave.decode_local(invalid, REGULAR, ELITE, RULES).is_empty(), "Reject living foe occupying a closed door from corrupted save")
+
+
+func _test_foley() -> void:
+	var door := DungeonDoor.new(DOOR, Vector2i.RIGHT, DungeonDoor.State.CLOSED)
+	var view := DungeonDoorView.new()
+	root.add_child(view)
+	view.setup(door, RoomCatalog.Biome.STARTER, 128.0)
+	_check(view._foley == null, "Rebuilding a sector does not play an interaction sound")
+	view.sync(door)
+	_check(view._foley == null, "An unchanged door state stays silent")
+	door.state = DungeonDoor.State.OPEN
+	view.sync(door)
+	var player := view._foley
+	_check(player != null and player.stream == DungeonDoorView.OPEN_SFX and player.playing,
+		"Swinging the door open plays the hinge recording")
+	door.state = DungeonDoor.State.CLOSED
+	view.sync(door)
+	_check(player != null and player.stream == DungeonDoorView.CLOSE_SFX and player.playing,
+		"Swinging shut plays its own latch recording")
+	if player != null:
+		player.stop()
+	view.sync(door)
+	_check(player != null and not player.playing, "Refreshing the same state does not replay the latch")
+	door.state = DungeonDoor.State.BROKEN
+	view.sync(door, true, Vector2.RIGHT)
+	_check(view._burst != null and player != null and not player.playing,
+		"Breaking the door uses the existing burst, not opening or closing Foley")
+	view.free()

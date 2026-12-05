@@ -1,0 +1,11 @@
+Interaction sound effects
+
+door-open.wav and door-close.wav are trimmed and mixed from
+"Puerta de madera abriendo y cerrando" by Mariayolanda511 (CC0 1.0):
+https://freesound.org/people/Mariayolanda511/sounds/850566/
+
+medkit-use.wav combines a cut from "Tape Bandages Rip" by SecureSubset
+(CC0 1.0) with an original short confirmation cue:
+https://freesound.org/people/SecureSubset/sounds/800275/
+
+CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
