@@ -8,10 +8,14 @@ const BLOCKADE_EVERY := 3
 var enemy_state: EnemyState
 var _ordinary_since_charge := 0
 var _reassembling := false
+var opponents: Array[EnemyState] = []
+var selected_slot := 0
+var _active_slot := 0
+var _slots: Array[Dictionary] = []
 
 
 func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int = 1,
-		question_rank: int = 2, stamina_stat: int = 1) -> void:
+		question_rank: int = 2, stamina_stat: int = 1, allies: Array[EnemyState] = []) -> void:
 	super(player, seed, school_rank, question_rank, stamina_stat)
 	enemy_state = enemy
 	player_hp = clampi(player.hp, 0, player_hp_max)
@@ -25,12 +29,82 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 	professor_calc = 0
 	professor_calc_max = 0
 	last_message = "Щитоносец перехватывает меч."
+	opponents.append(enemy)
+	for ally: EnemyState in allies:
+		if opponents.size() < 3 and ally != null and ally.hp > 0 and not opponents.has(ally):
+			opponents.append(ally)
+	for foe: EnemyState in opponents:
+		_slots.append({"hp": foe.hp, "guard": false, "charge": false, "ordinary": 0, "rebuild": false})
+	if is_group():
+		last_message = "Три щитоносца преграждают проход." if opponents.size() == 3 else "Два щитоносца преграждают проход."
 	event_log.assign([last_message])
+
+
+func is_group() -> bool:
+	return opponents.size() > 1
+
+
+func hp_at(slot: int) -> int:
+	if slot == _active_slot:
+		return professor_hp
+	return int(_slots[slot]["hp"])
+
+
+func select_target(slot: int) -> bool:
+	if not is_group() or phase != Phase.CHOOSE or slot < 0 or slot >= opponents.size() or hp_at(slot) <= 0:
+		return false
+	selected_slot = slot
+	_load_slot(slot)
+	return true
+
+
+func _load_slot(slot: int) -> void:
+	if slot == _active_slot:
+		return
+	_slots[_active_slot] = {"hp": professor_hp, "guard": professor_guarding, "charge": professor_charged,
+		"ordinary": _ordinary_since_charge, "rebuild": _reassembling}
+	_active_slot = slot
+	var state := _slots[slot]
+	enemy_state = opponents[slot]
+	professor_hp = int(state["hp"])
+	professor_hp_max = enemy_state.max_hp
+	professor_guarding = bool(state["guard"])
+	professor_charged = bool(state["charge"])
+	_ordinary_since_charge = int(state["ordinary"])
+	_reassembling = bool(state["rebuild"])
+
+
+func _event(actor: String, kind: String, extra: Dictionary = {}) -> void:
+	if is_group():
+		extra = extra.duplicate()
+		extra["enemy_slot"] = _active_slot
+		extra["target_alive"] = professor_hp > 0
+	super(actor, kind, extra)
 
 
 func _enemy_turn(notes: Array[String]) -> void:
 	if _check_finished(notes):
 		return
+	if not is_group():
+		_perform_enemy_turn(notes)
+	else:
+		for slot in range(opponents.size()):
+			if player_hp <= 0:
+				break
+			if hp_at(slot) <= 0:
+				continue
+			_load_slot(slot)
+			_perform_enemy_turn(notes)
+		if hp_at(selected_slot) <= 0:
+			for slot in range(opponents.size()):
+				if hp_at(slot) > 0:
+					selected_slot = slot
+					break
+		_load_slot(selected_slot)
+	_finish_round(notes)
+
+
+func _perform_enemy_turn(notes: Array[String]) -> void:
 	if _reassembling:
 		_reassembling = false
 		_event("professor", "reassemble")
@@ -48,7 +122,6 @@ func _enemy_turn(notes: Array[String]) -> void:
 	else:
 		_ordinary_since_charge += 1
 		_enemy_weapon_attack(_normal_attack_kind(), notes)
-	_finish_round(notes)
 
 
 func _wants_blockade() -> bool:
@@ -117,6 +190,18 @@ func _spell_hit(source: String, notes: Array[String], timed_out := false) -> voi
 
 
 func _check_finished(notes: Array[String]) -> bool:
+	if is_group():
+		if player_hp <= 0:
+			phase = Phase.DEFEAT
+			notes.append("Щитоносцы одержали победу.")
+		else:
+			for slot in range(opponents.size()):
+				if hp_at(slot) > 0:
+					return false
+			phase = Phase.VICTORY
+			notes.append("Все щитоносцы повержены.")
+		player_guarding = false
+		return true
 	if professor_hp <= 0:
 		phase = Phase.VICTORY
 		notes.append("Кости щитоносца больше не собираются.")

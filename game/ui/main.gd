@@ -614,8 +614,9 @@ func _professor_return() -> void:
 	_professor_arena.hide()
 	_professor_dialogue.hide()
 	if _turns != null and _turns.skeleton_duel != null:
+		var group := _turns.skeleton_duel.is_group()
 		var gained := _turns.finish_skeleton_duel(Time.get_ticks_msec())
-		_feedback = "Скелет повержен · +%d опыта" % gained if gained > 0 else ""
+		_feedback = (("Щитоносцы повержены" if group else "Скелет повержен") + " · +%d опыта" % gained) if gained > 0 else ""
 		_refresh()
 		_show_toast(_feedback)
 		_queue_save()

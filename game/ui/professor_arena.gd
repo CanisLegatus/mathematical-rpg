@@ -87,6 +87,15 @@ var _result: Label
 var _exit: Button
 var _professor: ProfessorAnimator
 var _skeleton: ShieldSkeletonAnimator
+var _rigs: Array[ShieldSkeletonAnimator] = []
+var _rig_homes: Array[Vector2] = []
+var _display_slot := 0
+var _target_row: HBoxContainer
+var _target_buttons: Array[Button] = []
+var _target_badges: Array[Label] = []
+var _slot_hp: Array[int] = []
+var _slot_charge: Array[bool] = []
+var _slot_guard: Array[bool] = []
 var _skeleton_mode := false
 var _ram_motion: Tween
 var _hero: TextureRect
@@ -137,6 +146,19 @@ func _ready() -> void:
 	_root.add_child(fighters)
 	_left = _fighter(fighters, "Путник", Color("#7db7bc"))
 	_right = _fighter(fighters, "Профессор Жульбэн", Color("#d48466"))
+	_target_row = HBoxContainer.new()
+	_target_row.add_theme_constant_override("separation", 5)
+	_root.add_child(_target_row)
+	for slot in range(3):
+		var button := Button.new()
+		button.custom_minimum_size.y = 42.0
+		button.size_flags_horizontal = SIZE_EXPAND_FILL
+		button.add_theme_font_size_override("font_size", 13)
+		button.focus_mode = Control.FOCUS_NONE
+		button.pressed.connect(_pick_target.bind(slot))
+		_target_row.add_child(button)
+		_target_buttons.append(button)
+	_target_row.hide()
 
 	var body := HBoxContainer.new()
 	body.add_theme_constant_override("separation", 8)
@@ -150,6 +172,7 @@ func _ready() -> void:
 	_stage.size_flags_horizontal = SIZE_EXPAND_FILL
 	_stage.size_flags_vertical = SIZE_EXPAND_FILL
 	_stage.clip_contents = true
+	_stage.gui_input.connect(_pick_stage_target)
 	stage_panel.add_child(_stage)
 	stage_panel.size_flags_horizontal = SIZE_EXPAND_FILL
 	stage_panel.size_flags_vertical = SIZE_EXPAND_FILL
@@ -270,13 +293,25 @@ func _build_stage() -> void:
 	_professor.mouse_filter = MOUSE_FILTER_IGNORE
 	_scene.add_child(_professor)
 	_professor.impact.connect(_on_professor_book)
-	_skeleton = ShieldSkeletonAnimator.new()
-	_skeleton.mouse_filter = MOUSE_FILTER_IGNORE
-	_scene.add_child(_skeleton)
-	_skeleton.hide()
-	_skeleton.impact.connect(_on_skeleton_impact)
-	_skeleton.wall_impact.connect(_on_skeleton_bones_hit_wall)
-	_skeleton.reassembly_started.connect(_on_skeleton_reassembly_started)
+	for slot in range(3):
+		var rig := ShieldSkeletonAnimator.new()
+		rig.mouse_filter = MOUSE_FILTER_IGNORE
+		_scene.add_child(rig)
+		rig.hide()
+		rig.impact.connect(_on_skeleton_impact)
+		rig.wall_impact.connect(_on_skeleton_bones_hit_wall)
+		rig.reassembly_started.connect(_on_skeleton_reassembly_started)
+		_rigs.append(rig)
+		_rig_homes.append(Vector2.ZERO)
+	_skeleton = _rigs[0]
+	for slot in range(3):
+		var badge := DungeonStyle.label("%d" % (slot + 1), 16, GOLD, true)
+		badge.mouse_filter = MOUSE_FILTER_IGNORE
+		badge.add_theme_constant_override("outline_size", 7)
+		badge.add_theme_color_override("font_outline_color", Color("#18141e"))
+		_scene.add_child(badge)
+		badge.hide()
+		_target_badges.append(badge)
 	_combat_fx = ProfessorArenaFX.new()
 	_scene.add_child(_combat_fx)
 	_combat_fx.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -367,7 +402,10 @@ func _layout_stage() -> void:
 	var hero_ratio := _hero.texture.get_size().aspect()
 	_hero.size.y = minf(figure_height * 0.91, w * 0.35 / hero_ratio)
 	_hero.size.x = _hero.size.y * hero_ratio
-	var player_x := w * (0.25 if _skeleton_mode else PLAYER_X)
+	var group := _is_group()
+	if group:
+		figure_height = minf(figure_height * 0.68, w * 0.36)
+	var player_x := w * (0.17 if group else (0.25 if _skeleton_mode else PLAYER_X))
 	var professor_x := w * PROFESSOR_X
 	_hero_home = Vector2(player_x - _hero.size.x * 0.5, floor_y - _hero.size.y * 0.985)
 	_hero.position = _hero_home
@@ -376,14 +414,19 @@ func _layout_stage() -> void:
 	_professor_home = Vector2(professor_x - _professor.size.x * 0.54, floor_y - figure_height * 0.965)
 	_professor.position = _professor_home
 	_professor.pivot_offset = Vector2(_professor.size.x * 0.5, _professor.size.y * 0.9)
-	_skeleton.size = _professor.size
-	_skeleton.position = _professor_home
-	_skeleton.pivot_offset = _professor.pivot_offset
 	_shadow_home = Vector2(player_x, floor_y)
 	_player_shadow.position = _shadow_home
 	var target := _hero_contact()
 	_professor.book_advance = maxf(0.0, professor_x - target.x - 247.0 * _professor.pose_unit())
-	_skeleton.book_advance = maxf(0.0, professor_x - target.x - 36.0)
+	for slot in range(_rigs.size()):
+		var rig := _rigs[slot]
+		rig.size = Vector2(minf(w * 0.235, figure_height * 0.85), figure_height) if group else _professor.size
+		var anchor: float = w * [0.41, 0.63, 0.835][slot] if group else professor_x
+		var row_shift: float = h * [0.015, -0.10, -0.016][slot] if group else 0.0
+		_rig_homes[slot] = Vector2(anchor - rig.size.x * 0.57, floor_y - rig.size.y * 0.965 + row_shift) if group else _professor.position
+		rig.position = _rig_homes[slot]
+		rig.pivot_offset = Vector2(rig.size.x * 0.57, rig.size.y * 0.965)
+		rig.book_advance = maxf(0.0, anchor - target.x - 36.0)
 
 
 func _hero_contact() -> Vector2:
@@ -393,7 +436,7 @@ func _hero_contact() -> Vector2:
 
 func _professor_contact() -> Vector2:
 	if _skeleton_mode:
-		return _professor_home + _skeleton.body_contact()
+		return _skeleton.position + _skeleton.body_contact()
 	return _professor_home + _professor.pose_origin() + Vector2(-72.0, -241.0) * _professor.pose_unit()
 
 
@@ -518,6 +561,84 @@ static func skeleton_backdrop(map: DungeonMap, cell: Vector2i) -> SkeletonBackdr
 	return SkeletonBackdrop.CRYPT
 
 
+func _is_group() -> bool:
+	return _duel is ShieldSkeletonDuel and (_duel as ShieldSkeletonDuel).is_group()
+
+
+func _pick_stage_target(event: InputEvent) -> void:
+	if _playing or not _is_group() or _duel.phase != ProfessorDuel.Phase.CHOOSE:
+		return
+	var pointer := Vector2.ZERO
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		pointer = event.position
+	elif event is InputEventScreenTouch and event.pressed:
+		pointer = event.position
+	else:
+		return
+	var local_point := (pointer - _scene.position) / _scene.scale
+	var closest := -1
+	var distance := INF
+	for slot in range(_slot_hp.size()):
+		if _slot_hp[slot] <= 0:
+			continue
+		var rig := _rigs[slot]
+		var hitbox := Rect2(rig.position, rig.size)
+		if hitbox.has_point(local_point):
+			var candidate := absf(rig.position.x + rig.pose_origin().x - local_point.x)
+			if candidate < distance:
+				distance = candidate
+				closest = slot
+	if closest >= 0:
+		_pick_target(closest)
+		_stage.accept_event()
+
+
+func _pick_target(slot: int) -> void:
+	if _playing or not _is_group() or not (_duel as ShieldSkeletonDuel).select_target(slot):
+		return
+	_show_slot(slot)
+	_update()
+
+
+func _show_slot(slot: int) -> void:
+	_display_slot = slot
+	_skeleton = _rigs[slot]
+	if _is_group():
+		(_right["name"] as Label).text = "Щитоносец %d" % (slot + 1)
+		var hp := _slot_hp[slot]
+		var maximum := (_duel as ShieldSkeletonDuel).opponents[slot].max_hp
+		_set_meter(_right["hp"], hp, maximum)
+
+
+func _refresh_targets() -> void:
+	var group := _is_group()
+	_target_row.visible = group
+	for slot in range(_rigs.size()):
+		var show_slot := group and slot < _slot_hp.size()
+		var button := _target_buttons[slot]
+		button.visible = show_slot
+		_target_badges[slot].visible = show_slot and _slot_hp[slot] > 0
+		if not show_slot:
+			continue
+		var hp := _slot_hp[slot]
+		var selected := _display_slot == slot
+		var threat := _slot_charge[slot]
+		var icon := "!" if threat else ("◆" if selected else "·")
+		var text := "%s %d · %d HP" % [icon, slot + 1, hp] if hp > 0 else "%d · пал" % (slot + 1)
+		# Keep the roster truthful while the timeline plays, not just at round end.
+		button.text = text
+		button.tooltip_text = "Готовит таран" if threat else ("Под щитом" if _slot_guard[slot] else "Выбрать цель")
+		button.disabled = _playing or _duel.phase != ProfessorDuel.Phase.CHOOSE or hp <= 0
+		var edge := Color("#d98568") if threat else (GOLD if selected else EDGE)
+		var style := _panel(Color("#39303b") if selected else Color("#211d27"), edge, 2 if selected or threat else 1)
+		button.add_theme_stylebox_override("normal", style)
+		button.add_theme_stylebox_override("disabled", style)
+		button.add_theme_color_override("font_disabled_color", edge if hp > 0 else MUTED)
+		var badge := _target_badges[slot]
+		badge.text = ("! " if threat else "") + str(slot + 1)
+		badge.add_theme_color_override("font_color", edge if selected or threat else Color("#d8cbb5"))
+
+
 func present(duel: ProfessorDuel, backdrop := SkeletonBackdrop.CRYPT) -> void:
 	_session += 1
 	_playing = false
@@ -525,7 +646,18 @@ func present(duel: ProfessorDuel, backdrop := SkeletonBackdrop.CRYPT) -> void:
 	_skeleton_mode = duel is ShieldSkeletonDuel
 	var artwork_path: String = SKELETON_BACKDROPS[backdrop] if _skeleton_mode else BG
 	_artwork.texture = _load_art(artwork_path, BG)
-	_skeleton.visible = _skeleton_mode
+	_display_slot = 0
+	_skeleton = _rigs[0]
+	_slot_hp.clear()
+	_slot_charge.clear()
+	_slot_guard.clear()
+	if _is_group():
+		for foe: EnemyState in (duel as ShieldSkeletonDuel).opponents:
+			_slot_hp.append(foe.hp)
+			_slot_charge.append(false)
+			_slot_guard.append(false)
+	for slot in range(_rigs.size()):
+		_rigs[slot].visible = _skeleton_mode and (slot == 0 or slot < _slot_hp.size())
 	_professor.visible = not _skeleton_mode
 	_venue.text = "ПОДЗЕМЕЛЬЕ" if _skeleton_mode else "СТАРАЯ ЗАСТАВА"
 	_nameplate.text = "БОЙ" if _skeleton_mode else "СПАРРИНГ"
@@ -537,7 +669,12 @@ func present(duel: ProfessorDuel, backdrop := SkeletonBackdrop.CRYPT) -> void:
 	_reset_visuals()
 	_shown_events.clear()
 	_hud_phase = ""
-	_upper_result = "Щитоносец преграждает проход." if _skeleton_mode else OPENING
+	_upper_result = duel.last_message if _skeleton_mode else OPENING
+	if _is_group():
+		_show_slot(0)
+		(_right["stamina"]["row"] as Control).hide()
+	else:
+		(_right["stamina"]["row"] as Control).show()
 	show()
 	_update()
 	if _duel.phase == ProfessorDuel.Phase.CHOOSE:
@@ -553,6 +690,7 @@ func _update() -> void:
 	var ended := _is_finished() and not _playing
 	var composing := question or reacting or (_playing and _question_box.visible)
 	_status.text = _status_text()
+	_refresh_targets()
 	_status.add_theme_color_override("font_color", BLUE if question or reacting else GOLD)
 	if not _playing:
 		_round.text = "РАУНД %02d" % _duel.round_number
@@ -583,7 +721,7 @@ func _update() -> void:
 	_exit.text = ("Продолжить" if ended else "") if _skeleton_mode else ("Вернуться к заставе" if ended else "Остановить спарринг")
 	_exit.disabled = _playing
 	_exit.visible = not composing and (ended or not _skeleton_mode)
-	if choosing:
+	if choosing and not _is_group():
 		if _duel.professor_charged:
 			_result.text = "Таран на следующем ходу! Сбейте его заклинанием." if _skeleton_mode else "Жульбэн зарядил тяжёлый удар. " + _upper_result
 		elif _duel.professor_guarding:
@@ -628,13 +766,16 @@ func _change_visible_hp(actor: String, amount: int) -> void:
 	var meter: Dictionary = (_left if actor == "player" else _right)["hp"]
 	var bar: ProgressBar = meter["bar"]
 	_set_meter(meter, clampi(int(bar.value) + amount, 0, int(bar.max_value)), int(bar.max_value))
+	if _is_group() and actor != "player":
+		_slot_hp[_display_slot] = int(bar.value)
+		_refresh_targets()
 
 
 func _status_text() -> String:
 	if _playing:
 		return _hud_phase if not _hud_phase.is_empty() else "ОБМЕН ПРИЁМАМИ"
 	match _duel.phase:
-		ProfessorDuel.Phase.VICTORY: return "ЩИТОНОСЕЦ ПОВЕРЖЕН" if _skeleton_mode else "Спарринг выигран"
+		ProfessorDuel.Phase.VICTORY: return ("ЩИТОНОСЦЫ ПОВЕРЖЕНЫ" if _is_group() else "ЩИТОНОСЕЦ ПОВЕРЖЕН") if _skeleton_mode else "Спарринг выигран"
 		ProfessorDuel.Phase.DEFEAT: return "ПУТНИК ПАЛ" if _skeleton_mode else "Профессор остановил бой"
 		ProfessorDuel.Phase.REACTION: return "ОТРАЖЕНИЕ"
 		ProfessorDuel.Phase.QUESTION: return "ИСЧИСЛЕНИЕ"
@@ -758,12 +899,18 @@ func _process(delta: float) -> void:
 		_projectile.gather(_hero_contact(), 0.30 + 0.70 * grow)
 		_focus(_hero_contact(), 0.77 * grow)
 		if _skeleton_mode:
-			_skeleton.modulate.a = 1.0 - grow
+			if not _is_group():
+				_skeleton.modulate.a = 1.0 - grow
 		else:
 			_professor.modulate.a = 1.0 - grow
 	if _skeleton_mode and _playing and _enemy_book_event.get("kind") == "ram":
 		var runner := _professor_contact() - Vector2(_skeleton.book_displacement(), 0.0)
 		_focus(runner.lerp(_hero_contact(), 0.31), 0.28 + 0.39 * smoothstep(0.0, maxf(1.0, _skeleton.book_advance), _skeleton.book_displacement()))
+	if _is_group():
+		for slot in range(_slot_hp.size()):
+			var rig := _rigs[slot]
+			var badge := _target_badges[slot]
+			badge.position = rig.position + Vector2(rig.pose_origin().x - badge.size.x * 0.5, rig.size.y * 0.07)
 	_apply_camera(delta)
 
 
@@ -772,13 +919,21 @@ func _present_exchange() -> void:
 	_deadline_ms = -1
 	var token := _session
 	var events: Array = _duel.last_exchange.duplicate(true)
+	if _is_group():
+		# Once the answer is resolved, do not leave a frozen keypad in the enemy phase.
+		_question_box.hide()
 	_update()
 	for entry: Dictionary in events:
 		if token != _session or not is_inside_tree():
 			return
 		var actor := str(entry.get("actor", "player"))
 		var kind := str(entry.get("kind", ""))
-		_hud_phase = ("ХОД СКЕЛЕТА" if _skeleton_mode else "ХОД ЖУЛЬБЭНА") if actor == "professor" else "ВАШ ХОД"
+		if _is_group():
+			_show_slot(int(entry.get("enemy_slot", 0)))
+			_slot_charge[_display_slot] = bool(entry["professor_charged"])
+			_slot_guard[_display_slot] = bool(entry["professor_guarding"])
+			_refresh_targets()
+		_hud_phase = ("ХОД ЩИТОНОСЦА %d" % (_display_slot + 1) if _is_group() else ("ХОД СКЕЛЕТА" if _skeleton_mode else "ХОД ЖУЛЬБЭНА")) if actor == "professor" else "ВАШ ХОД"
 		_status.text = _hud_phase
 		_shown_events.append(entry.duplicate(true))
 		if _shown_events.size() > 96:
@@ -811,6 +966,8 @@ func _present_exchange() -> void:
 		if token != _session:
 			return
 	_playing = false
+	if _is_group():
+		_show_slot((_duel as ShieldSkeletonDuel).selected_slot)
 	_professor.modulate.a = 1.0
 	_skeleton.modulate.a = 1.0
 	if _duel.phase == ProfessorDuel.Phase.REACTION:
@@ -819,6 +976,9 @@ func _present_exchange() -> void:
 		_focus(_stage.size * 0.5, 0.0)
 	_hud_phase = ""
 	_upper_result = _duel.last_message
+	if _is_group() and not _is_finished():
+		var ready := _slot_charge.count(true)
+		_upper_result = "Готовят таран: %d. Выберите цель или поставьте блок." % ready if ready > 0 else "Выберите цель и действие. Затем ходят все оставшиеся щитоносцы."
 	_update()
 	if _duel.phase == ProfessorDuel.Phase.REACTION:
 		_begin_deadline(_duel.question_duration_ms)
@@ -839,21 +999,23 @@ func _play_physical(entry: Dictionary) -> void:
 		await _professor.finished
 		await _ease_focus(_stage.size * 0.5, 0.0, 0.20)
 	else:
-		var lunge := maxf(0.0, _professor_contact().x - _hero_contact().x - 12.0)
+		var lunge := maxf(0.0, _professor_contact().x - _hero_contact().x - 16.0)
+		var dy := _rig_homes[_display_slot].y + _skeleton.pose_origin().y - _shadow_home.y if _is_group() else 0.0
+		var offset := Vector2(lunge, dy)
 		var motion := create_tween().set_trans(Tween.TRANS_QUAD)
-		motion.tween_property(_hero, "position:x", _hero_home.x + lunge, 0.18).set_ease(Tween.EASE_IN)
-		motion.parallel().tween_property(_player_shadow, "position:x", _shadow_home.x + lunge, 0.18).set_ease(Tween.EASE_IN)
+		motion.tween_property(_hero, "position", _hero_home + offset, 0.18).set_ease(Tween.EASE_IN)
+		motion.parallel().tween_property(_player_shadow, "position", _shadow_home + offset, 0.18).set_ease(Tween.EASE_IN)
 		motion.tween_callback(func() -> void: _physical_contact(entry))
 		if int(entry.get("damage", 0)) > 0:
 			motion.tween_interval(0.055)
-		motion.tween_property(_hero, "position:x", _hero_home.x, 0.21).set_ease(Tween.EASE_OUT)
-		motion.parallel().tween_property(_player_shadow, "position:x", _shadow_home.x, 0.21).set_ease(Tween.EASE_OUT)
+		motion.tween_property(_hero, "position", _hero_home, 0.21).set_ease(Tween.EASE_OUT)
+		motion.parallel().tween_property(_player_shadow, "position", _shadow_home, 0.21).set_ease(Tween.EASE_OUT)
 		await motion.finished
 
 
 func _play_blockade() -> void:
 	var point := _professor_contact()
-	_status.text = "БЛОКАДА"
+	_status.text = "БЛОКАДА · %d" % (_display_slot + 1) if _is_group() else "БЛОКАДА"
 	_skeleton.play(&"blockade")
 	_accent(point, Vector2.LEFT, &"block", 0.80)
 	_float_feedback("Готовит таран", PROFESSOR_X, GOLD)
@@ -871,8 +1033,25 @@ func _play_skeleton_strike(entry: Dictionary) -> void:
 			_status.text = "ТАРАН"
 			_focus(_professor_contact(), 0.26)
 			_kick(Vector2.LEFT, 0.16)
-	_skeleton.play(state)
-	await _skeleton.finished
+	var rig := _skeleton
+	var original := _rig_homes[_display_slot]
+	var saved_advance := rig.book_advance
+	if _is_group():
+		var final_gap := 30.0 if state == &"ram" else 22.0
+		var goal := original + Vector2(minf(0.0, _hero_contact().x + final_gap - _professor_contact().x),
+			_shadow_home.y - (rig.position.y + rig.pose_origin().y))
+		# The rig's own lunge covers the final gap; the approach stays visible.
+		var step := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+		step.tween_property(rig, "position", goal, 0.17 if state != &"ram" else 0.10)
+		await step.finished
+		rig.book_advance = 0.0
+	rig.play(state)
+	await rig.finished
+	if _is_group():
+		var recover := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		recover.tween_property(rig, "position", original, 0.18)
+		await recover.finished
+		rig.book_advance = saved_advance
 	if _ram_motion != null and _ram_motion.is_running():
 		await _ram_motion.finished
 	if state == &"ram":
@@ -960,7 +1139,7 @@ func _physical_contact(entry: Dictionary) -> void:
 		_change_visible_hp(defender, -damage)
 	if from_player and _skeleton_mode:
 		if not blocked and not missed:
-			_skeleton.play(&"hurt" if _duel.professor_hp > 0 else &"down")
+			_skeleton.play(&"hurt" if bool(entry.get("target_alive", _duel.professor_hp > 0)) else &"down")
 	elif from_player:
 		_professor.play(&"guard" if blocked else (&"idle" if missed else &"hurt"))
 		if missed:
@@ -977,11 +1156,12 @@ func _physical_contact(entry: Dictionary) -> void:
 
 func _body_recoil(actor: String, direction: Vector2, style: StringName, strength: float = 1.0) -> void:
 	var figure: Control = _hero if actor == "player" else (_skeleton as Control if _skeleton_mode else _professor as Control)
-	var active: Tween = _body_motions.get(actor)
+	var key := str(_display_slot) if _is_group() and actor != "player" else actor
+	var active: Tween = _body_motions.get(key)
 	if active != null and active.is_valid():
 		active.kill()
 	var motion := create_tween()
-	_body_motions[actor] = motion
+	_body_motions[key] = motion
 	var sign_x := signf(direction.x)
 	var pixel := clampf(_stage.size.x / 390.0, 0.78, 1.65) * strength
 	var first := direction * 13.0 * pixel
@@ -1009,8 +1189,9 @@ func _body_recoil(actor: String, direction: Vector2, style: StringName, strength
 			first = Vector2(0.0, 14.0) * pixel
 			second = first * 0.30
 			surge = 0.074
+	var home := _hero_home if actor == "player" else (_rig_homes[_display_slot] if _is_group() else _professor_home)
 	var apply := func(offset: Vector2, angle: float) -> void:
-		figure.position = (_hero_home if actor == "player" else _professor_home) + offset
+		figure.position = home + offset
 		figure.rotation = angle
 		if actor == "player":
 			_player_shadow.position = _shadow_home + Vector2(offset.x, 0.0)
@@ -1177,7 +1358,7 @@ func _accent(point: Vector2, incoming: Vector2, kind: StringName, strength: floa
 
 func _focus(point: Vector2, tension: float) -> void:
 	_focus_point = point
-	_focus_strength = tension
+	_focus_strength = minf(tension, 0.17) if _is_group() else tension
 
 
 func _ease_focus(point: Vector2, tension: float, seconds: float) -> Signal:
@@ -1231,10 +1412,12 @@ func _reset_visuals() -> void:
 	if _ram_motion != null and _ram_motion.is_valid():
 		_ram_motion.kill()
 	_ram_motion = null
-	_skeleton.position = _professor_home
-	_skeleton.rotation = 0.0
-	_skeleton.modulate = Color.WHITE
-	_skeleton.reset()
+	for slot in range(_rigs.size()):
+		var rig := _rigs[slot]
+		rig.position = _rig_homes[slot]
+		rig.rotation = 0.0
+		rig.modulate = Color.WHITE
+		rig.reset()
 	for motion: Tween in _body_motions.values():
 		motion.kill()
 	_body_motions.clear()
@@ -1275,6 +1458,8 @@ func _float_feedback(caption: String, anchor: float, color: Color) -> void:
 	var head_y := _hero_home.y + _hero.size.y * 0.05 if anchor == PLAYER_X else _professor.position.y + _professor.pose_origin().y - 385.0 * _professor.pose_unit()
 	if _skeleton_mode and anchor == PROFESSOR_X:
 		head_y = _skeleton.position.y + _skeleton.size.y * 0.14
+	if _is_group():
+		anchor = _shadow_home.x / maxf(1.0, _stage.size.x) if anchor == PLAYER_X else (_skeleton.position.x + _skeleton.pose_origin().x) / maxf(1.0, _stage.size.x)
 	var screen_pin := _scene.position + _scene.scale * Vector2(_stage.size.x * anchor, head_y)
 	var start_x := clampf(screen_pin.x - marker.size.x * 0.5, 6.0, _stage.size.x - marker.size.x - 6.0)
 	var start_y := clampf(screen_pin.y - marker.size.y - 8.0, 27.0, _stage.size.y * 0.6)

@@ -130,20 +130,43 @@ func _begin_combat(enemy: EnemyState, now_ms: int) -> void:
 	if _cinematic_encounters and world.map.biome == RoomCatalog.Biome.STARTER \
 			and enemy.profile in [world.regular_profile, world.elite_profile]:
 		combat = null
-		enemy.behavior = EnemyState.Behavior.FIGHT
-		# Old saves may still contain the original nine-HP skeleton. Preserve
-		# the health fraction while giving the shielded archetype room to act.
-		var minimum_hp := 30 + 3 * maxi(enemy.level - 1, 0)
-		if enemy.max_hp < minimum_hp:
-			enemy.hp = maxi(1, roundi(float(enemy.hp) / maxi(1, enemy.max_hp) * minimum_hp))
-			enemy.max_hp = minimum_hp
+		var allies := _skeleton_allies(enemy)
+		_prepare_shield_skeleton(enemy)
+		for ally: EnemyState in allies:
+			_prepare_shield_skeleton(ally)
 		var seed_value := world.seed_value ^ (turn_count * 0x31a72) ^ (enemy.cell.x * 139 + enemy.cell.y * 2197)
-		skeleton_duel = ShieldSkeletonDuel.new(world.player, enemy, seed_value)
+		skeleton_duel = ShieldSkeletonDuel.new(world.player, enemy, seed_value, 1, 2, 1, allies)
 		return
 	skeleton_duel = null
 	combat = CombatSystem.new(world.player, enemy, world.balance, _math)
 	if combat.quick:
 		combat.choose(CombatSystem.Action.ATTACK, now_ms)
+
+
+func _skeleton_allies(enemy: EnemyState) -> Array[EnemyState]:
+	var nearby: Array[EnemyState] = []
+	for candidate: EnemyState in world.enemies:
+		if candidate == enemy or candidate.hp <= 0 or candidate.profile not in [world.regular_profile, world.elite_profile]:
+			continue
+		if (candidate.cell - enemy.cell).length_squared() > 16 or (candidate.cell - world.player.cell).length_squared() > 25:
+			continue
+		if world._visible_from(world.player.cell, candidate.cell) and world._visible_from(enemy.cell, candidate.cell):
+			nearby.append(candidate)
+	nearby.sort_custom(func(a: EnemyState, b: EnemyState) -> bool:
+		var da := (a.cell - world.player.cell).length_squared()
+		var db := (b.cell - world.player.cell).length_squared()
+		return da < db or (da == db and world.map.index(a.cell) < world.map.index(b.cell)))
+	nearby.resize(mini(nearby.size(), 2))
+	return nearby
+
+
+func _prepare_shield_skeleton(enemy: EnemyState) -> void:
+	enemy.behavior = EnemyState.Behavior.FIGHT
+	# Preserve the health fraction of older saves from before the shielded archetype.
+	var minimum_hp := 30 + 3 * maxi(enemy.level - 1, 0)
+	if enemy.max_hp < minimum_hp:
+		enemy.hp = maxi(1, roundi(float(enemy.hp) / maxi(1, enemy.max_hp) * minimum_hp))
+		enemy.max_hp = minimum_hp
 
 
 func finish_skeleton_duel(now_ms: int) -> int:
@@ -152,17 +175,21 @@ func finish_skeleton_duel(now_ms: int) -> int:
 	var duel := skeleton_duel
 	if duel.phase not in [ProfessorDuel.Phase.VICTORY, ProfessorDuel.Phase.DEFEAT]:
 		return -1
-	var enemy := duel.enemy_state
 	world.player.hp = duel.player_hp
-	enemy.hp = duel.professor_hp
+	var gained := 0
+	for slot in range(duel.opponents.size()):
+		var enemy := duel.opponents[slot]
+		enemy.hp = duel.hp_at(slot)
+		if enemy.hp == 0:
+			enemy.behavior = EnemyState.Behavior.DEAD
+			gained += enemy.experience
 	skeleton_duel = null
 	if duel.phase == ProfessorDuel.Phase.DEFEAT:
 		phase = Phase.FINISHED
 		return 0
-	enemy.behavior = EnemyState.Behavior.DEAD
-	ProgressionSystem.award(world.player, enemy.experience, world.balance)
+	ProgressionSystem.award(world.player, gained, world.balance)
 	_advance_enemies(now_ms)
-	return enemy.experience
+	return gained
 
 
 func _advance_enemies(now_ms: int) -> void:
