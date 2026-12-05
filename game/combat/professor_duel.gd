@@ -14,6 +14,8 @@ const REFLECTION_QUESTION_MS := 12000
 const EMERGENCY_QUESTION_MS := 13000
 const FORCE_COST := 2
 const DEFENSE_COST := 1
+# Local to the sparring match; does not increase expedition resources.
+const TRAINING_CALC := 10
 const STRIKE_COST := 2
 const BOOK_COST := 2
 const CHARGED_BOOK_COST := 3
@@ -33,8 +35,8 @@ var professor_hp := 38
 var professor_hp_max := 38
 var professor_stamina := 11
 var professor_stamina_max := 11
-var professor_calc := 4
-var professor_calc_max := 4
+var professor_calc := TRAINING_CALC
+var professor_calc_max := TRAINING_CALC
 
 var question_prompt := ""
 var question_duration_ms := 0
@@ -65,7 +67,6 @@ var _spell_id := 0
 var _spell_power := 0
 var _spell_weak := false
 var _heal_charges := 1
-var _last_enemy_action: EnemyAction = EnemyAction.REST
 
 
 func _init(player: PlayerState, seed: int, school_rank: int = 1, question_rank: int = 2,
@@ -77,7 +78,7 @@ func _init(player: PlayerState, seed: int, school_rank: int = 1, question_rank: 
 	_school_rank = clampi(school_rank, 1, 50)
 	_question_rank = clampi(question_rank, 1, 12)
 	player_stamina_max = clampi(10 + 2 * maxi(1, stamina_stat) + roundi(_strength / 6.0), 12, 36)
-	player_calc_max = clampi(2 * _intellect + 2 * _school_rank, 2, 24)
+	player_calc_max = clampi(6 + 2 * _intellect + 2 * _school_rank, TRAINING_CALC, 30)
 	player_hp_max = maxi(1, player.max_hp)
 	player_hp = player_hp_max
 	player_stamina = player_stamina_max
@@ -198,7 +199,6 @@ func _enemy_turn(notes: Array[String]) -> void:
 	# The shield lasted through the previous player attack and any ensuing rally.
 	professor_guarding = false
 	var action := _enemy_action()
-	_last_enemy_action = action
 	match action:
 		EnemyAction.BOOK, EnemyAction.HEAVY:
 			_physical_attack(false, action == EnemyAction.HEAVY, notes)
@@ -235,23 +235,26 @@ func _enemy_turn(notes: Array[String]) -> void:
 func _enemy_action() -> EnemyAction:
 	if professor_charged:
 		return EnemyAction.HEAVY
-	if _heal_charges > 0 and professor_hp <= 12:
+	if _heal_charges > 0 and professor_hp <= 9:
 		return EnemyAction.HEAL
 	if professor_stamina < BOOK_COST:
-		# A tired professor can still use charged magic, but must rest if depleted.
-		if professor_calc >= FORCE_COST and _rng.randf() < 0.45:
-			return EnemyAction.CAST
-		return EnemyAction.REST
+		# Switch to magic before giving up a turn to recover.
+		return EnemyAction.CAST if professor_calc >= FORCE_COST else EnemyAction.REST
 
 	var roll := _rng.randf()
-	if professor_calc >= FORCE_COST and roll < (0.50 if player_guarding else 0.34):
-		return EnemyAction.CAST
-	if professor_stamina >= CHARGED_BOOK_COST and roll < (0.74 if player_guarding else 0.57):
-		return EnemyAction.PREPARE
-	if professor_calc == 0 and not professor_weak_cast_used and professor_hp <= 20 and roll >= 0.79:
-		return EnemyAction.CAST
-	if not player_guarding and professor_hp < professor_hp_max and _last_enemy_action != EnemyAction.GUARD and roll >= 0.87:
-		return EnemyAction.GUARD
+	if professor_calc >= FORCE_COST:
+		# Attack the open fighter directly; prefer magic against a physical block.
+		var cast_odds := 0.66 if player_guarding else 0.44
+		if roll < cast_odds:
+			return EnemyAction.CAST
+		if professor_stamina >= CHARGED_BOOK_COST and roll < cast_odds + (0.25 if player_guarding else 0.13):
+			return EnemyAction.PREPARE
+	else:
+		if professor_calc == 0 and not professor_weak_cast_used and (player_guarding or professor_hp <= 16) and roll < 0.35:
+			return EnemyAction.CAST
+		if professor_stamina >= CHARGED_BOOK_COST and roll < (0.72 if player_guarding else 0.22):
+			return EnemyAction.PREPARE
+	# GUARD remains a supported combat action, but is not part of this sparring AI.
 	return EnemyAction.BOOK
 
 

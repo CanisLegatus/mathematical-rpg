@@ -139,6 +139,7 @@ func _physical() -> void:
 
 func _rally() -> void:
 	var duel := _fresh()
+	var opening_calc := duel.player_calc
 	duel.defenses.assign([ProfessorDuel.Action.REFLECT, ProfessorDuel.Action.REFLECT])
 	duel.turns.assign([ProfessorDuel.EnemyAction.REST])
 	await process_frame
@@ -171,8 +172,8 @@ func _rally() -> void:
 	_check(_arena._focus_strength > 0.93 and _arena._projectile._burst_age < 0.10, "Closeup and particles hold on dispel")
 	await _save_frame("06-dispel.png")
 	_check(await _done(), "The final enemy rest and return to player turn finish")
-	_check(duel.phase == ProfessorDuel.Phase.CHOOSE and duel.round_number == 2 and duel.player_hp == hp and duel.player_calc == 0,
-		"One rally consumes math charges, not extra turns")
+	_check(duel.phase == ProfessorDuel.Phase.CHOOSE and duel.round_number == 2 and duel.player_hp == hp and duel.player_calc == opening_calc - 4,
+		"One rally consumes the cast and two defenses, not extra turns")
 
 
 func _feedback() -> void:

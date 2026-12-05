@@ -33,6 +33,7 @@ var _failures := 0
 
 
 func _initialize() -> void:
+	_training_pools_and_pressure()
 	_turns_and_physical()
 	_player_rally()
 	_enemy_rally()
@@ -55,7 +56,32 @@ func _fixture(enemy: Array = [], defenses: Array = [], seed := 42, rank := 2) ->
 	var duel := ScriptedDuel.new(PlayerState.new(BALANCE), seed, 1, rank)
 	duel.enemy_queue.assign(enemy)
 	duel.defense_queue.assign(defenses)
+	# Fixed small reserves isolate exhaustion and price boundaries in these fixtures.
+	duel.player_calc = 4
+	duel.player_calc_max = 4
+	duel.professor_calc = 4
+	duel.professor_calc_max = 4
 	return duel
+
+
+func _training_pools_and_pressure() -> void:
+	var book := 0
+	var cast := 0
+	var prepare := 0
+	for seed in range(512):
+		var duel := ProfessorDuel.new(PlayerState.new(BALANCE), seed)
+		_check(duel.player_calc == duel.player_calc_max and duel.player_calc >= 10 and duel.professor_calc == 10,
+			"Both fighters start a fresh training match with at least ten calculations")
+		# Similar state to after the player landed a hit: do not waste a turn shielding.
+		duel.professor_hp -= 5
+		match duel._enemy_action():
+			E.BOOK: book += 1
+			E.CAST: cast += 1
+			E.PREPARE: prepare += 1
+			_: _check(false, "An active and healthy Zhulben does not select a passive turn")
+	_check(book > 120 and cast > 120 and prepare > 20 and book + cast >= 400,
+		"Immediate attacks are the clear majority, with some heavy preparation")
+	print("RALLY_PRESSURE book=%d cast=%d prepare=%d" % [book, cast, prepare])
 
 
 func _solve(duel: ProfessorDuel) -> bool:
@@ -293,7 +319,7 @@ func _live_ai() -> void:
 				"Normal simulation never underflows resources")
 		wins += int(duel.phase == P.VICTORY)
 		losses += int(duel.phase == P.DEFEAT)
-	_check(wins > 0 and wins + losses == 128 and varied.size() >= 5,
+	_check(wins > 0 and wins + losses == 128 and varied.size() >= 5 and not varied.has("guard"),
 		"Live CPU policy plays varied turns, fights finish, and a smart player can survive")
 	print("RALLY_AI_POLICY wins=%d losses=%d actions=%s" % [wins, losses, varied.keys()])
 
