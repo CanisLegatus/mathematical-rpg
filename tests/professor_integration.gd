@@ -156,7 +156,9 @@ func _choice_timeout() -> void:
 			continue
 		_check(hit.motes.size() == 4, "A normal attack still emits only four droplets")
 		for mote: ProfessorCombatImpact.Mote in hit.motes:
-			_check(mote.motion.dot(hit.forward) > absf(mote.motion.y) * 1.3 and mote.drift < 35.0,
+			# Compare to the blow axis, not screen Y; the outer random fan reaches 0.684 rad.
+			_check(mote.motion.dot(hit.forward) > absf(mote.motion.dot(hit.forward.orthogonal())) * 1.15
+				and mote.drift < 35.0,
 				"Impact sends droplets along the blow rather than dropping straight down")
 	_check(await _done(), "The enemy turn plays before reopening the menu")
 	_check(duel.player_hp < hp and not duel.player_guarding and duel.round_number == 2
