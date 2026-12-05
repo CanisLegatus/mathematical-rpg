@@ -6,9 +6,10 @@ const ARITHMETIC: MathSettings = preload("res://data/arithmetic.tres")
 const SKELETON: EnemyProfile = preload("res://data/skeleton.tres")
 const ELITE: EnemyProfile = preload("res://data/elite.tres")
 # Acceleration/deceleration consume only the ends of the full path.
-const ROUTE_CELL_SECONDS := 0.118
+const ROUTE_CELL_SECONDS := 0.150
 const ROUTE_RAMP_FRACTION := 0.34
 const REST_STEP_SECONDS := 0.19
+const REST_START_SECONDS := FieldFog.TRANSITION_SECONDS + 0.19
 const MEDKIT_SFX: AudioStream = preload("res://assets/sfx/medkit-use.wav")
 const DIRECTIONS_BY_KEY: Dictionary = {
 	KEY_W: Vector2i.UP, KEY_UP: Vector2i.UP,
@@ -59,6 +60,7 @@ var _experience: ProgressBar
 var _feedback: String = ""
 var _preview_biome := -1
 var _path: Array[Vector2i] = []
+var _route_attack_target: EnemyState
 var _route_active := false
 var _route_first := true
 var _segment_accelerates := false
@@ -608,14 +610,19 @@ func _toggle_rest() -> void:
 		_stop_rest()
 		return
 	_cancel_route()
-	if _turns.begin_rest() == TurnSystem.Rest.CONTINUES:
-		_rest_clock = REST_STEP_SECONDS
-		_refresh()
-		_show_toast("Отдых · обзор ограничен")
-	elif _turns.world.rest_threat_visible():
-		_show_toast("Не до отдыха: рядом враг.")
-	else:
-		_rest_feedback()
+	match _turns.begin_rest():
+		TurnSystem.Rest.CONTINUES:
+			# Let the smaller lit circle settle, even if a single turn heals the deficit.
+			_rest_clock = REST_START_SECONDS
+			_refresh()
+			_show_toast("Отдых · обзор ограничен")
+		TurnSystem.Rest.DANGER:
+			_show_toast("Не до отдыха: рядом враг.")
+		TurnSystem.Rest.SAFE_LIMIT:
+			if _turns.world.player.wound_hp > 0:
+				_show_toast("Больше отдых не вылечит. Нужна аптечка.")
+			else:
+				_show_toast("Здоровье уже полное. Отдых не начался.")
 
 
 func _stop_rest() -> void:
@@ -781,6 +788,7 @@ func _cancel_route() -> void:
 	# The current logical turn is already committed. Let that sprite reach its
 	# tile, but never execute any more queued steps after an interruption.
 	_path.clear()
+	_route_attack_target = null
 	_pending_manual = Vector2i.ZERO
 	_dungeon_view.mark_destination(ExplorationMap.INVALID)
 
@@ -833,6 +841,8 @@ func _route_to(cell: Vector2i) -> void:
 				_path = approach
 	else:
 		_path = ExplorationMap.charted_route(world, cell)
+		if _route_can_see(world, cell):
+			_route_attack_target = world.enemy_at(cell)
 	if _path.is_empty():
 		return
 	_dungeon_view.mark_destination(_path.back())
@@ -851,9 +861,16 @@ func _step_route() -> void:
 	var map := world.map
 	var target: Vector2i = _path.pop_front()
 	var direction := target - world.player.cell
+	var blocker := world.enemy_at(target)
+	if blocker != null and (not _path.is_empty() or blocker != _route_attack_target or not _route_can_see(world, target)):
+		_cancel_route()
+		if _route_can_see(world, target):
+			_show_toast("Враг впереди. Путник остановился.")
+		return
 	if not map.can_step(world.player.cell, target, world.traversal_occupancy(), true):
 		_cancel_route()
 		return
+	var before := _route_visible_enemies(world) if not _path.is_empty() else {}
 	_segment_start = _dungeon_view.hero_visual_position()
 	_segment_accelerates = _route_first
 	_route_first = false
@@ -865,11 +882,29 @@ func _step_route() -> void:
 		return
 	if _turns.phase != TurnSystem.Phase.PLAYER:
 		_cancel_route()
+	elif not _path.is_empty():
+		for enemy: EnemyState in _route_visible_enemies(world):
+			if not before.has(enemy):
+				_cancel_route()
+				_show_toast("Враг впереди. Путник остановился.")
+				break
 	_segment_end = _dungeon_view._tile_position(target)
 	_segment_brakes = _path.is_empty()
 	_segment_duration = ROUTE_CELL_SECONDS * Vector2(direction).length() / _route_speed_area(_segment_accelerates, _segment_brakes)
 	_segment_elapsed = 0.0
 	_route_active = true
+
+
+func _route_can_see(world: WorldState, cell: Vector2i) -> bool:
+	return world.global_map == null or world.visible_cells().has(cell)
+
+
+func _route_visible_enemies(world: WorldState) -> Dictionary:
+	var spotted := {}
+	for enemy: EnemyState in world.enemies:
+		if enemy.hp > 0 and _route_can_see(world, enemy.cell):
+			spotted[enemy] = true
+	return spotted
 
 
 func _process(delta: float) -> void:
