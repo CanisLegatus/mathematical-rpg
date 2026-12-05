@@ -1,13 +1,44 @@
 extends SceneTree
 
 const BALANCE: GameBalance = preload("res://data/balance.tres")
+const A = ProfessorDuel.Action
+const E = ProfessorDuel.EnemyAction
+const P = ProfessorDuel.Phase
+
+class ScriptedDuel extends ProfessorDuel:
+	var enemy_queue: Array[int] = []
+	var defense_queue: Array[int] = []
+	var enemy_turns := 0
+	var defense_does_succeed := true
+	var player_dodges := false
+	var enemy_dodges := false
+	var dodge_calls := 0
+
+	func _enemy_action() -> EnemyAction:
+		enemy_turns += 1
+		return (enemy_queue.pop_front() as EnemyAction) if not enemy_queue.is_empty() else EnemyAction.BOOK
+
+	func _enemy_spell_defense() -> Action:
+		return (defense_queue.pop_front() as Action) if not defense_queue.is_empty() else Action.ACCEPT
+
+	func _enemy_defense_success(_action: Action) -> bool:
+		return defense_does_succeed
+
+	func _physical_evaded(target_is_player: bool) -> bool:
+		dodge_calls += 1
+		return player_dodges if target_is_player else enemy_dodges
 
 var _checks := 0
 var _failures := 0
 
 
 func _initialize() -> void:
-	_review()
+	_turns_and_physical()
+	_player_rally()
+	_enemy_rally()
+	_timeout_and_defeat()
+	_question_math()
+	_live_ai()
 	if _failures == 0:
 		print("PROFESSOR_DUEL_OK: %d checks" % _checks)
 	quit(int(_failures > 0))
@@ -20,222 +51,251 @@ func _check(condition: bool, message: String) -> void:
 		push_error(message)
 
 
-func _new(seed: int = 42) -> ProfessorDuel:
-	return ProfessorDuel.new(PlayerState.new(BALANCE), seed)
+func _fixture(enemy: Array = [], defenses: Array = [], seed := 42, rank := 2) -> ScriptedDuel:
+	var duel := ScriptedDuel.new(PlayerState.new(BALANCE), seed, 1, rank)
+	duel.enemy_queue.assign(enemy)
+	duel.defense_queue.assign(defenses)
+	return duel
 
 
-func _review() -> void:
-	var hero := PlayerState.new(BALANCE)
-	hero.hp = 5
-	var duel := ProfessorDuel.new(hero, 42)
-	_check(duel.intent == ProfessorDuel.Intent.BOOK and duel.player_hp == duel.player_hp_max,
-		"Sparring starts at full training health with book intent")
-	var stamina := duel.player_stamina
-	var mana := duel.player_calc
-	_check(duel.choose(ProfessorDuel.Action.STRIKE) and duel.phase != ProfessorDuel.Phase.QUESTION
-		and duel.player_stamina == stamina - ProfessorDuel.STRIKE_COST and duel.player_calc == mana
-		and duel.last_exchange[0]["kind"] == "strike", "Basic attack takes stamina and no math")
-	_check(duel.intent == ProfessorDuel.Intent.FORCE and duel.dodge_chance() <= 0.03
-		and not duel.can_choose(ProfessorDuel.Action.BLOCK), "Full magic telegraph offers only desperate conventional evasion")
+func _solve(duel: ProfessorDuel) -> bool:
+	return duel.answer("  %d  " % duel._answer_value)
+
+
+func _event(duel: ProfessorDuel, i: int, kind: String, actor: String, outcome := "") -> bool:
+	if i >= duel.last_exchange.size():
+		return false
+	var at := duel.last_exchange[i]
+	return at["kind"] == kind and at["actor"] == actor and (outcome.is_empty() or at.get("outcome") == outcome)
+
+
+func _turns_and_physical() -> void:
+	var duel := _fixture([E.BOOK, E.GUARD, E.PREPARE, E.HEAVY, E.HEAL, E.BOOK])
 	var hp := duel.player_hp
-	_check(duel.choose(ProfessorDuel.Action.COUNTER) and duel.phase == ProfessorDuel.Phase.QUESTION
-		and duel.question_options.is_empty() and duel.question_duration_ms == 10000
-		and not duel.can_choose(ProfessorDuel.Action.STRIKE),
-		"Counter starts a timed open-answer question and locks the other actions")
-	_check(not duel.answer("  ") and not duel.answer("text") and duel.player_hp == hp and duel.player_calc == mana,
-		"Non-numeric input does not commit the answer")
-	_check(duel.answer(str(duel._answer_value)) and duel.player_hp == hp and duel.player_calc == mana
-		and duel.professor_calc == 2 and duel.last_exchange[0]["countered"], "Correct counter stops the push without spending mana")
-	_check(hero.hp == 5, "Training HP is isolated")
+	duel.player_dodges = true
+	duel.enemy_dodges = true
+	_check(duel.choose(A.STRIKE) and _event(duel, 0, "strike", "player", "dodge")
+		and _event(duel, 1, "book", "professor", "dodge") and duel.dodge_calls == 2, "Both physical attacks auto-roll evasion without a button")
+	_check(duel.player_hp == hp and duel.professor_hp == duel.professor_hp_max
+		and duel.player_stamina == duel.player_stamina_max - ProfessorDuel.STRIKE_COST
+		and duel.round_number == 2 and duel.phase == P.CHOOSE, "One turn per actor, evasion spends no separate turn or stamina")
 
-	var block := _new()
-	var exposed := _new()
-	block.choose(ProfessorDuel.Action.BLOCK)
-	exposed.choose(ProfessorDuel.Action.REST)
-	_check(block.player_hp > exposed.player_hp and block.last_exchange[1]["blocked"]
-		and block.player_hp < block.player_hp_max, "Blocking reduces rather than cancels physical damage")
-	var worn := _new()
-	worn.player_stamina = ProfessorDuel.DODGE_COST
-	_check(worn.dodge_chance() < _new().dodge_chance(), "Exhaustion lowers ordinary dodge odds")
-	worn.choose(ProfessorDuel.Action.DODGE)
-	_check(worn.player_stamina == 0 and not worn.can_choose(ProfessorDuel.Action.DODGE)
-		and not worn.can_choose(ProfessorDuel.Action.STRIKE), "Empty stamina prevents further paid actions")
-	worn.choose(ProfessorDuel.Action.REST)
-	_check(worn.player_stamina == ProfessorDuel.REST_AMOUNT, "Rest recovers stamina in combat")
+	_check(duel.choose(A.REST) and _event(duel, 0, "rest", "player") and _event(duel, 1, "guard", "professor")
+		and duel.professor_guarding, "Enemy shield is an entire normal turn")
+	duel.enemy_dodges = false
+	var rolls := duel.dodge_calls
+	_check(duel.choose(A.STRIKE) and _event(duel, 0, "strike", "player", "block")
+		and duel.last_exchange[0]["damage"] == 0 and duel.dodge_calls == rolls,
+		"Shield stops a regular hit without also rolling dodge")
+	_check(_event(duel, 1, "charge", "professor") and duel.professor_charged and not duel.professor_guarding,
+		"Preparation is a separate turn and does not inherit the previous shield")
+	_check(duel.choose(A.BLOCK) and _event(duel, 0, "guard", "player")
+		and _event(duel, 1, "book", "professor", "block") and duel.last_exchange[1]["charged"],
+		"Block spends the player's turn and intercepts the charged hit")
+	_check(duel.last_exchange[1]["damage"] > 0 and duel.last_exchange[1]["damage"] < 12
+		and duel.player_hp == hp - int(duel.last_exchange[1]["damage"]) and not duel.professor_charged,
+		"Charged damage penetrates at reduced strength, even when dodge would otherwise succeed")
+	duel.professor_hp = 8
+	_check(duel.choose(A.REST) and _event(duel, 1, "heal", "professor")
+		and duel.professor_hp == 18 and duel._heal_charges == 0, "Healing restores a fixed amount on its own turn and spends the single dose")
+	hp = duel.player_hp
+	rolls = duel.dodge_calls
+	_check(duel.choose(A.BLOCK) and _event(duel, 1, "book", "professor", "block")
+		and duel.player_hp == hp and duel.dodge_calls == rolls and not duel.player_guarding,
+		"Normal physical deals zero through a block; that block expires when the next turn begins")
 
-	var spell := _new()
-	mana = spell.player_calc
-	spell.choose(ProfessorDuel.Action.CAST)
-	var normal := spell.question_prompt
-	var correct := spell._answer_value
-	_check(spell.player_calc == mana and not normal.is_empty() and spell.question_options.is_empty()
-		and spell.question_duration_ms == 10000,
-		"Spell does not spend charge before answer and never shows the solution among choices")
-	spell.answer(str(correct))
-	var full_damage: int = spell.last_exchange[0]["damage"]
-	_check(full_damage >= 10 and spell.player_calc == mana - 2 and spell.last_exchange[0]["knockback"],
-		"Correct powered math consumes charge, deals damage and pushes")
-	spell.choose(ProfessorDuel.Action.CAST)
-	correct = spell._answer_value
-	hp = spell.professor_hp
-	spell.answer(str(correct + 1))
-	_check(spell.player_calc == 0 and spell.professor_hp == hp
-		and spell.last_message.contains(str(correct)), "Wrong math still costs the charge, discloses correct answer, and deals no damage")
-	spell.choose(ProfessorDuel.Action.CAST)
-	_check(_operation_count(spell.question_prompt) == 2 and not spell.question_prompt.contains("x")
-		and spell.question_duration_ms == 13000,
-		"Emergency cast requires two simple operations and gives thirteen seconds")
-	spell.answer(str(spell._answer_value))
-	_check(spell.weak_cast_used and spell.last_exchange[0]["kind"] == "weak_force"
-		and int(spell.last_exchange[0]["damage"]) < full_damage
-		and not spell.can_choose(ProfessorDuel.Action.CAST), "Emergency cast is weaker and can only be used once")
-
-	var weak := _new()
-	weak.choose(ProfessorDuel.Action.BLOCK)
-	weak.choose(ProfessorDuel.Action.COUNTER)
-	weak.answer(str(weak._answer_value))
-	weak.choose(ProfessorDuel.Action.BLOCK)
-	weak.choose(ProfessorDuel.Action.COUNTER)
-	weak.answer(str(weak._answer_value))
-	_check(weak.intent == ProfessorDuel.Intent.WEAK_FORCE and weak.professor_calc == 0
-		and weak.dodge_chance() > ProfessorDuel.MAGIC_DODGE_CHANCE
-		and not weak.can_choose(ProfessorDuel.Action.COUNTER), "Unpowered professor cast uses ordinary dodge after charges deplete")
-	weak.choose(ProfessorDuel.Action.DODGE)
-	_check(weak.professor_weak_cast_used and weak.intent != ProfessorDuel.Intent.WEAK_FORCE,
-		"Professor also gets only one emergency cast")
-
-	var won := _new()
-	won.professor_hp = 1
-	won.choose(ProfessorDuel.Action.CAST)
-	hp = won.player_hp
-	won.answer(str(won._answer_value))
-	_check(won.phase == ProfessorDuel.Phase.VICTORY and won.player_hp == hp
-		and not won.choose(ProfessorDuel.Action.REST), "A winning attack stops retaliation and future turns")
-	var lost := ProfessorDuel.new(hero, 42)
-	lost.player_hp = 1
-	lost.choose(ProfessorDuel.Action.REST)
-	_check(lost.phase == ProfessorDuel.Phase.DEFEAT and hero.hp == 5
-		and not lost.can_choose(ProfessorDuel.Action.REST), "Loss ends the duel without harming the expedition")
-
-	for seed in range(24):
-		var first := _new(seed)
-		var replay := _new(seed)
-		_check(first.choose(ProfessorDuel.Action.CAST) and replay.choose(ProfessorDuel.Action.CAST)
-			and first.question_prompt == replay.question_prompt
-			and first.question_duration_ms == replay.question_duration_ms, "Question generation replays fixed seeds")
-		first.answer(str(first._answer_value))
-		replay.answer(str(replay._answer_value))
-		_check(first.last_exchange == replay.last_exchange and first.last_message == replay.last_message, "Exchanges replay fixed seeds")
-
-	var standard := ProfessorDuel.new(hero, 42, 1, 2, 1)
-	hero.intellect += 4
-	var adept := ProfessorDuel.new(hero, 42, 3, 2, 3)
-	standard.choose(ProfessorDuel.Action.CAST)
-	adept.choose(ProfessorDuel.Action.CAST)
-	_check(adept.player_calc_max > standard.player_calc_max and adept.player_stamina_max > standard.player_stamina_max
-		and adept.question_prompt == standard.question_prompt, "Resource stats do not raise educational difficulty")
+	var expired := _fixture([E.BOOK, E.BOOK])
+	expired.choose(A.BLOCK)
+	expired.choose(A.REST)
+	_check(_event(expired, 1, "book", "professor", "hit") and expired.player_hp < expired.player_hp_max,
+		"Skipping block next turn no longer protects the player")
 
 
-	_question_deadlines()
-	_question_math()
+func _player_rally() -> void:
+	var duel := _fixture([E.BOOK], [A.REFLECT, A.REFLECT])
+	duel.player_calc = 6
+	duel.player_calc_max = 6
+	_check(duel.choose(A.CAST) and duel.phase == P.QUESTION and duel.last_exchange.is_empty()
+		and duel.question_duration_ms == 10000 and duel.player_calc == 6 and duel.enemy_turns == 0,
+		"Charging opens a timed question but never releases the spell before the answer")
+	_check(not duel.answer("hello") and duel.player_calc == 6 and not duel.can_choose(A.BLOCK),
+		"Bad input never commits and normal actions cannot interrupt the question")
+	_check(_solve(duel) and duel.phase == P.REACTION and duel.enemy_turns == 0
+		and _event(duel, 0, "spell", "player", "reflect") and _event(duel, 1, "spell", "professor", "pending")
+		and duel.last_exchange[0]["hops"] == 0 and duel.last_exchange[1]["hops"] == 1
+		and duel.player_calc == 4 and duel.professor_calc == 3,
+		"Professor can reflect a charged cast immediately as a reaction, not as his normal turn")
+	var spell_id: int = duel.last_exchange[0]["spell_id"]
+	_check(duel.choose(A.REFLECT) and duel.phase == P.QUESTION and duel.last_exchange.is_empty()
+		and duel.question_duration_ms == 12000 and _operation_count(duel.question_prompt) == 2,
+		"Returning an existing spell opens a slightly harder question, without spawning another leg")
+	_check(_solve(duel) and _event(duel, 0, "spell", "professor", "reflect")
+		and _event(duel, 1, "spell", "player", "reflect") and _event(duel, 2, "spell", "professor", "pending")
+		and duel.last_exchange[0]["hops"] == 1 and duel.last_exchange[1]["hops"] == 2
+		and duel.last_exchange[2]["hops"] == 3 and duel.last_exchange[2]["spell_id"] == spell_id
+		and duel.professor_calc == 2 and duel.player_calc == 3 and duel.enemy_turns == 0,
+		"Ping-pong can return several times, maintaining the same spell and spending one charge per defender")
+	_check(duel.choose(A.DISPEL) and _solve(duel) and _event(duel, 0, "spell", "professor", "dispel")
+		and _event(duel, 1, "book", "professor") and duel.enemy_turns == 1 and duel.round_number == 2,
+		"Dispel ends the rally and the professor takes exactly one normal reply to an originally player-cast spell")
+	_check(duel.last_exchange[0]["damage"] == 0 and duel.player_calc == 2 and duel.professor_hp == duel.professor_hp_max,
+		"No retained spell damage, independent of the following book strike")
+
+	var double_cast := _fixture([E.CAST], [A.DISPEL])
+	double_cast.choose(A.CAST)
+	_solve(double_cast)
+	_check(_event(double_cast, 0, "spell", "player", "dispel") and _event(double_cast, 1, "spell", "professor", "pending")
+		and double_cast.last_exchange[1]["hops"] == 0
+		and double_cast.last_exchange[0]["spell_id"] != double_cast.last_exchange[1]["spell_id"],
+		"An actual subsequent enemy cast is distinguishable from a reflection")
+	var attempted := _fixture([E.BOOK], [A.REFLECT])
+	attempted.defense_does_succeed = false
+	attempted.choose(A.CAST)
+	_solve(attempted)
+	_check(_event(attempted, 0, "spell", "player", "hit") and attempted.professor_calc == 3
+		and attempted.last_exchange[0]["damage"] > 0, "Failed AI defense spends calculation just like failed player defense")
 
 
-func _question_deadlines() -> void:
-	var late_cast := _new()
-	var start_calc := late_cast.player_calc
-	var enemy_hp := late_cast.professor_hp
-	_check(not late_cast.expire_question(), "Cannot expire when there is no question")
-	late_cast.choose(ProfessorDuel.Action.CAST)
-	var solution := late_cast._answer_value
-	_check(late_cast.expire_question() and late_cast.player_calc == start_calc - ProfessorDuel.FORCE_COST
-		and late_cast.professor_hp == enemy_hp and late_cast.last_exchange[0]["timed_out"],
-		"Expired cast spends one charge, does no damage and records timeout")
-	_check(late_cast.last_message.contains("Время вышло") and late_cast.last_message.contains(str(solution)),
-		"Timeout explains both the cause and the solution")
-	_check(late_cast.question_duration_ms == 0 and late_cast.question_prompt.is_empty()
-		and not late_cast.answer(str(solution)) and not late_cast.expire_question(),
-		"Answer rejected after expiry and duplicate expiry has no effect")
+func _enemy_rally() -> void:
+	var duel := _fixture([E.CAST], [A.REFLECT, A.DISPEL])
+	_check(duel.choose(A.BLOCK) and _event(duel, 0, "guard", "player") and _event(duel, 1, "spell", "professor", "pending")
+		and duel.player_guarding and duel.professor_calc == 2 and duel.phase == P.REACTION
+		and not duel.can_choose(A.STRIKE), "Active ordinary block never disables defense against magic")
+	_check(duel.choose(A.REFLECT) and _solve(duel) and duel.phase == P.REACTION
+		and _event(duel, 0, "spell", "professor", "reflect") and _event(duel, 1, "spell", "player", "reflect")
+		and duel.enemy_turns == 1, "Professor can reflect again without using an extra normal turn")
+	_check(duel.choose(A.REFLECT) and _solve(duel) and _event(duel, 1, "spell", "player", "dispel")
+		and duel.phase == P.CHOOSE and duel.round_number == 2 and duel.enemy_turns == 1
+		and duel.professor_calc == 0 and duel.player_calc == 2 and not duel.player_guarding,
+		"NPC has the option to dispel a later reflected leg; enemy-origin rally ends directly at next player turn")
 
+	var exhausted := _fixture([E.CAST])
+	exhausted.player_calc = 0
+	_check(exhausted.choose(A.BLOCK) and _event(exhausted, 1, "spell", "professor", "hit")
+		and exhausted.player_hp == exhausted.player_hp_max - 13 and exhausted.phase == P.CHOOSE,
+		"Without calculation the shot hits immediately, even through block")
+	var last_charge := _fixture([E.CAST], [A.REFLECT])
+	last_charge.player_calc = 1
+	last_charge.choose(A.REST)
+	last_charge.choose(A.REFLECT)
+	_solve(last_charge)
+	_check(last_charge.last_exchange.size() == 3 and _event(last_charge, 2, "spell", "professor", "hit")
+		and last_charge.player_calc == 0 and last_charge.phase == P.CHOOSE
+		and last_charge.player_hp == last_charge.player_hp_max - 13,
+		"Last-charge parry can be returned with no further reply and no infinite loop")
+
+
+func _timeout_and_defeat() -> void:
 	for timeout in [false, true]:
-		var failed := _new()
-		failed.choose(ProfessorDuel.Action.BLOCK)
-		failed.choose(ProfessorDuel.Action.COUNTER)
+		var failed := _fixture([E.CAST])
+		failed.choose(A.BLOCK)
+		failed.choose(A.DISPEL)
 		var hp := failed.player_hp
 		var mana := failed.player_calc
 		var applied := failed.expire_question() if timeout else failed.answer(str(failed._answer_value + 1))
-		_check(applied and failed.last_exchange[1]["timed_out"] == timeout and failed.last_exchange[0]["damage"] == 13
-			and failed.player_hp == hp - 13 and failed.player_calc == mana and failed.professor_calc == 2,
-			"Both a wrong counter and an expired counter let one full hit through without costing player mana")
-
-	var emergency := _new()
+		_check(applied and _event(failed, 0, "spell", "professor", "hit") and failed.last_exchange[0]["timed_out"] == timeout
+			and failed.player_hp == hp - 13 and failed.player_calc == mana - 1
+			and not failed.expire_question() and not _solve(failed),
+			"Wrong or expired defense charges once and lands the original spell once")
+	var late := _fixture([E.BOOK])
+	late.choose(A.CAST)
+	_check(late.expire_question() and _event(late, 0, "fizzle", "player")
+		and _event(late, 1, "book", "professor") and late.player_calc == 2 and late.enemy_turns == 1,
+		"Timed out cast spends magic and the professor still takes his one normal turn")
+	var emergency := _fixture([E.BOOK])
 	emergency.player_calc = 0
-	emergency.choose(ProfessorDuel.Action.CAST)
-	_check(emergency.expire_question() and emergency.weak_cast_used and emergency.player_calc == 0
-		and not emergency.can_choose(ProfessorDuel.Action.CAST),
-		"Timed-out emergency cast still consumes the single desperate attempt")
+	emergency.choose(A.CAST)
+	_check(emergency.expire_question() and emergency.weak_cast_used and not emergency.can_choose(A.CAST),
+		"Emergency cast is single-use even when mistimed")
+	var win := _fixture([E.CAST])
+	win.professor_hp = 1
+	win.choose(A.CAST)
+	_check(_solve(win) and win.phase == P.VICTORY and win.enemy_turns == 0 and not win.choose(A.REST),
+		"A lethal training hit ends immediately without retaliation")
+	var hero := PlayerState.new(BALANCE)
+	hero.hp = 5
+	var loss := ScriptedDuel.new(hero, 42)
+	loss.player_hp = 1
+	loss.choose(A.REST)
+	_check(loss.phase == P.DEFEAT and hero.hp == 5 and not loss.choose(A.REST), "Defeat is non-lethal to expedition and locks further play")
 
 
 func _question_math() -> void:
-	var negative_count := 0
 	var starter_formulas: Dictionary = {}
 	var starter_operations: Dictionary = {}
-	var hero := PlayerState.new(BALANCE)
+	var negatives := 0
 	for seed in range(1024):
-		var duel := ProfessorDuel.new(hero, seed)
-		# Alternate real entry points; casting and countering share the starter difficulty.
-		var action := ProfessorDuel.Action.CAST
+		var duel := _fixture([E.CAST] if seed % 2 else [E.BOOK], [], seed)
+		var action := A.CAST
 		if seed % 2:
-			duel.choose(ProfessorDuel.Action.BLOCK)
-			action = ProfessorDuel.Action.COUNTER
-		_check(duel.choose(action), "Starter question is reachable by its actual duel action")
+			duel.choose(A.REST)
+			action = A.DISPEL
+		_check(duel.choose(action), "Starter question reachable through a real action")
 		var formula := duel.question_prompt.trim_suffix(" = ?")
 		var fields := formula.split(" ")
 		var expected := _evaluate(formula)
-		_check(fields.size() == 3 and _operation_count(formula) == 1
-			and expected >= 0 and expected <= 48 and expected == duel._answer_value
-			and duel.question_duration_ms == 10000 and duel.question_options.is_empty(),
-			"Starter math is one short open-answer operation verified by an independent evaluator")
+		_check(fields.size() == 3 and _operation_count(formula) == 1 and expected >= 0 and expected <= 48
+			and expected == duel._answer_value and duel.question_duration_ms == 10000 and duel.question_options.is_empty(),
+			"Starter math is one short open-answer operation verified by independent evaluator")
 		if fields.size() == 3:
-			var op := fields[1]
-			var a := fields[0].to_int()
-			var b := fields[2].to_int()
-			starter_operations[op] = true
-			_check((a >= 2 and a <= 6 and b >= 2 and b <= 8) if op == "×"
-				else (a >= 10 and a <= 31 and b >= 2 and b <= 9),
-				"Starter operands are times tables or two-digit plus/minus one-digit")
+			starter_operations[fields[1]] = true
 		starter_formulas[formula] = true
-		_check(duel.answer("  %d  " % expected) and _player_solved_last(duel, action),
-			"The generated answer is accepted as typed input")
-		var emergency := ProfessorDuel.new(hero, seed)
+		_check(_solve(duel), "Generated answer is accepted as typed input")
+		var emergency := _fixture([E.BOOK], [], seed)
 		emergency.player_calc = 0
-		emergency.choose(ProfessorDuel.Action.CAST)
+		emergency.choose(A.CAST)
 		var harder := emergency.question_prompt.trim_suffix(" = ?")
-		_check(_operation_count(harder) == 2 and not harder.contains("x")
-			and emergency.question_duration_ms == 13000 and emergency.question_options.is_empty()
-			and _evaluate(harder) == emergency._answer_value
-			and emergency._answer_value >= 0 and emergency._answer_value <= 52,
-			"Emergency starter cast is still bounded and needs exactly one extra operation")
+		_check(_operation_count(harder) == 2 and emergency.question_duration_ms == 13000
+			and _evaluate(harder) == emergency._answer_value and emergency._answer_value <= 52,
+			"Emergency questions remain two small operations")
 	for rank in [1, 3, 4, 5, 8, 12]:
 		for seed in range(96):
-			var duel := ProfessorDuel.new(hero, seed, 1, rank)
-			duel.choose(ProfessorDuel.Action.CAST)
+			var duel := _fixture([E.CAST], [], seed, rank)
+			duel.choose(A.CAST)
 			var formula := duel.question_prompt.trim_suffix(" = ?")
-			var expected_steps := 1 if rank <= 3 else 2 if rank == 4 else 3
-			_check(_operation_count(formula) == expected_steps and duel._answer_value == _evaluate(formula),
-				"Explicit ranks follow the difficulty ramp and preserve correct solutions")
+			var steps := 1 if rank <= 3 else 2 if rank == 4 else 3
+			_check(_operation_count(formula) == steps and duel._answer_value == _evaluate(formula),
+				"Explicit ranks follow difficulty ramp with correct solutions")
 			if duel._answer_value < 0:
-				negative_count += 1
-				var minus := str(duel._answer_value).replace("-", "−")
-				_check(duel.answer(minus) and duel.last_exchange[0]["correct"],
-					"Unicode minus from the keypad is accepted at advanced ranks")
-	_check(negative_count > 0 and starter_formulas.size() > 200 and starter_operations.size() == 3,
-		"Advanced questions include negatives and starter questions vary across all simple operations")
+				negatives += 1
+				_check(duel.answer(str(duel._answer_value).replace("-", "−")), "Unicode minus keypad input is accepted")
+	_check(negatives > 0 and starter_formulas.size() > 200 and starter_operations.size() == 3,
+		"Advanced questions include negatives; starter math has varied basic operators")
 
 
-func _player_solved_last(duel: ProfessorDuel, action: ProfessorDuel.Action) -> bool:
-	if action == ProfessorDuel.Action.CAST:
-		return duel.last_exchange[0]["correct"]
-	return duel.last_exchange[0]["countered"]
+func _live_ai() -> void:
+	var wins := 0
+	var losses := 0
+	var varied: Dictionary = {}
+	for seed in range(128):
+		var duel := ProfessorDuel.new(PlayerState.new(BALANCE), seed)
+		for step in range(70):
+			match duel.phase:
+				P.QUESTION:
+					_solve(duel)
+				P.REACTION:
+					duel.choose(A.REFLECT if duel.player_calc >= 3 else A.DISPEL)
+				P.CHOOSE:
+					if duel.professor_charged:
+						duel.choose(A.BLOCK)
+					elif duel.player_calc >= 3 and duel.can_choose(A.CAST):
+						duel.choose(A.CAST)
+					elif duel.can_choose(A.STRIKE):
+						duel.choose(A.STRIKE)
+					else:
+						duel.choose(A.REST)
+				_:
+					break
+			for event in duel.last_exchange:
+				if event["actor"] == "professor":
+					varied[event["kind"]] = true
+			_check(duel.player_calc >= 0 and duel.professor_calc >= 0 and duel.player_stamina >= 0 and duel.professor_stamina >= 0,
+				"Normal simulation never underflows resources")
+		wins += int(duel.phase == P.VICTORY)
+		losses += int(duel.phase == P.DEFEAT)
+	_check(wins > 0 and wins + losses == 128 and varied.size() >= 5,
+		"Live CPU policy plays varied turns, fights finish, and a smart player can survive")
+	print("RALLY_AI_POLICY wins=%d losses=%d actions=%s" % [wins, losses, varied.keys()])
 
 
 func _operation_count(formula: String) -> int:

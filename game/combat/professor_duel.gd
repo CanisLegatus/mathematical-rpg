@@ -1,26 +1,27 @@
 class_name ProfessorDuel
 extends RefCounted
 ## Rules for the optional, non-lethal outpost sparring match.
-## All damage and resource changes stay in this instance. Animation/UI consume
-## the resulting exchange events. The arena owns the monotonic clock and
-## calls expire_question() once; rules resolve answers and timeouts identically.
+## One normal action per side, player first. A spell's original caster owns
+## the interrupted turn until all of its legs resolve. Presentation consumes
+## ordered snapshots and owns the real-time deadline, never the combat rules.
 
-enum Action { STRIKE, BLOCK, DODGE, REST, CAST, COUNTER }
-enum Intent { BOOK, FORCE, WEAK_FORCE, REST }
-enum Phase { CHOOSE, QUESTION, VICTORY, DEFEAT }
+enum Action { STRIKE, BLOCK, CAST, REST, DISPEL, REFLECT, ACCEPT }
+enum Phase { CHOOSE, QUESTION, VICTORY, DEFEAT, REACTION }
+enum EnemyAction { BOOK, HEAVY, GUARD, HEAL, PREPARE, CAST, REST }
 
 const QUESTION_MS := 10000
+const REFLECTION_QUESTION_MS := 12000
 const EMERGENCY_QUESTION_MS := 13000
 const FORCE_COST := 2
+const DEFENSE_COST := 1
 const STRIKE_COST := 2
-const DODGE_COST := 3
 const BOOK_COST := 2
+const CHARGED_BOOK_COST := 3
 const REST_AMOUNT := 5
-const MAGIC_DODGE_CHANCE := 0.025
+const HEAL_AMOUNT := 10
 const MAX_LOG := 9
 
 var phase: Phase = Phase.CHOOSE
-var intent: Intent = Intent.BOOK
 var round_number := 1
 var player_hp: int
 var player_hp_max: int
@@ -34,6 +35,7 @@ var professor_stamina := 11
 var professor_stamina_max := 11
 var professor_calc := 4
 var professor_calc_max := 4
+
 var question_prompt := ""
 var question_duration_ms := 0
 var question_options: Array[String] = []
@@ -42,6 +44,10 @@ var event_log: Array[String] = []
 var last_exchange: Array[Dictionary] = []
 var weak_cast_used := false
 var professor_weak_cast_used := false
+var professor_charged := false
+var player_guarding := false
+var professor_guarding := false
+var rally_hops := 0
 
 var _strength: int
 var _armor: int
@@ -54,6 +60,12 @@ var _quiz_rng := RandomNumberGenerator.new()
 var _pending: Action = Action.CAST
 var _pending_weak := false
 var _answer_value := 0
+var _spell_origin := ""
+var _spell_id := 0
+var _spell_power := 0
+var _spell_weak := false
+var _heal_charges := 1
+var _last_enemy_action: EnemyAction = EnemyAction.REST
 
 
 func _init(player: PlayerState, seed: int, school_rank: int = 1, question_rank: int = 2,
@@ -64,12 +76,9 @@ func _init(player: PlayerState, seed: int, school_rank: int = 1, question_rank: 
 	_intellect = maxi(1, player.intellect)
 	_school_rank = clampi(school_rank, 1, 50)
 	_question_rank = clampi(question_rank, 1, 12)
-	# Legacy PlayerState doesn't yet have a separate endurance field. The
-	# sparring build can pass it independently, without repurposing agility.
 	player_stamina_max = clampi(10 + 2 * maxi(1, stamina_stat) + roundi(_strength / 6.0), 12, 36)
 	player_calc_max = clampi(2 * _intellect + 2 * _school_rank, 2, 24)
 	player_hp_max = maxi(1, player.max_hp)
-	# Sparring starts at full training health, then returns actual HP intact.
 	player_hp = player_hp_max
 	player_stamina = player_stamina_max
 	player_calc = player_calc_max
@@ -79,21 +88,17 @@ func _init(player: PlayerState, seed: int, school_rank: int = 1, question_rank: 
 
 
 func can_choose(action: int) -> bool:
+	if phase == Phase.REACTION:
+		return action == Action.ACCEPT or (action in [Action.DISPEL, Action.REFLECT] and player_calc >= DEFENSE_COST)
 	if phase != Phase.CHOOSE:
 		return false
 	match action:
 		Action.STRIKE:
 			return player_stamina >= STRIKE_COST
-		Action.BLOCK:
-			return intent == Intent.BOOK
-		Action.DODGE:
-			return intent != Intent.REST and player_stamina >= DODGE_COST
-		Action.REST:
+		Action.BLOCK, Action.REST:
 			return true
 		Action.CAST:
 			return player_calc >= FORCE_COST or (player_calc == 0 and not weak_cast_used)
-		Action.COUNTER:
-			return intent == Intent.FORCE
 	return false
 
 
@@ -101,46 +106,40 @@ func choose(action: int) -> bool:
 	if not can_choose(action):
 		return false
 	last_exchange.clear()
-	if action == Action.CAST or action == Action.COUNTER:
-		_pending = action as Action
-		_pending_weak = action == Action.CAST and player_calc == 0
-		_make_question()
-		phase = Phase.QUESTION
+	var notes: Array[String] = []
+	if phase == Phase.REACTION:
+		if action == Action.ACCEPT:
+			_spell_hit("professor", notes)
+			_record(notes)
+		else:
+			_open_question(action as Action, false)
 		return true
 
-	var notes: Array[String] = []
+	player_guarding = false
 	match action:
+		Action.CAST:
+			_open_question(Action.CAST, player_calc == 0)
+			return true
 		Action.STRIKE:
-			var energy := _stamina_fraction()
-			player_stamina -= STRIKE_COST
-			var accuracy := clampf(0.75 + 0.19 * energy + 0.008 * (_agility - 3), 0.62, 0.97)
-			if _rng.randf() < accuracy:
-				var raw := maxi(2, roundi((_strength + 1) * lerpf(0.78, 1.0, energy)) - 1)
-				var damage := _damage_professor(raw)
-				_event("player", "strike", true, damage)
-				notes.append("Ваш удар: −%d здоровья." % damage)
-			else:
-				_event("player", "strike", false)
-				notes.append("Вы промахнулись.")
+			_physical_attack(true, false, notes)
 		Action.BLOCK:
-			_event("player", "block", true)
-		Action.DODGE:
-			# Evasion uses energy available before paying, not after.
-			_dodge_fraction = _stamina_fraction()
-			player_stamina -= DODGE_COST
+			player_guarding = true
+			_event("player", "guard")
+			notes.append("Вы встаёте в блок.")
 		Action.REST:
 			var restored := mini(REST_AMOUNT, player_stamina_max - player_stamina)
 			player_stamina += restored
-			_event("player", "rest", true)
+			_event("player", "rest", {"amount": restored})
 			notes.append("Вы переводите дух: +%d выносливости." % restored)
-	_resolve_response(action, false, notes)
+	_enemy_turn(notes)
+	_record(notes)
 	return true
 
 
 func answer(input: String) -> bool:
 	if phase != Phase.QUESTION:
 		return false
-	# Invalid or empty UI input neither spends a charge nor stops the clock.
+	# Invalid input neither spends a charge nor stops the clock.
 	var normalized := input.strip_edges().replace("−", "-")
 	if normalized.length() > 8 or not normalized.is_valid_int():
 		return false
@@ -156,6 +155,7 @@ func expire_question() -> bool:
 
 
 func _resolve_question(correct: bool, timed_out: bool) -> void:
+	last_exchange.clear()
 	var notes: Array[String] = []
 	var action := _pending
 	if timed_out:
@@ -169,134 +169,255 @@ func _resolve_question(correct: bool, timed_out: bool) -> void:
 			weak_cast_used = true
 		else:
 			player_calc -= FORCE_COST
-		var kind := "weak_force" if _pending_weak else "force"
-		# The professor may duck the unpowered spell in the normal way.
-		# Full-strength magic is not ordinarily evaded.
-		var evaded := false
-		if correct and _pending_weak and professor_stamina >= DODGE_COST and _rng.randf() < 0.30:
-			professor_stamina -= DODGE_COST
-			evaded = true
-		var damage := 0
-		if correct and not evaded:
-			var power := 4 + roundi(_intellect * 0.55) if _pending_weak else 13 + _intellect + _school_rank
-			damage = _damage_professor(power)
-			notes.append("Ваше заклинание: −%d здоровья." % damage)
-		elif evaded:
-			notes.append("Жульбэн увернулся от слабого толчка.")
-		else:
-			notes.append("Заклинание рассеялось.")
-		_event("player", kind, correct and not evaded, damage, {
-			"correct": correct, "knockback": damage > 0, "timed_out": timed_out,
-		})
-		if evaded:
-			_event("professor", "dodge", true)
-	elif action == Action.COUNTER:
-		# Resolve the visual as the professor's spell followed by the counter.
 		if correct:
-			notes.append("Вы правильно рассчитали вектор и отразили толчок.")
+			var power := 4 + roundi(_intellect * 0.55) if _pending_weak else 13 + _intellect + _school_rank
+			_start_spell("player", power, _pending_weak, notes)
 		else:
-			notes.append("Контрприём не сработал.")
-	_resolve_response(action, correct, notes, timed_out)
-
-
-var _dodge_fraction := 0.0
-
-
-func dodge_chance() -> float:
-	if intent == Intent.FORCE:
-		return MAGIC_DODGE_CHANCE
-	if intent == Intent.REST:
-		return 0.0
-	return _ordinary_dodge_chance(_stamina_fraction())
-
-
-func _ordinary_dodge_chance(fraction: float) -> float:
-	const PROFESSOR_SPEED := 3
-	return clampf(lerpf(0.24, 0.66, fraction) + 0.035 * (_agility - PROFESSOR_SPEED), 0.12, 0.83)
-
-
-func _stamina_fraction() -> float:
-	return float(player_stamina) / float(player_stamina_max)
-
-
-func _resolve_response(action: int, correct: bool, notes: Array[String], timed_out := false) -> void:
-	if professor_hp <= 0:
-		phase = Phase.VICTORY
-		notes.append("Жульбэн опускает книгу. «Вот теперь можно и познакомиться».")
-		_record(notes)
-		return
-
-	var avoided := false
-	if action == Action.DODGE:
-		var chance := MAGIC_DODGE_CHANCE if intent == Intent.FORCE else _ordinary_dodge_chance(_dodge_fraction)
-		avoided = _rng.randf() < chance
-		_event("player", "dodge", avoided)
-		notes.append("Вы увернулись." if avoided else "Уклонение не удалось.")
-
-	match intent:
-		Intent.BOOK:
-			professor_stamina -= BOOK_COST
-			var blocked := action == Action.BLOCK
-			var force := 9 + roundi(2.0 * float(professor_stamina + BOOK_COST) / professor_stamina_max)
-			var damage := maxi(1, force - _armor)
-			if blocked:
-				# Armour and agility make the reduction better, not a second
-				# independent chance roll; block should always be legible.
-				var residual := clampf(0.55 - 0.025 * _armor - 0.02 * (_agility - 1), 0.21, 0.55)
-				damage = maxi(1, roundi(damage * residual))
-			damage = _damage_player(0 if avoided else damage)
-			_event("professor", "book", not avoided, damage, {"blocked": blocked})
-			if damage > 0:
-				notes.append("Удар книгой%s: −%d здоровья." % [" по блоку" if blocked else "", damage])
-		Intent.FORCE:
-			professor_calc -= FORCE_COST
-			var countered := action == Action.COUNTER and correct
-			var damage := _damage_player(0 if avoided or countered else 13)
-			_event("professor", "force", not avoided and not countered, damage,
-				{"countered": countered, "knockback": damage > 0})
-			if action == Action.COUNTER:
-				_event("player", "counter", countered, 0, {"correct": correct, "timed_out": timed_out})
-			if damage > 0:
-				notes.append("Силовое заклинание: −%d здоровья." % damage)
-		Intent.WEAK_FORCE:
-			professor_weak_cast_used = true
-			var damage := _damage_player(0 if avoided else 6)
-			_event("professor", "weak_force", not avoided, damage, {"knockback": damage > 0})
-			if damage > 0:
-				notes.append("Слабый толчок: −%d здоровья." % damage)
-		Intent.REST:
-			professor_stamina = mini(professor_stamina_max, professor_stamina + REST_AMOUNT)
-			_event("professor", "rest", true)
-			notes.append("Жульбэн переводит дух.")
-	if player_hp <= 0:
-		phase = Phase.DEFEAT
-		notes.append("Жульбэн прекращает спарринг. Здоровье в экспедиции не изменилось.")
+			_event("player", "fizzle", {"weak": _pending_weak, "timed_out": timed_out})
+			notes.append("Ваше заклинание рассеялось.")
+			_enemy_turn(notes)
 	else:
-		round_number += 1
-		intent = _next_intent()
-		phase = Phase.CHOOSE
+		player_calc -= DEFENSE_COST
+		if not correct:
+			_spell_hit("professor", notes, timed_out)
+		elif action == Action.DISPEL:
+			_spell_event("professor", "dispel")
+			notes.append("Вы погасили снаряд.")
+			_finish_spell(notes)
+		else:
+			_spell_event("professor", "reflect")
+			notes.append("Вы вернули снаряд Жульбэну.")
+			rally_hops += 1
+			_spell_leg("player", notes)
 	_record(notes)
 
 
-func _next_intent() -> Intent:
-	if professor_calc >= FORCE_COST and round_number % 2 == 0:
-		return Intent.FORCE
-	if professor_calc == 0 and not professor_weak_cast_used and round_number >= 5:
-		return Intent.WEAK_FORCE
-	if professor_stamina < BOOK_COST or (round_number > 5 and round_number % 4 == 2):
-		return Intent.REST
-	return Intent.BOOK
+func _enemy_turn(notes: Array[String]) -> void:
+	if _check_finished(notes):
+		return
+	# The shield lasted through the previous player attack and any ensuing rally.
+	professor_guarding = false
+	var action := _enemy_action()
+	_last_enemy_action = action
+	match action:
+		EnemyAction.BOOK, EnemyAction.HEAVY:
+			_physical_attack(false, action == EnemyAction.HEAVY, notes)
+		EnemyAction.GUARD:
+			professor_guarding = true
+			_event("professor", "guard")
+			notes.append("Жульбэн ставит щит.")
+		EnemyAction.HEAL:
+			var amount := mini(HEAL_AMOUNT, professor_hp_max - professor_hp)
+			_heal_charges -= 1
+			professor_hp += amount
+			_event("professor", "heal", {"amount": amount})
+			notes.append("Жульбэн восстанавливает %d здоровья." % amount)
+		EnemyAction.PREPARE:
+			professor_charged = true
+			_event("professor", "charge")
+			notes.append("Жульбэн готовит мощный удар.")
+		EnemyAction.CAST:
+			var weak := professor_calc < FORCE_COST
+			if weak:
+				professor_weak_cast_used = true
+			else:
+				professor_calc -= FORCE_COST
+			_start_spell("professor", 6 if weak else 13, weak, notes)
+			return
+		EnemyAction.REST:
+			var amount := mini(REST_AMOUNT, professor_stamina_max - professor_stamina)
+			professor_stamina += amount
+			_event("professor", "rest", {"amount": amount})
+			notes.append("Жульбэн переводит дух.")
+	_finish_round(notes)
 
 
-func _make_question() -> void:
-	question_options.clear()
-	question_duration_ms = EMERGENCY_QUESTION_MS if _pending_weak else QUESTION_MS
-	if _pending_weak:
-		_make_emergency_question()
-	elif _question_rank <= 3:
-		_make_basic_question()
+func _enemy_action() -> EnemyAction:
+	if professor_charged:
+		return EnemyAction.HEAVY
+	if _heal_charges > 0 and professor_hp <= 12:
+		return EnemyAction.HEAL
+	if professor_stamina < BOOK_COST:
+		# A tired professor can still use charged magic, but must rest if depleted.
+		if professor_calc >= FORCE_COST and _rng.randf() < 0.45:
+			return EnemyAction.CAST
+		return EnemyAction.REST
+
+	var roll := _rng.randf()
+	if professor_calc >= FORCE_COST and roll < (0.50 if player_guarding else 0.34):
+		return EnemyAction.CAST
+	if professor_stamina >= CHARGED_BOOK_COST and roll < (0.74 if player_guarding else 0.57):
+		return EnemyAction.PREPARE
+	if professor_calc == 0 and not professor_weak_cast_used and professor_hp <= 20 and roll >= 0.79:
+		return EnemyAction.CAST
+	if not player_guarding and professor_hp < professor_hp_max and _last_enemy_action != EnemyAction.GUARD and roll >= 0.87:
+		return EnemyAction.GUARD
+	return EnemyAction.BOOK
+
+
+func _physical_attack(player_attacks: bool, charged: bool, notes: Array[String]) -> void:
+	var actor := "player" if player_attacks else "professor"
+	var kind := "strike" if player_attacks else "book"
+	var blocked := professor_guarding if player_attacks else player_guarding
+	var raw: int
+	if player_attacks:
+		var energy := float(player_stamina) / float(player_stamina_max)
+		player_stamina -= STRIKE_COST
+		raw = maxi(2, roundi((_strength + 1) * lerpf(0.78, 1.0, energy)) - 1)
 	else:
-		_make_advanced_question()
+		var energy := float(professor_stamina) / float(professor_stamina_max)
+		professor_stamina -= CHARGED_BOOK_COST if charged else BOOK_COST
+		raw = maxi(1, (17 if charged else 9) + roundi(2.0 * energy) - _armor)
+		if charged:
+			professor_charged = false
+
+	var outcome := "hit"
+	if blocked:
+		outcome = "block"
+		raw = maxi(1, roundi(raw * 0.42)) if charged else 0
+	elif _physical_evaded(not player_attacks):
+		outcome = "dodge"
+		raw = 0
+	var damage := _damage(not player_attacks, raw)
+	_event(actor, kind, {"outcome": outcome, "damage": damage, "charged": charged})
+	if outcome == "dodge":
+		notes.append("Жульбэн увернулся." if player_attacks else "Вы увернулись.")
+	elif outcome == "block":
+		if player_attacks:
+			notes.append("Щит Жульбэна остановил удар.")
+		elif damage > 0:
+			notes.append("Мощный удар сквозь блок: −%d здоровья." % damage)
+		else:
+			notes.append("Блок остановил удар.")
+	else:
+		var label := "Ваш удар" if player_attacks else ("Мощный удар книгой" if charged else "Удар книгой")
+		notes.append("%s: −%d здоровья." % [label, damage])
+
+
+func _physical_evaded(target_is_player: bool) -> bool:
+	var energy := float(player_stamina) / float(player_stamina_max) if target_is_player else float(professor_stamina) / float(professor_stamina_max)
+	var agility := _agility if target_is_player else 3
+	var opponent := 3 if target_is_player else _agility
+	var odds := clampf(0.09 + 0.15 * energy + 0.026 * (agility - opponent), 0.05, 0.50)
+	return _rng.randf() < odds
+
+
+func _start_spell(source: String, power: int, weak: bool, notes: Array[String]) -> void:
+	_spell_id += 1
+	_spell_origin = source
+	_spell_power = power
+	_spell_weak = weak
+	rally_hops = 0
+	_spell_leg(source, notes)
+
+
+func _spell_leg(source: String, notes: Array[String]) -> void:
+	if source == "professor":
+		if player_calc >= DEFENSE_COST:
+			phase = Phase.REACTION
+			_spell_event(source, "pending")
+			notes.append("Снаряд летит к вам.")
+		else:
+			_spell_hit(source, notes)
+		return
+
+	if professor_calc >= DEFENSE_COST:
+		var defense := _enemy_spell_defense()
+		if defense in [Action.DISPEL, Action.REFLECT]:
+			professor_calc -= DEFENSE_COST
+			if _enemy_defense_success(defense):
+				if defense == Action.REFLECT:
+					_spell_event(source, "reflect")
+					notes.append("Жульбэн вернул снаряд.")
+					rally_hops += 1
+					_spell_leg("professor", notes)
+				else:
+					_spell_event(source, "dispel")
+					notes.append("Жульбэн погасил снаряд.")
+					_finish_spell(notes)
+				return
+	_spell_hit(source, notes)
+
+
+func _enemy_spell_defense() -> Action:
+	var roll := _rng.randf()
+	if roll < (0.48 if player_calc < DEFENSE_COST else 0.36):
+		return Action.REFLECT
+	if roll < 0.79:
+		return Action.DISPEL
+	return Action.ACCEPT
+
+
+func _enemy_defense_success(action: Action) -> bool:
+	# Return is harder than breaking the formula for both combatants.
+	var odds := 0.68 if action == Action.REFLECT else 0.87
+	if _spell_weak:
+		odds += 0.08
+	return _rng.randf() < odds
+
+
+func _spell_hit(source: String, notes: Array[String], timed_out := false) -> void:
+	var damage := _damage(source == "professor", _spell_power)
+	_spell_event(source, "hit", damage, timed_out)
+	var label := "Магия Жульбэна" if source == "professor" else "Ваше заклинание"
+	notes.append("%s: −%d здоровья." % [label, damage])
+	_finish_spell(notes)
+
+
+func _spell_event(source: String, outcome: String, damage := 0, timed_out := false) -> void:
+	_event(source, "spell", {"damage": damage, "outcome": outcome, "weak": _spell_weak,
+		"hops": rally_hops, "spell_id": _spell_id, "timed_out": timed_out,
+		"target": "player" if source == "professor" else "professor"})
+
+
+func _finish_spell(notes: Array[String]) -> void:
+	var origin := _spell_origin
+	_spell_origin = ""
+	# A rally takes no extra normal turns, regardless of who lands the hit.
+	if origin == "player":
+		_enemy_turn(notes)
+	else:
+		_finish_round(notes)
+
+
+func _finish_round(notes: Array[String]) -> void:
+	player_guarding = false
+	if _check_finished(notes):
+		return
+	round_number += 1
+	phase = Phase.CHOOSE
+
+
+func _check_finished(notes: Array[String]) -> bool:
+	if professor_hp <= 0:
+		phase = Phase.VICTORY
+		notes.append("Жульбэн опускает книгу. Спарринг выигран.")
+	elif player_hp <= 0:
+		phase = Phase.DEFEAT
+		notes.append("Жульбэн останавливает спарринг. Здоровье экспедиции не изменилось.")
+	else:
+		return false
+	player_guarding = false
+	return true
+
+
+func _open_question(action: Action, weak: bool) -> void:
+	_pending = action
+	_pending_weak = weak
+	phase = Phase.QUESTION
+	question_options.clear()
+	if weak:
+		question_duration_ms = EMERGENCY_QUESTION_MS
+		_make_emergency_question()
+	elif action == Action.REFLECT:
+		question_duration_ms = REFLECTION_QUESTION_MS
+		_make_emergency_question()
+	else:
+		question_duration_ms = QUESTION_MS
+		if _question_rank <= 3:
+			_make_basic_question()
+		else:
+			_make_advanced_question()
 	question_prompt += " = ?"
 
 
@@ -359,25 +480,32 @@ func _make_advanced_question() -> void:
 			_answer_value = a - (b + c) * d
 
 
-func _damage_professor(amount: int) -> int:
-	var damage := mini(professor_hp, maxi(amount, 0))
-	professor_hp -= damage
-	return damage
+func _damage(target_is_player: bool, amount: int) -> int:
+	if target_is_player:
+		var applied := mini(player_hp, maxi(amount, 0))
+		player_hp -= applied
+		return applied
+	var applied := mini(professor_hp, maxi(amount, 0))
+	professor_hp -= applied
+	return applied
 
 
-func _damage_player(amount: int) -> int:
-	var damage := mini(player_hp, maxi(amount, 0))
-	player_hp -= damage
-	return damage
-
-
-func _event(actor: String, kind: String, hit: bool, damage: int = 0, extra: Dictionary = {}) -> void:
-	var data := {"actor": actor, "kind": kind, "hit": hit, "damage": damage}
-	data.merge(extra)
+func _event(actor: String, kind: String, extra: Dictionary = {}) -> void:
+	var data := {
+		"actor": actor, "kind": kind, "damage": 0, "round": round_number,
+		"player_hp": player_hp, "professor_hp": professor_hp,
+		"player_stamina": player_stamina, "professor_stamina": professor_stamina,
+		"player_calc": player_calc, "professor_calc": professor_calc,
+		"player_guarding": player_guarding, "professor_guarding": professor_guarding,
+		"professor_charged": professor_charged,
+	}
+	data.merge(extra, true)
 	last_exchange.append(data)
 
 
 func _record(notes: Array[String]) -> void:
+	if notes.is_empty():
+		return
 	last_message = " ".join(notes)
 	event_log.append(last_message)
 	if event_log.size() > MAX_LOG:

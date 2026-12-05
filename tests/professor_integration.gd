@@ -1,12 +1,32 @@
 extends SceneTree
 
+class ScriptedDuel extends ProfessorDuel:
+	var turns: Array[ProfessorDuel.EnemyAction] = []
+	var defenses: Array[ProfessorDuel.Action] = []
+	var auto_dodge := false
+	func _enemy_action() -> ProfessorDuel.EnemyAction:
+		return turns.pop_front() if not turns.is_empty() else EnemyAction.REST
+	func _enemy_spell_defense() -> ProfessorDuel.Action:
+		return defenses.pop_front() if not defenses.is_empty() else Action.ACCEPT
+	func _enemy_defense_success(_action: ProfessorDuel.Action) -> bool:
+		return true
+	func _physical_evaded(_target_is_player: bool) -> bool:
+		return auto_dodge
+
+
 var _out := ""
 var _errors := 0
-var _strikes: Array[StringName] = []
+var _game: Node
+var _arena: ProfessorArena
+var _world: WorldState
 
 
 func _initialize() -> void:
 	_run.call_deferred()
+
+
+func _mode() -> String:
+	return "integration"
 
 
 func _check(condition: bool, message: String) -> void:
@@ -21,124 +41,163 @@ func _run() -> void:
 		_out = args[0]
 		DirAccess.make_dir_recursive_absolute(_out)
 	root.size = Vector2i(888, 444) if args.has("landscape") else Vector2i(444, 888)
-	var game := (load("res://game/ui/main.tscn") as PackedScene).instantiate()
-	game._save_path = "user://professor-integration-%d.save" % Time.get_ticks_usec()
-	root.add_child(game)
+	_game = (load("res://game/ui/main.tscn") as PackedScene).instantiate()
+	_game._save_path = "user://professor-rally-%s-%d.save" % [_mode(), Time.get_ticks_usec()]
+	root.add_child(_game)
 	await process_frame
-	game._seed_input.text = "42"
-	game._start()
-	var world: WorldState = game._turns.world
-	var cell := world.map.mentor_cell
-	_check(cell != WorldState.NO_EXIT and world.visible_cells().has(cell), "Zhulben spawned in sight of a new expedition")
-	_check(world.enemy_at(cell) == null and world.traversal_occupancy().has(cell), "The mentor has a solid, unoccupied tile, not a hostile encounter")
+	_game._seed_input.text = "42"
+	_game._start()
+	_world = _game._turns.world
+	var cell := _world.map.mentor_cell
+	_check(cell != WorldState.NO_EXIT and _world.visible_cells().has(cell), "Zhulben spawned in sight")
+	_check(_world.enemy_at(cell) == null and _world.traversal_occupancy().has(cell), "The mentor has a solid neutral tile")
 	if cell == WorldState.NO_EXIT:
 		quit(1)
 		return
-	game._route_to(cell)
-	await _until(func() -> bool: return world.near_mentor() and not game._route_active)
-	_check(world.near_mentor() and game._professor_button.is_visible_in_tree(), "A tap routes next to the mentor and shows Talk")
+	_game._route_to(cell)
+	await _until(func() -> bool: return _world.near_mentor() and not _game._route_active)
+	_check(_world.near_mentor() and _game._professor_button.is_visible_in_tree(), "A tap routes next to the mentor")
 	await _save_frame("01-vstrecha.png")
-	var before_cell := world.player.cell
-	var before_hp := world.player.hp
-	var before_turn: int = game._turns.turn_count
-	game._professor_button.pressed.emit()
-	_check(game._professor_dialogue.visible and not game._game.visible and not game._dungeon_view._input_enabled,
+	var before_cell := _world.player.cell
+	var before_hp := _world.player.hp
+	var before_turn: int = _game._turns.turn_count
+	_game._professor_button.pressed.emit()
+	_check(_game._professor_dialogue.visible and not _game._game.visible and not _game._dungeon_view._input_enabled,
 		"Talk opens the actual dialogue and suspends the dungeon")
-	_check(game._professor_dialogue._choices.get_child_count() == 4, "Dialogue branches are present")
-	game._professor_dialogue._choices.get_child(1).pressed.emit()
-	_check(game._professor_dialogue._line.text.contains("заклинания"), "A dialogue choice changes the professor's answer")
-	await _save_frame("02-dialog.png")
-	game._professor_dialogue._choices.get_child(2).pressed.emit()
-	var arena: ProfessorArena = game._professor_arena
-	_check(arena.visible and not game._professor_dialogue.visible and arena._duel != null, "Sparring is reachable through dialogue")
-	if arena._duel == null:
+	_game._professor_dialogue._choices.get_child(1).pressed.emit()
+	_check(_game._professor_dialogue._line.text.contains("заклинания"), "Dialogue choices change the answer")
+	_game._professor_dialogue._choices.get_child(2).pressed.emit()
+	_arena = _game._professor_arena
+	_check(_arena.visible and _arena._duel != null and not _game._professor_dialogue.visible, "Sparring is reachable through dialogue")
+	if _arena._duel == null:
 		quit(1)
 		return
-	arena._professor.impact.connect(func(state: StringName) -> void:
-		_strikes.append(state)
-		_save_frame("impact-%s.png" % state))
-	await create_timer(0.43).timeout
-	await _save_frame("03-sparring.png")
-	var duel := arena._duel
-	arena._buttons[ProfessorDuel.Action.BLOCK].pressed.emit()
-	await _until(func() -> bool: return not arena._playing)
-	_check(duel.round_number == 2 and duel.intent == ProfessorDuel.Intent.FORCE and &"book" in _strikes,
-		"The real Block button spends a round without maths and plays the book attack")
-	await create_timer(0.55).timeout
-	await _save_frame("04-zaklinanie.png")
-	arena._buttons[ProfessorDuel.Action.COUNTER].pressed.emit()
-	_check(duel.phase == ProfessorDuel.Phase.QUESTION and arena._deadline_ms < 0,
-		"The timer does not run during the release animation")
-	await _until(func() -> bool: return arena._deadline_ms >= 0)
-	_check(arena._question_box.is_visible_in_tree() and arena._shot == ProfessorArena.Shot.SLOW,
-		"Question appears only after the actual projectile is launched")
-	var start_position := arena._shot_progress
-	await create_timer(0.35).timeout
-	_check(arena._shot_progress > start_position and arena._shot_progress < 0.6
-		and arena._scene.scale.x >= 1.45 and arena._clock_bar.value < 1.0,
-		"The projectile moves in slow motion and the real clock counts down inside the camera move")
-	_check(is_equal_approx(Engine.time_scale, 1.0), "Screen effects do not slow the real clock")
-	await _save_frame("05-kontrpriem.png")
-	var hp_before_counter := duel.player_hp
-	var keypad := arena._question_box.get_child(-1) as GridContainer
-	for digit: String in str(duel._answer_value):
-		for child: Button in keypad.get_children():
-			if child.text == ("−" if digit == "-" else digit):
-				child.pressed.emit()
-				break
-	_check(arena._answer.text == str(duel._answer_value), "Phone keypad enters the integer with no OS keyboard")
-	arena._send.pressed.emit()
-	await _until(func() -> bool: return arena._shot == ProfessorArena.Shot.RECOVER)
-	_check(&"cast" in _strikes and duel.player_hp == hp_before_counter and arena._shot_progress < 1.0,
-		"A correct answer visibly shatters the projectile before contact with no HP loss")
-	await _until(func() -> bool: return arena._shot_age >= 0.09)
-	_check(arena._shot == ProfessorArena.Shot.RECOVER and arena._focus_strength >= 0.99
-		and arena._projectile._burst_age < arena._shot_age * 0.8,
-		"Successful counter holds the closeup and slows its shards before pulling back")
-	await _save_frame("06-razbito.png")
-	await _until(func() -> bool: return not arena._playing)
-	_check(not arena._vision.visible, "Successful interception does not distort the hero's vision")
-	await _until(func() -> bool: return arena._scene.scale.is_equal_approx(Vector2.ONE))
-	_check(arena._scene.scale.is_equal_approx(Vector2.ONE), "Camera returns to wide view after its recoil settles")
-	arena._buttons[ProfessorDuel.Action.BLOCK].pressed.emit()
-	await _until(func() -> bool: return not arena._playing)
-	arena._buttons[ProfessorDuel.Action.COUNTER].pressed.emit()
-	await _until(func() -> bool: return arena._deadline_ms >= 0)
-	var timeout_before := duel.player_hp
-	# Keep this integration fast: rules cover the full budget and this advances to the real deadline boundary.
-	arena._deadline_ms = Time.get_ticks_msec() + 220
-	await _until(func() -> bool: return arena._shot == ProfessorArena.Shot.RECOVER)
-	_check(duel.player_hp < timeout_before and arena._shot_progress == 1.0 and duel.last_message.contains("Время"),
-		"An actual UI timeout hits the hero and gives the answer feedback")
-	await create_timer(0.065).timeout
-	_check(arena._vision.visible and arena._vision_power > 0.9 and arena._kick_power > 0.9,
-		"Direct force hit kicks the camera and applies strong vision blur")
-	await _save_frame("07-udar.png")
-	await _until(func() -> bool: return not arena._playing)
-	await _until(func() -> bool: return not arena._vision.visible)
-	_check(not arena._vision.visible and arena._scene.scale.is_equal_approx(Vector2.ONE),
-		"Vision clears and the camera settles without moving the HUD")
-	arena._exit.pressed.emit()
-	_check(not arena.visible and game._game.visible and game._dungeon_view._input_enabled,
-		"Leaving sparring restores field controls")
-	_check(world.player.hp == before_hp and world.player.cell == before_cell and game._turns.turn_count == before_turn,
+	match _mode():
+		"feedback": await _feedback()
+		"focus": await _rally()
+		_:
+			await _physical()
+			await _rally()
+	_arena._exit.pressed.emit()
+	_check(not _arena.visible and _game._game.visible and _game._dungeon_view._input_enabled, "Leaving restores field controls")
+	_check(_world.player.hp == before_hp and _world.player.cell == before_cell and _game._turns.turn_count == before_turn,
 		"Training changes no health, position or turns in the real expedition")
-	_check(world.save_expedition(before_turn, game._save_path) == OK, "Save after the sparring")
-	var saved := WorldState.load_expedition(game.BALANCE, game.DUNGEON, game.SKELETON, game.ELITE, game._save_path)
+	_check(_world.save_expedition(before_turn, _game._save_path) == OK, "Save after the sparring")
+	var saved := WorldState.load_expedition(_game.BALANCE, _game.DUNGEON, _game.SKELETON, _game.ELITE, _game._save_path)
 	_check(not saved.is_empty() and saved["world"].map.mentor_cell == cell, "Unique NPC tile survives saving and loading")
-	WorldState.clear_saved_expedition(game._save_path)
-	game.queue_free()
+	WorldState.clear_saved_expedition(_game._save_path)
+	_game.queue_free()
 	await process_frame
 	if _errors == 0:
-		print("PROFESSOR_INTEGRATION_OK")
+		print("PROFESSOR_%s_OK" % ("PLAYER_FOCUS" if _mode() == "focus" else _mode().to_upper()))
 	quit(int(_errors > 0))
 
 
-func _until(condition: Callable) -> void:
-	var elapsed := 0.0
-	while not condition.call() and elapsed < 4.0:
-		await create_timer(0.04).timeout
-		elapsed += 0.04
+func _fresh() -> ScriptedDuel:
+	var duel := ScriptedDuel.new(_world.player, 42)
+	_arena.present(duel)
+	return duel
+
+
+func _done() -> bool:
+	return await _until(func() -> bool: return not _arena._playing)
+
+
+func _press(action: int) -> void:
+	(_arena._buttons[action] as Button).pressed.emit()
+
+
+func _solve(duel: ScriptedDuel) -> void:
+	for digit: String in str(duel._answer_value):
+		for child: Button in _arena._keypad_grid.get_children():
+			if child.text == ("−" if digit == "-" else digit):
+				child.pressed.emit()
+				break
+	_check(_arena._answer.text == str(duel._answer_value), "Phone keypad enters the integer with no OS keyboard")
+	_arena._send.pressed.emit()
+
+
+func _physical() -> void:
+	var duel := _fresh()
+	duel.turns.assign([ProfessorDuel.EnemyAction.BOOK, ProfessorDuel.EnemyAction.PREPARE, ProfessorDuel.EnemyAction.HEAVY])
+	await process_frame
+	var hp := duel.player_hp
+	_press(ProfessorDuel.Action.BLOCK)
+	_check(await _done(), "The blocked book exchange finishes")
+	_check(duel.player_hp == hp and _arena._shown_events[-1]["outcome"] == "block"
+		and _arena._shown_events[-1]["damage"] == 0, "One paid block fully stops an ordinary strike")
+	_press(ProfessorDuel.Action.STRIKE)
+	_check(await _done(), "A preparation turn finishes")
+	_check(duel.professor_charged and _arena._shown_events[-1]["kind"] == "charge" and duel.player_hp == hp,
+		"Charging actually spends Zhulben's turn, with no simultaneous hit")
+	_press(ProfessorDuel.Action.BLOCK)
+	_check(await _done(), "The charged book exchange finishes")
+	_check(duel.player_hp < hp and _arena._shown_events[-1]["charged"] and _arena._shown_events[-1]["outcome"] == "block",
+		"A real heavy physical attack leaks reduced damage through block")
+	await _save_frame("02-physical.png")
+
+
+func _rally() -> void:
+	var duel := _fresh()
+	duel.defenses.assign([ProfessorDuel.Action.REFLECT, ProfessorDuel.Action.REFLECT])
+	duel.turns.assign([ProfessorDuel.EnemyAction.REST])
+	await process_frame
+	_press(ProfessorDuel.Action.CAST)
+	await create_timer(0.39).timeout
+	_check(_arena._projectile._charging and _arena._scene.scale.x >= 1.25, "Hero closes up and gathers a charge while math is live")
+	await _save_frame("03-player-cast.png")
+	_solve(duel)
+	_check(await _done(), "First redirected flight reaches the reaction window")
+	_check(duel.phase == ProfessorDuel.Phase.REACTION and duel.rally_hops == 1
+		and _arena._projectile._active and _arena._deadline_ms > Time.get_ticks_msec(),
+		"Enemy reflection returns the same spell and opens a real-time reaction")
+	var hp := duel.player_hp
+	await _save_frame("04-return.png")
+	_press(ProfessorDuel.Action.REFLECT)
+	var present_hops := duel.rally_hops
+	_check(duel.phase == ProfessorDuel.Phase.QUESTION and _arena._answer.editable and present_hops == 1,
+		"Choosing reflect opens a separate typed problem")
+	_solve(duel)
+	_check(await _done(), "The second outward and third return flights finish")
+	_check(duel.phase == ProfessorDuel.Phase.REACTION and duel.rally_hops == 3 and duel.player_hp == hp,
+		"Both fighters can return the exact same spell more than once without premature damage")
+	_check(_arena._shown_events.filter(func(e: Dictionary) -> bool: return e.get("outcome") == "reflect").size() == 3,
+		"Presentation observed all three mirror contacts")
+	await _save_frame("05-rally.png")
+	_press(ProfessorDuel.Action.DISPEL)
+	_solve(duel)
+	_check(await _until(func() -> bool: return _arena._status.text == "ФОРМУЛА РАЗБИТА"), "Dispel shows a distinct shatter")
+	await create_timer(0.10).timeout
+	_check(_arena._focus_strength > 0.93 and _arena._projectile._burst_age < 0.10, "Closeup and particles hold on dispel")
+	await _save_frame("06-dispel.png")
+	_check(await _done(), "The final enemy rest and return to player turn finish")
+	_check(duel.phase == ProfessorDuel.Phase.CHOOSE and duel.round_number == 2 and duel.player_hp == hp and duel.player_calc == 0,
+		"One rally consumes math charges, not extra turns")
+
+
+func _feedback() -> void:
+	var duel := _fresh()
+	duel.turns.assign([ProfessorDuel.EnemyAction.CAST])
+	await process_frame
+	var hp := duel.player_hp
+	_press(ProfessorDuel.Action.BLOCK)
+	_check(await _done(), "Late defence enters the incoming reaction")
+	_check(duel.phase == ProfessorDuel.Phase.REACTION and duel.player_guarding, "Doing a block does not remove a magic reaction")
+	_press(ProfessorDuel.Action.DISPEL)
+	_arena._deadline_ms = Time.get_ticks_msec() + 210
+	_check(await _until(func() -> bool: return _arena._vision.visible), "A timed-out solve hits and causes vision blur")
+	_check(duel.player_hp < hp and _arena._kick_power > 0.80 and duel.last_message.contains("Время"), "Timeout damages through a physical block")
+	await _save_frame("07-vision.png")
+	_check(await _done(), "Timed-out exchange concludes")
+	_check(await _until(func() -> bool: return not _arena._vision.visible), "Sight returns without changing Engine.time_scale")
+
+
+func _until(condition: Callable) -> bool:
+	for i in range(240):
+		if condition.call():
+			return true
+		await create_timer(0.025).timeout
+	return false
 
 
 func _save_frame(filename: String) -> void:

@@ -18,15 +18,9 @@ const FEEDBACK_LIFETIME := 1.75
 const STAMINA_COLOR := Color("#b5ce83")
 const MAGIC_COLOR := Color("#78bdf5")
 const URGENT := Color("#ff775c")
-const FAST_FLIGHT := 0.19
-const SLOW_IN := 0.16
-const ZOOM_OUT := 0.39
 const SHATTER_HOLD := 0.22
+const REACTION_MS := 3600
 const DAMAGE_LENS: Shader = preload("res://game/ui/professor_damage_lens.gdshader")
-enum Shot { NONE, WINDUP, SLOW, FINISH, RECOVER }
-enum Beat { NONE, CHARGE, TRAVEL, HIT, FIZZLE, EVADE }
-const BOLT_TRAVEL := 0.33
-const EVADE_BEAT := 0.39
 
 var _duel: ProfessorDuel
 var _root: VBoxContainer
@@ -43,24 +37,25 @@ var _vision_age := 10.0
 var _vision_power := 0.0
 var _vision_direction := Vector2.LEFT
 var _focus_strength := 0.0
-var _beat := Beat.NONE
-var _beat_age := 0.0
-var _beat_progress := 0.0
-var _beat_weak := false
-var _beat_hit_strength := 0.50
-var _evade_from := Vector2.ZERO
 var _focus_point := Vector2.ZERO
-var _shot := Shot.NONE
-var _shot_age := 0.0
-var _shot_progress := 0.0
-var _shot_result := false
-var _shot_start := 0.0
-var _shot_end := 1.0
-var _arrival := false
-var _normal_flight := -1.0
-var _normal_strength := 1.0
+var _camera_offset := Vector2.ZERO
+var _camera_zoom := 1.0
+var _incoming: Dictionary = {}
+var _bolt := Vector2.ZERO
+var _bolt_from := Vector2.ZERO
+var _redirect_point := Vector2.ZERO
+var _redirect_live := false
 var _question_action := -1
 var _deadline_ms := -1
+var _deadline_total := 1
+var _answer_controls: VBoxContainer
+var _reaction_panel: HBoxContainer
+var _rally_readout: Label
+var _hud_phase := ""
+var _upper_result := ""
+var _enemy_book_event: Dictionary = {}
+var _cast_camera_started_at := 0
+var _shown_events: Array[Dictionary] = []
 var _clock_bar: ProgressBar
 var _clock_readout: Label
 var _clock_fill: StyleBoxFlat
@@ -87,7 +82,6 @@ var _feedback: Control
 var _player_shadow: Polygon2D
 var _playing := false
 var _session := 0
-var _held := &""
 var _chrome_scale := 1.0
 
 
@@ -163,15 +157,13 @@ func _ready() -> void:
 	_result.max_lines_visible = 2
 	controls.add_child(_result)
 	_action_grid = GridContainer.new()
-	_action_grid.columns = 3
+	_action_grid.columns = 2
 	_action_grid.add_theme_constant_override("h_separation", 5)
 	_action_grid.add_theme_constant_override("v_separation", 5)
 	controls.add_child(_action_grid)
 	_add_action(ProfessorDuel.Action.STRIKE, "Удар", "Выносливость · физический урон без задачи", Color("#b56c50"))
-	_add_action(ProfessorDuel.Action.BLOCK, "Блок", "Надёжно смягчить физический удар", Color("#728b8d"))
-	_add_action(ProfessorDuel.Action.DODGE, "Уворот", "Расход выносливости; против сильной магии шанс мал", Color("#799e96"))
+	_add_action(ProfessorDuel.Action.BLOCK, "Блок", "Тратит ход. Обычный удар не пробьёт; тяжёлый ослабеет.", Color("#728b8d"))
 	_add_action(ProfessorDuel.Action.CAST, "Исчисление", "Математическое заклинание · задача", Color("#6096bb"))
-	_add_action(ProfessorDuel.Action.COUNTER, "Контрприём", "Остановить сильную магию решением задачи", Color("#6096bb"))
 	_add_action(ProfessorDuel.Action.REST, "Вдох", "Потратить ход и вернуть выносливость", Color("#a48a56"))
 
 	_question_box = DungeonStyle.column(5)
@@ -180,6 +172,9 @@ func _ready() -> void:
 	_question.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_question.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_question_box.add_child(_question)
+	_rally_readout = DungeonStyle.label("", 12, BLUE, true)
+	_rally_readout.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_question_box.add_child(_rally_readout)
 	var clock_row := HBoxContainer.new()
 	clock_row.add_theme_constant_override("separation", 9)
 	_question_box.add_child(clock_row)
@@ -195,9 +190,17 @@ func _ready() -> void:
 	_clock_readout.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	clock_row.add_child(_clock_readout)
 
+	_reaction_panel = HBoxContainer.new()
+	_reaction_panel.add_theme_constant_override("separation", 6)
+	_question_box.add_child(_reaction_panel)
+	_add_reaction(ProfessorDuel.Action.DISPEL, "Рассеять", "Гасит снаряд. Стоит 1 мат-энергию.", Color("#77caca"))
+	_add_reaction(ProfessorDuel.Action.REFLECT, "Отразить", "Возвращает снаряд. Стоит 1 мат-энергию.", Color("#97aefb"))
+	_add_reaction(ProfessorDuel.Action.ACCEPT, "Не защищаться", "Принять удар и сохранить мат-энергию.", Color("#a98f72"))
+	_answer_controls = DungeonStyle.column(5)
+	_question_box.add_child(_answer_controls)
 	var input_row := HBoxContainer.new()
 	input_row.add_theme_constant_override("separation", 6)
-	_question_box.add_child(input_row)
+	_answer_controls.add_child(input_row)
 	_answer = LineEdit.new()
 	_answer.placeholder_text = "Ответ"
 	_answer.virtual_keyboard_enabled = false
@@ -214,7 +217,7 @@ func _ready() -> void:
 	_keypad_grid.columns = 4
 	_keypad_grid.add_theme_constant_override("h_separation", 5)
 	_keypad_grid.add_theme_constant_override("v_separation", 5)
-	_question_box.add_child(_keypad_grid)
+	_answer_controls.add_child(_keypad_grid)
 	for mark in ["1", "2", "3", "⌫", "4", "5", "6", "−", "7", "8", "9", "0"]:
 		var key := _button(mark, BLUE if mark.is_valid_int() else MUTED)
 		key.focus_mode = FOCUS_NONE
@@ -245,8 +248,7 @@ func _build_stage() -> void:
 	_professor = ProfessorAnimator.new()
 	_professor.mouse_filter = MOUSE_FILTER_IGNORE
 	_scene.add_child(_professor)
-	_professor.impact.connect(_professor_impact)
-	_professor.force_released.connect(_force_released)
+	_professor.impact.connect(_on_professor_book)
 	_combat_fx = ProfessorArenaFX.new()
 	_scene.add_child(_combat_fx)
 	_combat_fx.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -258,8 +260,6 @@ func _build_stage() -> void:
 	_accents.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_feedback = Control.new()
 	_feedback.mouse_filter = MOUSE_FILTER_IGNORE
-	_scene.add_child(_feedback)
-	_feedback.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_zoom_veil = DungeonStyle.shade(Color.WHITE)
 	_stage.add_child(_zoom_veil)
 	_zoom_veil.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -284,12 +284,16 @@ void fragment() {
 	vision_material.shader = DAMAGE_LENS
 	_vision.material = vision_material
 	_vision.hide()
+	_stage.add_child(_feedback)
+	_feedback.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_stage.resized.connect(_layout_stage)
 	_layout_stage()
 
 
 func _responsive(body: HBoxContainer, stage_panel: PanelContainer) -> void:
 	var landscape := size.x > size.y * 1.16 and size.x >= 620.0
+	# An answer and its reaction prompt must not vertical-jump the rendered arena.
+	_actions_panel.custom_minimum_size.y = 0.0 if landscape else 321.0
 	if landscape and _actions_panel.get_parent() != body:
 		_actions_panel.reparent(body, false)
 		_actions_panel.custom_minimum_size.x = 375.0
@@ -378,13 +382,21 @@ func _fighter(parent: HBoxContainer, title: String, accent: Color) -> Dictionary
 	parent.add_child(frame)
 	var stack := DungeonStyle.column(2)
 	frame.add_child(stack)
+	var heading := HBoxContainer.new()
+	heading.add_theme_constant_override("separation", 3)
+	stack.add_child(heading)
 	var display_name := DungeonStyle.label(title, 14, PAPER, true)
 	display_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	stack.add_child(display_name)
+	display_name.size_flags_horizontal = SIZE_EXPAND_FILL
+	heading.add_child(display_name)
+	var stance := DungeonStyle.label("", 10, GOLD, true)
+	stance.hide()
+	heading.add_child(stance)
 	return {
 		"hp": _meter(stack, "Здоровье", accent),
 		"stamina": _meter(stack, "Выносл.", STAMINA_COLOR),
 		"calc": _meter(stack, "÷ Матем.", MAGIC_COLOR),
+		"stance": stance,
 	}
 
 
@@ -444,65 +456,99 @@ static func _load_art(path: String, fallback: String) -> Texture2D:
 	return load(path) as Texture2D if ResourceLoader.exists(path) else load(fallback) as Texture2D
 
 
+func _add_reaction(action: int, title: String, hint: String, tint: Color) -> void:
+	var button := _button(title, tint)
+	button.tooltip_text = hint
+	button.size_flags_horizontal = SIZE_EXPAND_FILL
+	button.pressed.connect(_action.bind(action))
+	_reaction_panel.add_child(button)
+	_buttons[action] = button
+
+
 func present(duel: ProfessorDuel) -> void:
 	_session += 1
 	_playing = false
 	_duel = duel
 	_answer.clear()
 	_clear_feedback()
-	_reset_shot()
-	_reset_impact()
-	_held = &""
+	_reset_visuals()
+	_shown_events.clear()
+	_hud_phase = ""
+	_upper_result = OPENING
 	show()
 	_update()
-	_telegraph()
+	_professor.play(&"idle")
 
 
 func _update() -> void:
 	var choosing := _duel.phase == ProfessorDuel.Phase.CHOOSE and not _playing
 	var question := _duel.phase == ProfessorDuel.Phase.QUESTION and not _playing
+	var reacting := _duel.phase == ProfessorDuel.Phase.REACTION and not _playing
 	var ended := _is_finished() and not _playing
-	var winding := _playing and _beat in [Beat.CHARGE, Beat.TRAVEL, Beat.HIT, Beat.FIZZLE]
-	var composing := question or _shot in [Shot.FINISH, Shot.RECOVER] or winding
-	var accepting := question and _deadline_ms >= 0
-	if not _playing:
-		_round.text = "ХОД %02d" % _duel.round_number
-		_set_meter(_left["hp"], _duel.player_hp, _duel.player_hp_max)
-		_sync_resources(true)
-		_set_meter(_right["hp"], _duel.professor_hp, _duel.professor_hp_max)
-		_sync_resources(false)
-		_result.text = OPENING if _duel.round_number == 1 and _duel.phase == ProfessorDuel.Phase.CHOOSE else _duel.last_message
+	var composing := question or reacting or (_playing and _question_box.visible)
 	_status.text = _status_text()
-	_status.add_theme_color_override("font_color", BLUE if question or _duel.intent in [ProfessorDuel.Intent.FORCE, ProfessorDuel.Intent.WEAK_FORCE] and not ended else GOLD)
+	_status.add_theme_color_override("font_color", BLUE if question or reacting else GOLD)
+	if not _playing:
+		_round.text = "РАУНД %02d" % _duel.round_number
+		_set_stance(_duel.player_guarding, _duel.professor_guarding, _duel.professor_charged)
+		_sync_meters()
+		_result.text = _upper_result
 	_action_grid.visible = not composing and not ended
 	for action: int in _buttons:
-		_buttons[action].disabled = not choosing or not _duel.can_choose(action)
-	var cast: Button = _buttons[ProfessorDuel.Action.CAST]
-	cast.text = "Без заряда" if _duel.player_calc <= 0 else "Исчисление"
-	var dodge: Button = _buttons[ProfessorDuel.Action.DODGE]
-	dodge.text = "Уворот 2,5%" if _duel.intent == ProfessorDuel.Intent.FORCE and not _playing else "Уворот"
-	dodge.tooltip_text = "Текущий шанс уворота: %.1f%%" % (_duel.dodge_chance() * 100.0)
+		_buttons[action].disabled = _playing or not _duel.can_choose(action)
+	(_buttons[ProfessorDuel.Action.CAST] as Button).text = "Без заряда" if _duel.player_calc <= 0 else "Исчисление"
 	_question_box.visible = composing
-	_question_box.modulate.a = 0.0 if _shot == Shot.WINDUP else 1.0
-	_answer.editable = accepting
-	_send.disabled = not accepting
+	_reaction_panel.visible = reacting
+	_answer_controls.visible = question or (_playing and _answer_controls.visible and composing)
+	_answer.editable = question
+	_send.disabled = not question
 	for key: Button in _keypad_grid.get_children():
-		key.disabled = not accepting
+		key.disabled = not question
 	_result.visible = not composing
 	if question:
 		_question.text = _duel.question_prompt
+	elif reacting:
+		_question.text = "СНАРЯД ЛЕТИТ"
+	if not _incoming.is_empty():
+		var count := int(_incoming.get("hops", 0))
+		_rally_readout.text = "ОТРАЖЕНИЙ: %d" % count if count > 0 else "РЕАКЦИЯ · НЕ ТРАТИТ ХОД"
+	else:
+		_rally_readout.text = ""
+	_rally_readout.visible = composing and not _rally_readout.text.is_empty()
 	_exit.text = "Вернуться к заставе" if ended else "Остановить спарринг"
 	_exit.disabled = _playing
 	_exit.visible = not composing
+	if choosing:
+		if _duel.professor_charged:
+			_result.text = "Жульбэн зарядил тяжёлый удар. " + _upper_result
+		elif _duel.professor_guarding:
+			_result.text = "Жульбэн под щитом. " + _upper_result
 
 
-func _sync_resources(player: bool) -> void:
-	if player:
-		_set_meter(_left["stamina"], _duel.player_stamina, _duel.player_stamina_max)
-		_set_meter(_left["calc"], _duel.player_calc, _duel.player_calc_max)
-	else:
-		_set_meter(_right["stamina"], _duel.professor_stamina, _duel.professor_stamina_max)
-		_set_meter(_right["calc"], _duel.professor_calc, _duel.professor_calc_max)
+func _set_stance(player_guarding: bool, professor_guarding: bool, professor_charged: bool) -> void:
+	var left: Label = _left["stance"]
+	var right: Label = _right["stance"]
+	left.text = "БЛОК" if player_guarding else ""
+	right.text = "ЗАРЯД" if professor_charged else ("ЩИТ" if professor_guarding else "")
+	left.visible = player_guarding
+	right.visible = professor_charged or professor_guarding
+
+
+func _event_hud(entry: Dictionary) -> void:
+	_set_stance(bool(entry.get("player_guarding", false)), bool(entry.get("professor_guarding", false)), bool(entry.get("professor_charged", false)))
+	_set_meter(_left["stamina"], int(entry.get("player_stamina", _duel.player_stamina)), _duel.player_stamina_max)
+	_set_meter(_left["calc"], int(entry.get("player_calc", _duel.player_calc)), _duel.player_calc_max)
+	_set_meter(_right["stamina"], int(entry.get("professor_stamina", _duel.professor_stamina)), _duel.professor_stamina_max)
+	_set_meter(_right["calc"], int(entry.get("professor_calc", _duel.professor_calc)), _duel.professor_calc_max)
+
+
+func _sync_meters() -> void:
+	_set_meter(_left["hp"], _duel.player_hp, _duel.player_hp_max)
+	_set_meter(_left["stamina"], _duel.player_stamina, _duel.player_stamina_max)
+	_set_meter(_left["calc"], _duel.player_calc, _duel.player_calc_max)
+	_set_meter(_right["hp"], _duel.professor_hp, _duel.professor_hp_max)
+	_set_meter(_right["stamina"], _duel.professor_stamina, _duel.professor_stamina_max)
+	_set_meter(_right["calc"], _duel.professor_calc, _duel.professor_calc_max)
 
 
 func _set_meter(meter: Dictionary, amount: int, maximum: int) -> void:
@@ -513,26 +559,25 @@ func _set_meter(meter: Dictionary, amount: int, maximum: int) -> void:
 	detail.text = "%d/%d" % [amount, maximum]
 
 
+func _change_visible_hp(actor: String, amount: int) -> void:
+	var meter: Dictionary = (_left if actor == "player" else _right)["hp"]
+	var bar: ProgressBar = meter["bar"]
+	_set_meter(meter, clampi(int(bar.value) + amount, 0, int(bar.max_value)), int(bar.max_value))
+
+
 func _status_text() -> String:
 	if _playing:
-		return "Обмен приёмами"
-	if _duel.phase == ProfessorDuel.Phase.VICTORY:
-		return "Спарринг выигран"
-	if _duel.phase == ProfessorDuel.Phase.DEFEAT:
-		return "Профессор остановил бой"
-	if _duel.phase == ProfessorDuel.Phase.QUESTION:
-		if _question_action == ProfessorDuel.Action.COUNTER:
-			return "Формула летит" if _shot == Shot.WINDUP else "КОНТРПРИЁМ"
-		return "ИСЧИСЛЕНИЕ"
-	match _duel.intent:
-		ProfessorDuel.Intent.BOOK:
-			return "Поднимает книгу · физический удар"
-		ProfessorDuel.Intent.FORCE:
-			return "Читает формулу · силовой толчок"
-		ProfessorDuel.Intent.WEAK_FORCE:
-			return "Кристаллы погасли · слабый толчок"
-		_:
-			return "Переводит дух"
+		return _hud_phase if not _hud_phase.is_empty() else "ОБМЕН ПРИЁМАМИ"
+	match _duel.phase:
+		ProfessorDuel.Phase.VICTORY: return "Спарринг выигран"
+		ProfessorDuel.Phase.DEFEAT: return "Профессор остановил бой"
+		ProfessorDuel.Phase.REACTION: return "ОКНО ЗАЩИТЫ"
+		ProfessorDuel.Phase.QUESTION:
+			match _question_action:
+				ProfessorDuel.Action.REFLECT: return "ОТРАЖЕНИЕ"
+				ProfessorDuel.Action.DISPEL: return "РАССЕИВАНИЕ"
+				_: return "ИСЧИСЛЕНИЕ"
+	return "ВАШ ХОД"
 
 
 func _is_finished() -> bool:
@@ -540,36 +585,25 @@ func _is_finished() -> bool:
 
 
 func _action(action: int) -> void:
-	if _duel == null or _playing or not _duel.choose(action):
+	if _duel == null or _playing:
 		return
-	# A small anticipatory jolt on each accepted move; contact adds its own directional recoil.
-	var anticipation := Vector2.RIGHT if action in [ProfessorDuel.Action.STRIKE, ProfessorDuel.Action.CAST] else Vector2.LEFT
-	_kick(anticipation, 0.17)
-	if _duel.phase != ProfessorDuel.Phase.QUESTION:
-		_play_exchange()
+	if _duel.phase == ProfessorDuel.Phase.REACTION and _deadline_ms >= 0 and Time.get_ticks_msec() >= _deadline_ms:
+		action = ProfessorDuel.Action.ACCEPT
+	if not _duel.choose(action):
 		return
-	_question_action = action
-	_answer.clear()
-	if action == ProfessorDuel.Action.COUNTER:
-		_shot = Shot.WINDUP
-		_shot_age = 0.0
-		_professor.manual_force_impact = true
-		if _held == &"cast":
-			_professor.resume()
-		else:
-			_professor.play(&"cast")
+	_deadline_ms = -1
+	if _duel.phase == ProfessorDuel.Phase.QUESTION:
+		_question_action = action
+		_answer.clear()
+		if action == ProfessorDuel.Action.CAST:
+			_cast_camera_started_at = Time.get_ticks_msec()
+			_kick(Vector2.RIGHT, 0.16)
+		_begin_deadline(_duel.question_duration_ms)
+		_update()
+		if not OS.has_feature("mobile"):
+			_answer.grab_focus()
 	else:
-		_beat = Beat.CHARGE
-		_beat_age = 0.0
-		_beat_weak = _duel.player_calc <= 0
-		_begin_deadline()
-	_update()
-	_focus_answer()
-
-
-func _focus_answer() -> void:
-	if _deadline_ms >= 0 and not OS.has_feature("mobile"):
-		_answer.grab_focus()
+		_present_exchange()
 
 
 func _keypad(mark: String) -> void:
@@ -588,14 +622,15 @@ func _keypad(mark: String) -> void:
 	_answer.remove_theme_color_override("font_color")
 
 
-func _begin_deadline() -> void:
-	_deadline_ms = Time.get_ticks_msec() + _duel.question_duration_ms
+func _begin_deadline(duration: int) -> void:
+	_deadline_total = maxi(1, duration)
+	_deadline_ms = Time.get_ticks_msec() + _deadline_total
 	_answer.remove_theme_color_override("font_color")
-	_update_clock(_duel.question_duration_ms)
+	_update_clock(_deadline_total)
 
 
 func _update_clock(remaining_ms: int) -> void:
-	var ratio := clampf(float(remaining_ms) / maxf(1.0, _duel.question_duration_ms), 0.0, 1.0)
+	var ratio := clampf(float(remaining_ms) / _deadline_total, 0.0, 1.0)
 	var tone := MAGIC_COLOR.lerp(URGENT, smoothstep(0.0, 0.83, 1.0 - ratio))
 	_clock_bar.value = ratio
 	_clock_fill.bg_color = tone
@@ -619,42 +654,7 @@ func _send_answer(value: String) -> void:
 func _finish_question() -> void:
 	_deadline_ms = -1
 	_answer.release_focus()
-	if _shot != Shot.SLOW:
-		_play_exchange()
-		return
-	_shot_result = false
-	for event: Dictionary in _duel.last_exchange:
-		if event.get("actor", "") == "professor":
-			_shot_result = bool(event.get("countered", false))
-			_hero_response(event)
-			break
-	_playing = true
-	_shot_age = 0.0
-	_shot_start = _shot_progress
-	_shot_end = maxf(0.78, _shot_start + 0.09) if _shot_result else 1.0
-	_shot = Shot.FINISH
-	_update()
-
-
-func _force_released(state: StringName) -> void:
-	_accent(_muzzle(), Vector2.LEFT, &"cast", 0.53 if state == &"weak_cast" else 0.75)
-	_kick(Vector2.LEFT, 0.27)
-	if _shot == Shot.WINDUP:
-		_shot = Shot.SLOW
-		_shot_age = 0.0
-		_shot_progress = 0.08
-		_render_shot(0.0)
-		_begin_deadline()
-		_update()
-		_focus_answer()
-	elif _playing:
-		_normal_flight = 0.0
-		_normal_strength = 0.58 if state == &"weak_cast" else 1.0
-		_projectile.appear(_muzzle(), _muzzle(), _normal_strength)
-
-
-func _muzzle() -> Vector2:
-	return _professor.position + _professor.pose_origin() + Vector2(-175.0, -297.0) * _professor.pose_unit()
+	_present_exchange()
 
 
 func _process(delta: float) -> void:
@@ -664,112 +664,265 @@ func _process(delta: float) -> void:
 	if _deadline_ms >= 0:
 		var remaining := _deadline_ms - now
 		_update_clock(remaining)
-		if remaining <= 0 and _duel.expire_question():
-			_finish_question()
-	if _normal_flight >= 0.0:
-		_normal_flight += delta
-		var point := _muzzle().lerp(_hero_contact(), clampf(_normal_flight / ProfessorAnimator.FORCE_FLIGHT, 0.0, 1.0))
-		_projectile.appear(_muzzle(), point, _normal_strength)
-	_shot_age += delta
-	match _shot:
-		Shot.SLOW:
-			var real_fraction := clampf(1.0 - float(_deadline_ms - now) / maxf(1.0, _duel.question_duration_ms), 0.0, 1.0)
-			_shot_progress = lerpf(0.08, 0.31, smoothstep(0.0, 1.0, _shot_age / SLOW_IN)) + 0.43 * real_fraction
-			_render_shot(smoothstep(0.0, 1.0, _shot_age / SLOW_IN))
-		Shot.FINISH:
-			var duration := FAST_FLIGHT if _shot_result else 0.14
-			var speed := clampf(_shot_age / duration, 0.0, 1.0)
-			_shot_progress = lerpf(_shot_start, _shot_end, speed * speed)
-			_render_shot(1.0)
-			if speed >= 1.0:
-				_arrival = true
-				_professor.manual_impact()
-				_arrival = false
-				_projectile.burst(_muzzle().lerp(_hero_contact(), _shot_progress), _shot_result, SHATTER_HOLD if _shot_result else 0.0)
-				_shot_age = 0.0
-				_shot = Shot.RECOVER
-				_status.text = "ФОРМУЛА РАЗБИТА" if _shot_result else "СНАРЯД ПОПАЛ"
-				_status.add_theme_color_override("font_color", BLUE if _shot_result else URGENT)
-		Shot.RECOVER:
-			var hold := SHATTER_HOLD if _shot_result else 0.0
-			# Keep the point of interception close until the first shards are readable.
-			var pull_back := maxf(0.0, _shot_age - hold)
-			var decay := 1.0 - smoothstep(0.0, 1.0, pull_back / ZOOM_OUT)
-			_render_shot(decay, false)
-			if pull_back >= ZOOM_OUT:
-				_reset_shot(false)
-				_playing = false
-				_held = &""
-				_update()
-				_telegraph()
-	_update_beat(delta)
+		if remaining <= 0:
+			if _duel.phase == ProfessorDuel.Phase.QUESTION and _duel.expire_question():
+				_finish_question()
+			elif _duel.phase == ProfessorDuel.Phase.REACTION:
+				_action(ProfessorDuel.Action.ACCEPT)
+	if not _playing and _duel.phase in [ProfessorDuel.Phase.REACTION, ProfessorDuel.Phase.QUESTION] and not _incoming.is_empty():
+		var target := _hero_contact()
+		var ratio := clampf(float(_deadline_ms - now) / _deadline_total, 0.0, 1.0)
+		# Approaching the reaction plane is visual only, but the pressure reads clearly.
+		var desired := _bolt_from.lerp(target, 0.72 + (0.11 if _duel.phase == ProfessorDuel.Phase.QUESTION else 0.055) * (1.0 - ratio))
+		_bolt = _bolt.lerp(desired, 1.0 - exp(-10.0 * delta))
+		_projectile.appear(_bolt_from, _bolt, 0.72 if _incoming.get("weak", false) else 1.0)
+		_focus(_hero_contact().lerp(_bolt, 0.46), 0.89)
+	elif not _playing and _duel.phase == ProfessorDuel.Phase.QUESTION and _question_action == ProfessorDuel.Action.CAST:
+		var age := float(now - _cast_camera_started_at) * 0.001
+		var grow := smoothstep(0.0, 0.29, age)
+		_projectile.gather(_hero_contact(), 0.30 + 0.70 * grow)
+		_focus(_hero_contact(), 0.77 * grow)
+		_professor.modulate.a = 1.0 - grow
 	_apply_camera(delta)
 
 
-func _update_beat(delta: float) -> void:
-	if _beat == Beat.NONE:
+func _present_exchange() -> void:
+	_playing = true
+	_deadline_ms = -1
+	var token := _session
+	var events: Array = _duel.last_exchange.duplicate(true)
+	_update()
+	for entry: Dictionary in events:
+		if token != _session or not is_inside_tree():
+			return
+		var actor := str(entry.get("actor", "player"))
+		var kind := str(entry.get("kind", ""))
+		_hud_phase = "ХОД ЖУЛЬБЭНА" if actor == "professor" else "ВАШ ХОД"
+		_status.text = _hud_phase
+		_shown_events.append(entry.duplicate(true))
+		if _shown_events.size() > 96:
+			_shown_events.pop_front()
+		_event_hud(entry)
+		match kind:
+			"strike", "book":
+				await _play_physical(entry)
+			"spell":
+				await _play_spell(entry)
+			"fizzle":
+				await _play_fizzle()
+			"guard", "heal", "rest", "charge":
+				await _play_support(entry)
+	if token != _session:
 		return
-	_beat_age += delta
-	var hero := _hero_contact()
-	var target := _professor_contact()
-	var tension := 0.0
-	var focus := hero
-	var professor_opacity := 1.0
-	match _beat:
-		Beat.CHARGE:
-			tension = smoothstep(0.0, 0.27, _beat_age) * 0.77
-			professor_opacity = 1.0 - smoothstep(0.05, 0.65, tension)
-			_projectile.gather(hero, 0.35 + smoothstep(0.0, 0.84, _beat_age) * 0.65)
-		Beat.TRAVEL:
-			var bolt := hero.lerp(target, _beat_progress)
-			focus = hero.lerp(target, smoothstep(0.0, 0.91, _beat_progress))
-			tension = lerpf(0.77, 0.50, smoothstep(0.0, 1.0, _beat_progress))
-			professor_opacity = smoothstep(0.04, 0.44, _beat_progress)
-			_projectile.appear(hero, bolt, 0.71 if _beat_weak else 1.0)
-		Beat.HIT:
-			focus = target
-			tension = lerpf(0.50, _beat_hit_strength, smoothstep(0.0, 0.10, _beat_age))
-			tension *= 1.0 - smoothstep(0.14, 0.43, _beat_age)
-			if _beat_age >= 0.43:
-				_beat = Beat.NONE
-		Beat.FIZZLE:
-			tension = 0.70 * (1.0 - smoothstep(0.0, 0.30, _beat_age))
-			professor_opacity = smoothstep(0.03, 0.30, _beat_age)
-			if _beat_age >= 0.30:
-				_beat = Beat.NONE
-		Beat.EVADE:
-			var progress := clampf(_beat_age / EVADE_BEAT, 0.0, 1.0)
-			var origin := _muzzle()
-			var end := hero + Vector2(-72.0, -6.0)
-			var bolt := _evade_from.lerp(end, 1.0 - (1.0 - progress) * (1.0 - progress))
-			focus = hero.lerp(bolt, 0.26)
-			tension = 0.39 * sin(PI * progress)
-			if progress >= 1.0:
-				_projectile.clear()
-				_beat = Beat.NONE
+	_playing = false
+	_professor.modulate.a = 1.0
+	if _duel.phase == ProfessorDuel.Phase.REACTION:
+		_begin_deadline(REACTION_MS)
+	else:
+		_focus(_stage.size * 0.5, 0.0)
+	_hud_phase = ""
+	_upper_result = _duel.last_message
+	_update()
+
+
+func _play_physical(entry: Dictionary) -> void:
+	var source := str(entry["actor"])
+	var charged: bool = entry.get("charged", false)
+	if source == "professor":
+		_enemy_book_event = entry
+		_professor.play(&"book")
+		if charged:
+			await _ease_focus(_professor_contact(), 0.42, 0.16)
+		await _professor.finished
+		await _ease_focus(_stage.size * 0.5, 0.0, 0.20)
+	else:
+		var lunge := maxf(0.0, _professor_contact().x - _hero_contact().x - 12.0)
+		var motion := create_tween().set_trans(Tween.TRANS_QUAD)
+		motion.tween_property(_hero, "position:x", _hero_home.x + lunge, 0.18).set_ease(Tween.EASE_IN)
+		motion.tween_callback(func() -> void: _physical_contact(entry))
+		motion.tween_property(_hero, "position:x", _hero_home.x, 0.21).set_ease(Tween.EASE_OUT)
+		await motion.finished
+
+
+func _on_professor_book(state: StringName) -> void:
+	if state != &"book" or _enemy_book_event.is_empty():
+		return
+	_physical_contact(_enemy_book_event)
+	_enemy_book_event = {}
+
+
+func _physical_contact(entry: Dictionary) -> void:
+	var from_player: bool = entry["actor"] == "player"
+	var defender := "professor" if from_player else "player"
+	var point := _contact(defender)
+	var direction := Vector2.RIGHT if from_player else Vector2.LEFT
+	var damage := int(entry.get("damage", 0))
+	var blocked: bool = entry.get("outcome", "") == "block"
+	var missed: bool = entry.get("outcome", "") == "dodge" or (damage == 0 and not blocked)
+	var charged: bool = entry.get("charged", false)
+	var effect := &"block" if blocked else (&"dodge" if missed else (&"blade" if from_player else &"book"))
+	_accent(point, direction, effect, 1.3 if charged else 0.85)
+	_kick(direction, 0.29 if missed else (0.88 if charged else (0.49 if blocked else 0.64)),
+		(0.28 if blocked else (0.91 if charged else 0.71)) if not from_player and damage > 0 else 0.0)
+	var caption := "Уворот" if missed else ("Блок · −%d" % damage if blocked and damage > 0 else ("Блок" if blocked else "−%d" % damage))
+	_float_feedback(caption, PROFESSOR_X if from_player else PLAYER_X, GOLD)
+	if damage > 0:
+		_change_visible_hp(defender, -damage)
+	if from_player:
+		_professor.play(&"guard" if blocked else (&"idle" if missed else &"hurt"))
+		if missed:
+			var movement := create_tween()
+			movement.tween_property(_professor, "modulate:a", 0.62, 0.085)
+			movement.tween_property(_professor, "modulate:a", 1.0, 0.18)
+	elif missed or damage > 0:
+		_hero_recoil(Vector2(-12.0, 22.0 if missed else 2.0), 0.065)
+
+
+func _hero_recoil(offset: Vector2, seconds: float) -> void:
+	var motion := create_tween().set_trans(Tween.TRANS_QUAD)
+	motion.tween_property(_hero, "position", _hero_home + offset, seconds).set_ease(Tween.EASE_OUT)
+	motion.tween_property(_hero, "position", _hero_home, 0.21).set_ease(Tween.EASE_IN_OUT)
+
+
+func _play_support(entry: Dictionary) -> void:
+	var actor := str(entry["actor"])
+	var player := actor == "player"
+	var kind := str(entry["kind"])
+	var at := _contact(actor)
+	var word := {"guard":"Блок" if player else "Щит", "charge":"Заряжает удар", "heal":"+%d здоровья" % int(entry.get("amount", 0)), "rest":"Передышка"}
+	var brush := {"guard":&"block", "charge":&"cast", "heal":&"counter", "rest":&"breath"}
+	if not player and kind in ["guard", "charge", "heal"]:
+		_professor.play(&"guard")
+	_accent(at, Vector2.UP, brush[kind], 1.05 if kind == "charge" else 0.72)
+	_kick(Vector2.UP, 0.28 if kind == "charge" else 0.16)
+	_float_feedback(word[kind], PLAYER_X if player else PROFESSOR_X, STAMINA_COLOR if kind == "heal" else GOLD)
+	if kind == "heal":
+		_change_visible_hp(actor, int(entry.get("amount", 0)))
+	_status.text = word[kind]
+	await get_tree().create_timer(0.34 if kind == "charge" else 0.24).timeout
+
+
+func _contact(actor: String) -> Vector2:
+	return _hero_contact() if actor == "player" else _professor_contact()
+
+
+func _launch(actor: String) -> Vector2:
+	if actor == "player":
+		return _hero_contact()
+	return _professor.position + _professor.pose_origin() + Vector2(-175.0, -297.0) * _professor.pose_unit()
+
+
+func _play_fizzle() -> void:
+	_projectile.clear()
+	var point := _hero_contact()
+	_status.text = "ЗАРЯД РАССЕЯЛСЯ"
+	_accent(point, Vector2.UP, &"fizzle")
+	_kick(Vector2.UP, 0.25)
+	_float_feedback("Рассеялось", PLAYER_X, BLUE)
+	await _ease_focus(point, 0.76, 0.10)
+	_professor.modulate.a = 1.0
+	await _ease_focus(_stage.size * 0.5, 0.0, 0.27)
+
+
+func _play_spell(entry: Dictionary) -> void:
+	var actor := str(entry["actor"])
+	var defender := "professor" if actor == "player" else "player"
+	var outcome := str(entry.get("outcome", "hit"))
+	var hops := int(entry.get("hops", 0))
+	var weak: bool = entry.get("weak", false)
+	var same_leg: bool = not _incoming.is_empty() and _incoming.get("spell_id", -1) == entry.get("spell_id", -2) and _incoming["actor"] == actor and int(_incoming.get("hops", 0)) == hops
+	var from := _bolt if same_leg else (_redirect_point if _redirect_live else _launch(actor))
+	_redirect_live = false
+	var target := _contact(defender)
+	var direction := from.direction_to(target)
+	var short := 0.72 if outcome == "pending" else (0.88 if outcome in ["reflect", "dispel"] and not same_leg else 1.0)
+	var end := from.lerp(target, short)
+	if same_leg and outcome in ["reflect", "dispel"]:
+		end = _bolt.lerp(target, 0.16)
+	var strength := 0.72 if weak else 1.0
+	if hops == 0 and not same_leg:
+		_professor.modulate.a = 1.0
+		if actor == "professor":
+			_professor.play(&"weak_cast" if weak else &"cast")
+			_focus(_launch(actor), 0.49)
+			await _professor.force_released
+		_accent(from, direction, &"cast", strength)
+		_kick(direction, 0.34)
+		_status.text = "СНАРЯД В ПОЛЁТЕ"
+	_projectile.set_rally_depth(hops)
+	var speed := 0.32 if not same_leg else 0.17
+	var start_tension := _focus_strength
+	var travel := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	travel.tween_method(func(t: float) -> void:
+		_bolt = from.lerp(end, t)
+		_projectile.appear(from, _bolt, strength)
+		var focus_point := _bolt.lerp(target, 0.20 if outcome != "pending" else 0.38)
+		_focus(focus_point, lerpf(start_tension, 0.91 if outcome == "pending" or hops >= 1 else 0.69, t))
+	, 0.0, 1.0, speed)
+	await travel.finished
+	_bolt = end
+	if outcome == "pending":
+		_incoming = entry
+		_bolt_from = from
+		return
+	_incoming.clear()
+	var anchor := PLAYER_X if defender == "player" else PROFESSOR_X
+	match outcome:
+		"reflect":
+			_status.text = "ОТРАЖЕНО · %d" % (hops + 1)
+			_projectile.redirect(end, -direction, hops + 1)
+			_redirect_point = end
+			_redirect_live = true
+			_accent(end, -direction, &"counter")
+			_kick(-direction, 0.62)
+			_float_feedback("Отражено", anchor, BLUE)
+			_focus(end, 0.91)
+			await get_tree().create_timer(0.18).timeout
+		"dispel":
+			_status.text = "ФОРМУЛА РАЗБИТА"
+			_projectile.burst(end, true, SHATTER_HOLD)
+			_accent(end, -direction, &"counter")
+			_kick(-direction, 0.67)
+			_float_feedback("Рассеяно", anchor, BLUE)
+			_focus(end, 0.97)
+			await get_tree().create_timer(SHATTER_HOLD).timeout
+			await _ease_focus(_stage.size * 0.5, 0.0, 0.32)
+		_:
+			var damage := int(entry.get("damage", 0))
+			_status.text = "ПОПАДАНИЕ"
+			_projectile.burst(end, false)
+			_accent(end, direction, &"force", strength)
+			_kick(direction, 0.96, 1.0 if defender == "player" and damage > 0 else 0.0)
+			_change_visible_hp(defender, -damage)
+			_float_feedback("−%d" % damage, anchor, color_fall(defender))
+			if defender == "professor":
+				_professor.play(&"hurt")
 			else:
-				_projectile.appear(origin, bolt)
-	if _shot == Shot.NONE:
-		_focus_strength = tension
-		_focus_point = focus
-		_professor.modulate.a = professor_opacity
-		var veil := _zoom_veil.material as ShaderMaterial
-		veil.set_shader_parameter("tension", tension * 0.72)
+				_hero_recoil(Vector2(-20.0, 5.0), 0.065)
+			_focus(target, 0.92 if damage >= 9 else 0.70)
+			await get_tree().create_timer(0.17).timeout
+			await _ease_focus(_stage.size * 0.5, 0.0, 0.32)
 
 
-func _render_shot(tension: float, show_projectile := true) -> void:
-	var hero_point := _hero_contact()
-	var bolt := _muzzle().lerp(hero_point, _shot_progress)
-	if show_projectile:
-		_projectile.appear(_muzzle(), bolt)
-	_focus_strength = tension
-	_focus_point = hero_point.lerp(bolt, 0.43)
-	_professor.modulate.a = 1.0 - smoothstep(0.16, 0.82, tension)
-	(_zoom_veil.material as ShaderMaterial).set_shader_parameter("tension", tension)
+func color_fall(defender: String) -> Color:
+	return Color("#f3af8c") if defender == "player" else BLUE
 
 
 func _accent(point: Vector2, incoming: Vector2, kind: StringName, strength: float = 1.0) -> void:
 	_accents.strike(point, incoming, kind, strength)
+
+
+func _focus(point: Vector2, tension: float) -> void:
+	_focus_point = point
+	_focus_strength = tension
+
+
+func _ease_focus(point: Vector2, tension: float, seconds: float) -> Signal:
+	var origin := _focus_point
+	var power := _focus_strength
+	var move := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	move.tween_method(func(t: float) -> void: _focus(origin.lerp(point, t), lerpf(power, tension, t)), 0.0, 1.0, seconds)
+	return move.finished
 
 
 func _kick(direction: Vector2, strength: float, damage_vision: float = 0.0) -> void:
@@ -791,12 +944,17 @@ func _apply_camera(delta: float) -> void:
 	var drift := _kick_direction * recoil + _kick_direction.orthogonal() * sin(_angle_age * 66.0) * kick * 8.0
 	var follow := Vector2(0.47, 0.48)
 	var focus := _stage.size * follow if _focus_strength <= 0.001 else _focus_point
-	# A short punch zoom also gives the moving scene a little crop buffer.
-	var zoom := 1.0 + _focus_strength * (0.50 if _stage.size.x < 450.0 else 0.62) + kick * 0.10
-	var aim := _stage.size * follow - focus * zoom
-	var target := aim.clamp(_stage.size * (1.0 - zoom), Vector2.ZERO)
-	_scene.scale = Vector2.ONE * zoom
-	_scene.position = target + drift
+	var zoom := 1.0 + _focus_strength * (0.53 if _stage.size.x < 450.0 else 0.63)
+	var target := (_stage.size * follow - focus * zoom).clamp(_stage.size * (1.0 - zoom), Vector2.ZERO)
+	var approach := 1.0 - exp(-17.0 * delta)
+	_camera_zoom = lerpf(_camera_zoom, zoom, approach)
+	_camera_offset = _camera_offset.lerp(target, approach)
+	if _focus_strength < 0.001 and absf(_camera_zoom - 1.0) < 0.001:
+		_camera_zoom = 1.0
+		_camera_offset = Vector2.ZERO
+	_scene.scale = Vector2.ONE * (_camera_zoom + kick * 0.10)
+	_scene.position = _camera_offset + drift
+	(_zoom_veil.material as ShaderMaterial).set_shader_parameter("tension", _focus_strength * 0.72)
 	var sight := _vision_power * exp(-5.3 * _vision_age) * smoothstep(0.0, 0.034, _vision_age)
 	_vision.visible = sight > 0.009
 	if _vision.visible:
@@ -805,206 +963,23 @@ func _apply_camera(delta: float) -> void:
 		material.set_shader_parameter("direction", _vision_direction)
 
 
-func _reset_impact() -> void:
+func _reset_visuals() -> void:
 	_kick_power = 0.0
 	_angle_age = 10.0
 	_vision_power = 0.0
 	_vision_age = 10.0
+	_camera_zoom = 1.0
+	_camera_offset = Vector2.ZERO
 	_vision.hide()
-	_beat = Beat.NONE
-	_beat_age = 0.0
-	_beat_progress = 0.0
 	_accents.clear()
+	_projectile.clear()
+	_incoming.clear()
+	_enemy_book_event.clear()
+	_redirect_live = false
+	_professor.modulate = Color.WHITE
+	_professor.play(&"idle")
+	_focus(_stage.size * 0.5, 0.0)
 	_apply_camera(0.0)
-
-
-func _reset_shot(clear_projectile := true) -> void:
-	_deadline_ms = -1
-	_normal_flight = -1.0
-	_shot = Shot.NONE
-	_shot_age = 0.0
-	_shot_progress = 0.0
-	_professor.manual_force_impact = false
-	_render_shot(0.0, false)
-	if clear_projectile:
-		_projectile.clear()
-
-
-func _telegraph() -> void:
-	if _duel == null or _is_finished():
-		_held = &""
-		_professor.play(&"idle")
-		return
-	var state := _state_for_intent()
-	_held = state
-	_professor.play(state, state != &"idle")
-
-
-func _state_for_intent() -> StringName:
-	match _duel.intent:
-		ProfessorDuel.Intent.BOOK:
-			return &"book"
-		ProfessorDuel.Intent.FORCE:
-			return &"cast"
-		ProfessorDuel.Intent.WEAK_FORCE:
-			return &"weak_cast"
-	return &"idle"
-
-
-func _play_exchange() -> void:
-	_playing = true
-	_update()
-	_sync_resources(true)
-	var token := _session
-	var held_played := false
-	for event: Dictionary in _duel.last_exchange:
-		if token != _session or not is_inside_tree():
-			return
-		var kind: String = event.get("kind", "")
-		var actor: String = event.get("actor", "")
-		if actor == "professor" and kind in ["book", "force", "weak_force"]:
-			var state := &"book" if kind == "book" else (&"cast" if kind == "force" else &"weak_cast")
-			_hero_response(event)
-			if _held == state:
-				_professor.resume()
-			else:
-				_professor.play(state)
-			held_played = true
-			_held = &""
-			await _professor.finished
-		elif actor == "player" and kind in ["strike", "force", "weak_force"]:
-			var motion := _player_motion(kind, event)
-			await motion.finished
-		elif kind == "rest":
-			var by_player := actor == "player"
-			_sync_resources(by_player)
-			_accent(_hero_contact() if by_player else _professor_contact(), Vector2.UP, &"breath", 0.72)
-			_kick(Vector2.UP, 0.19)
-			_float_feedback("Передышка", PLAYER_X if by_player else PROFESSOR_X, STAMINA_COLOR)
-	if token != _session:
-		return
-	if not held_played and _held != &"idle":
-		_professor.play(&"idle")
-	_playing = false
-	_update()
-	_telegraph()
-
-
-func _hero_response(event: Dictionary) -> void:
-	var kind: String = event.get("kind", "")
-	var damage: int = event.get("damage", 0)
-	var outcome := "Разложено" if event.get("countered", false) else ("Блок" if event.get("blocked", false) else ("Уворот" if damage == 0 else ""))
-	# Resolve feedback at book contact or when the force reaches the hero.
-	_stage.set_meta(&"hero_reaction", {"outcome": outcome, "damage": damage, "force": kind != "book"})
-
-
-func _professor_impact(state: StringName) -> void:
-	if not _playing or not _stage.has_meta(&"hero_reaction"):
-		return
-	var response: Dictionary = _stage.get_meta(&"hero_reaction")
-	_stage.remove_meta(&"hero_reaction")
-	var damage: int = response["damage"]
-	var shift := -19.0 if response["force"] else -12.0
-	var outcome: String = response["outcome"]
-	var target := _hero_contact()
-	var rare_evade := state == &"cast" and outcome == "Уворот"
-	if state != &"book" and not _arrival:
-		_normal_flight = -1.0
-		if rare_evade:
-			_beat = Beat.EVADE
-			_beat_age = 0.0
-			_evade_from = target + Vector2(6.0, 0.0)
-		elif outcome == "Уворот":
-			_projectile.clear()
-		else:
-			_projectile.burst(target, false)
-	match outcome:
-		"Разложено":
-			_accent(_muzzle().lerp(target, _shot_progress), Vector2.LEFT, &"counter")
-			_kick(Vector2.RIGHT, 0.71)
-		"Блок":
-			_accent(target, Vector2.LEFT, &"block")
-			_combat_fx.fire(&"shield", _stage_uv(target), _stage_uv(target))
-			_kick(Vector2.LEFT, 0.55, 0.27 if damage > 0 else 0.0)
-		"Уворот":
-			_accent(target + Vector2(-4.0, 14.0), Vector2.LEFT, &"dodge")
-			_kick(Vector2.DOWN, 0.31)
-		_:
-			var magic: bool = response["force"]
-			_accent(target, Vector2.LEFT, &"force" if magic else &"book")
-			_kick(Vector2(-1, 0.24), 1.0 if magic else 0.82, 1.0 if magic else 0.78)
-
-	if rare_evade:
-		outcome = "Уворот · 2,5%"
-	var detail := "−%d" % damage if damage > 0 else ""
-	var caption := " · ".join(PackedStringArray([outcome, detail])) if not outcome.is_empty() and not detail.is_empty() else outcome + detail
-	_float_feedback(caption, PLAYER_X, GOLD if outcome == "Блок" else (Color("#f3af8c") if damage > 0 else BLUE))
-	_set_meter(_left["hp"], _duel.player_hp, _duel.player_hp_max)
-	_sync_resources(false)
-	if damage > 0 or outcome == "Уворот" or rare_evade:
-		var motion := create_tween().set_trans(Tween.TRANS_QUAD)
-		var dodge_offset := Vector2(-14.0, 47.0) if rare_evade else Vector2(shift, 0.0)
-		motion.tween_property(_hero, "position", _hero_home + dodge_offset, 0.075).set_ease(Tween.EASE_OUT)
-		if rare_evade:
-			motion.tween_interval(0.15)
-		motion.tween_property(_hero, "position", _hero_home, 0.18).set_ease(Tween.EASE_IN_OUT)
-
-
-func _player_motion(kind: String, event: Dictionary) -> Tween:
-	var damage: int = event.get("damage", 0)
-	var melee := kind == "strike"
-	var correct: bool = event.get("correct", true)
-	var launch := _hero_contact()
-	var target := _professor_contact()
-	var motion := create_tween().set_trans(Tween.TRANS_QUAD)
-	var lunge := maxf(0.0, target.x - launch.x - 12.0) if melee else 0.0
-	var old_modulate := _hero.modulate
-	if melee:
-		motion.tween_property(_hero, "position:x", _hero_home.x + lunge, 0.18).set_ease(Tween.EASE_IN)
-	else:
-		_hero.modulate = Color("#aee7ff")
-		motion.tween_callback(func() -> void:
-			_beat = Beat.TRAVEL if correct else Beat.FIZZLE
-			_status.text = "СНАРЯД В ПОЛЁТЕ" if correct else "ЗАРЯД РАССЕЯЛСЯ"
-			_beat_age = 0.0
-			_beat_progress = 0.0
-			_accent(launch, Vector2.RIGHT, &"cast" if correct else &"fizzle", 0.83)
-			_kick(Vector2.RIGHT if correct else Vector2.UP, 0.31)
-			if not correct:
-				_projectile.clear()
-		)
-		if correct:
-			motion.tween_method(func(t: float) -> void: _beat_progress = t, 0.0, 1.0, BOLT_TRAVEL).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
-		else:
-			motion.tween_interval(0.30)
-
-	motion.tween_callback(func() -> void:
-		if melee:
-			var contact := _stage_uv(target)
-			_combat_fx.fire(&"slash", contact - Vector2(0.035, 0.02), contact + Vector2(0.01, 0.0))
-		if correct:
-			var flavor := (&"blade" if melee else &"force") if damage > 0 else &"miss"
-			_accent(target, Vector2.RIGHT, flavor, 0.85 if damage > 0 else 0.65)
-			_kick(Vector2.RIGHT, (0.68 if melee else 0.83) if damage > 0 else 0.28)
-		if not melee and correct:
-			if damage > 0:
-				_projectile.burst(target, false)
-			else:
-				_projectile.clear()
-			_beat = Beat.HIT
-			_beat_hit_strength = 0.82 if damage >= 9 else 0.26
-			_beat_age = 0.0
-			_status.text = "ПОПАДАНИЕ" if damage > 0 else "МИМО"
-		if damage > 0:
-			_set_meter(_right["hp"], _duel.professor_hp, _duel.professor_hp_max)
-			_professor.play(&"hurt")
-			_held = &""
-		var caption := "−%d" % damage if damage > 0 else ("Рассеялось" if not correct else "Мимо")
-		_float_feedback(caption, PROFESSOR_X if correct else PLAYER_X, GOLD if melee else BLUE)
-	)
-	motion.tween_property(_hero, "position:x", _hero_home.x, 0.46 if not melee and correct else 0.20).set_ease(Tween.EASE_OUT)
-	motion.tween_callback(func() -> void: _hero.modulate = old_modulate)
-	return motion
 
 
 func _float_feedback(caption: String, anchor: float, color: Color) -> void:
@@ -1017,15 +992,16 @@ func _float_feedback(caption: String, anchor: float, color: Color) -> void:
 	marker.mouse_filter = MOUSE_FILTER_IGNORE
 	_feedback.add_child(marker)
 	marker.size = marker.get_combined_minimum_size()
-	var start_x := clampf(_stage.size.x * anchor - marker.size.x * 0.5, 6.0, _stage.size.x - marker.size.x - 6.0)
 	var head_y := _hero_home.y + _hero.size.y * 0.05 if anchor == PLAYER_X else _professor.position.y + _professor.pose_origin().y - 385.0 * _professor.pose_unit()
-	var start_y := maxf(40.0, head_y - marker.size.y - 8.0)
+	var screen_pin := _scene.position + _scene.scale * Vector2(_stage.size.x * anchor, head_y)
+	var start_x := clampf(screen_pin.x - marker.size.x * 0.5, 6.0, _stage.size.x - marker.size.x - 6.0)
+	var start_y := clampf(screen_pin.y - marker.size.y - 8.0, 27.0, _stage.size.y * 0.6)
 	# If two events concern the same fighter, stagger them without cancelling either tween.
 	for older: Control in _feedback.get_children():
 		if older != marker and absf(older.position.x - start_x) < 70.0:
 			start_y = maxf(start_y, older.position.y + marker.size.y + 3.0)
 	marker.position = Vector2(start_x, start_y)
-	var rise := minf(start_y - 4.0, clampf(_stage.size.y * 0.14, 33.0, 76.0))
+	var rise := minf(start_y - 6.0, clampf(_stage.size.y * 0.14, 30.0, 68.0))
 	var fade := marker.create_tween().set_parallel(true)
 	fade.tween_property(marker, "position:y", start_y - rise, FEEDBACK_LIFETIME).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	fade.tween_property(marker, "modulate:a", 0.0, FEEDBACK_LIFETIME - 0.45).set_delay(0.45)
@@ -1043,10 +1019,8 @@ func _leave() -> void:
 		return
 	_session += 1
 	_duel = null
-	_held = &""
+	_deadline_ms = -1
 	_clear_feedback()
-	_reset_shot()
-	_reset_impact()
-	_professor.play(&"idle")
+	_reset_visuals()
 	hide()
 	closed.emit()
