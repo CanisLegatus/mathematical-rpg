@@ -92,6 +92,12 @@ var _professor_arena: ProfessorArena
 var _professor_button: Button
 var _npc_join_button: Button
 var _npc_side_menu: PopupMenu
+var _npc_help_panel: PanelContainer
+var _npc_help_text: Label
+var _npc_help_yes: Button
+var _npc_help_no: Button
+var _npc_help_battle: NpcBattle
+var _npc_help_rushing := false
 var _field_panel: FieldEncounterPanel
 var _presented_encounter: FieldEncounter
 var _escape_animating := false
@@ -343,6 +349,7 @@ func _build_exploration() -> void:
 	_field_footer.offset_bottom = -14
 	_field_footer.grow_vertical = GROW_DIRECTION_BEGIN
 	_field_footer.minimum_size_changed.connect(_fit_field_footer.call_deferred)
+	_build_npc_help_panel()
 
 	_context = PanelContainer.new()
 	_context.mouse_filter = MOUSE_FILTER_IGNORE
@@ -500,7 +507,91 @@ func _build_exploration() -> void:
 
 	# The map uses _input for camera gestures; reserve overlay controls before
 	# that stage consumes a tap and prevents normal Control handling.
-	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _stop_button, _rest_button, _inventory_button, _context, _door_actions, _npc_join_button, _stats_panel])
+	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _stop_button, _rest_button, _inventory_button, _context, _door_actions, _npc_join_button, _npc_help_panel, _stats_panel])
+
+
+func _build_npc_help_panel() -> void:
+	_npc_help_panel = PanelContainer.new()
+	_npc_help_panel.mouse_filter = MOUSE_FILTER_STOP
+	_npc_help_panel.add_theme_stylebox_override("panel", _overlay_box(Color("#12212af5"), Color("#7799a6"), 8))
+	_field_footer.add_child(_npc_help_panel)
+	var content := DungeonStyle.column(5)
+	_npc_help_panel.add_child(content)
+	_npc_help_text = DungeonStyle.label("", 14, DungeonStyle.PAPER, true)
+	_npc_help_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_npc_help_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	content.add_child(_npc_help_text)
+	var choices := HBoxContainer.new()
+	choices.alignment = BoxContainer.ALIGNMENT_CENTER
+	choices.add_theme_constant_override("separation", 6)
+	content.add_child(choices)
+	_npc_help_yes = _overlay_button("Помочь", 46, 14, true)
+	_npc_help_yes.size_flags_horizontal = SIZE_EXPAND_FILL
+	_npc_help_yes.pressed.connect(_accept_npc_help)
+	choices.add_child(_npc_help_yes)
+	_npc_help_no = _overlay_button("Не вмешиваться", 46, 14)
+	_npc_help_no.size_flags_horizontal = SIZE_EXPAND_FILL
+	_npc_help_no.pressed.connect(_decline_npc_help)
+	choices.add_child(_npc_help_no)
+	_npc_help_panel.hide()
+
+
+func _dismiss_npc_help() -> void:
+	_npc_help_panel.hide()
+	_npc_help_battle = null
+
+
+func _decline_npc_help() -> void:
+	_dismiss_npc_help()
+	_refresh()
+
+
+func _sync_npc_help() -> void:
+	if _npc_help_rushing or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or _stats_panel.visible or _inventory_panel.is_open() or _turns.resting:
+		_dismiss_npc_help()
+		return
+	var battle := _turns.world.map.npc_battle
+	if battle == null or (battle.help_request_seen and battle != _npc_help_battle):
+		_dismiss_npc_help()
+		return
+	var offer := _turns.npc_help_offer()
+	if offer.is_empty():
+		_dismiss_npc_help()
+		return
+	if _npc_help_battle == battle:
+		return
+	battle.help_request_seen = true
+	_npc_help_battle = battle
+	_npc_help_text.text = "%s: «Путник, помоги!»" % str(offer["caller"]).trim_prefix("Профессор ")
+	_npc_help_panel.show()
+	_cancel_route()
+	_queue_save()
+
+
+func _accept_npc_help() -> void:
+	if _npc_help_rushing or _turns == null or _npc_help_battle == null:
+		return
+	var battle := _npc_help_battle
+	var offer := _turns.npc_help_offer()
+	_dismiss_npc_help()
+	if offer.is_empty():
+		return
+	var path: Array[Vector2i] = offer["path"]
+	_stop_rest()
+	_reset_route_motion()
+	if not path.is_empty():
+		_npc_help_rushing = true
+		_escape_animating = true
+		_hud.hide()
+		_dungeon_view.set_input_enabled(false)
+		_dungeon_view.focus_on(_turns.world.player.cell)
+		await _dungeon_view.animate_field_escape(path)
+		_escape_animating = false
+		_npc_help_rushing = false
+	if _turns.accept_npc_help(Time.get_ticks_msec(), battle):
+		_toast.hide()
+	_dungeon_view.focus_on(_turns.world.player.cell)
+	_refresh()
 
 
 func _fit_field_footer() -> void:
@@ -892,6 +983,7 @@ func _offer_npc_join() -> void:
 func _commit_npc_join(side: int) -> void:
 	if _turns == null or not _turns.join_npc_battle(Time.get_ticks_msec(), side):
 		return
+	_dismiss_npc_help()
 	_npc_side_menu.hide()
 	_set_stats(false)
 	_reset_route_motion()
@@ -1273,6 +1365,7 @@ func _resume_run() -> void:
 
 
 func _begin_world(world: WorldState, count: int) -> void:
+	_dismiss_npc_help()
 	_set_stats(false)
 	_toast.hide()
 	_reset_route_motion()
@@ -1307,7 +1400,11 @@ func _notification(what: int) -> void:
 			_stop_rest()
 		_persist_run()
 	elif what == NOTIFICATION_WM_GO_BACK_REQUEST and is_node_ready():
-		if _inventory_panel.is_open():
+		if _npc_help_rushing:
+			return
+		if _npc_help_panel.visible and _npc_help_panel.is_visible_in_tree():
+			_decline_npc_help()
+		elif _inventory_panel.is_open():
 			_close_inventory()
 		elif _professor_arena.visible or _professor_dialogue.visible:
 			_close_professor_overlay()
@@ -1556,10 +1653,11 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		_object_button.tooltip_text = "Использовать аптечку" if kit else adjacent.display_name() if adjacent != null else ""
 		var mentor := _turns.phase == TurnSystem.Phase.PLAYER and world.near_mentor() and not _door_strike_pending and not _mentor_in_npc_battle()
 		var joins_battle: bool = not _door_strike_pending and not _turns.resting and _turns.can_join_npc_battle()
-		_npc_join_button.visible = joins_battle
+		_sync_npc_help()
+		_npc_join_button.visible = joins_battle and not _npc_help_panel.visible
 		_professor_button.visible = mentor and not crossing and not joins_battle
 		_door_actions.visible = (door != null or adjacent != null or crossing or (mentor and not joins_battle) or kit) and not _turns.resting
-		_context.visible = (_door_actions.visible or joins_battle) and not _stats_panel.visible
+		_context.visible = (_door_actions.visible or joins_battle) and not _stats_panel.visible and not _npc_help_panel.visible
 		_field_footer.visible = not _stats_panel.visible and not _inventory_panel.is_open()
 		if crossing:
 			_status.text = "Открытый проход в соседний сектор"

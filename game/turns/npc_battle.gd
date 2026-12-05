@@ -12,6 +12,9 @@ var opponents: Array[EnemyState]
 var last_exchange: Array[Dictionary] = []
 var elapsed_turns := 0
 var duration_turns: int
+var approaches: Array[Dictionary] = []
+var _gathered := false
+var help_request_seen := false
 var resolved := false
 var joined := false
 var last_world_turn := -1
@@ -21,6 +24,10 @@ var side_names: Array[String] = ["Сторона Жульбэна", "Щитон�
 func _init(friends: Array[BattleAlly], foes: Array[EnemyState]) -> void:
 	allies = friends.duplicate()
 	opponents = foes.duplicate()
+	_recalculate_duration()
+
+
+func _recalculate_duration() -> void:
 	var reserves := 0
 	for ally in allies:
 		reserves += ally.stamina
@@ -29,6 +36,126 @@ func _init(friends: Array[BattleAlly], foes: Array[EnemyState]) -> void:
 			foe.field_battle_stamina = foe.field_stamina_max()
 		reserves += foe.field_battle_stamina
 	duration_turns = clampi(roundi(15.0 * sqrt(float(reserves) / 30.0)), 5, MAX_TURNS)
+
+func gather_reinforcements(world: WorldState, friendly_candidates: Array[BattleAlly] = [],
+		friendly_patrol_ids: Dictionary = {}, eligible_hostiles: Variant = null) -> void:
+	if _gathered or elapsed_turns > 0 or not is_active():
+		return
+	_gathered = true
+	var allied_anchor := allies[0].cell
+	var foe_anchor := opponents[0].cell
+	var occupied := world.traversal_occupancy()
+	occupied[world.player.cell] = true
+	occupied[world.map.exit] = true
+	for gate: Vector2i in world.map.portals:
+		occupied[gate] = true
+	for ally in allies:
+		occupied[ally.cell] = true
+	for ally in friendly_candidates:
+		if ally != null and ally.hp > 0:
+			occupied[ally.cell] = true
+
+	var hostile_ids := {}
+	for foe in opponents:
+		if foe.patrol_id > 0:
+			hostile_ids[foe.patrol_id] = true
+	var allied_ids := {}
+	for ally in allies:
+		var id := int(friendly_patrol_ids.get(ally, 0))
+		if id > 0:
+			allied_ids[id] = true
+
+	# The encounter caller can pass a faction's eligible roster, independent
+	# of creature art or profile. With no roster supplied, fall back to the
+	# profiles already fighting (regular and elite defaults on current patrols).
+	var hostile_candidates: Array[Dictionary] = []
+	var allowed_profiles := {}
+	for member in opponents:
+		allowed_profiles[member.profile] = true
+	if allowed_profiles.has(world.regular_profile) or allowed_profiles.has(world.elite_profile):
+		allowed_profiles[world.regular_profile] = true
+		allowed_profiles[world.elite_profile] = true
+	var pool: Array = world.enemies if eligible_hostiles == null else eligible_hostiles
+	var seen_foes := {}
+	for item in pool:
+		var foe := item as EnemyState
+		if foe == null or seen_foes.has(foe) or foe.hp <= 0 or opponents.has(foe) or not world.enemies.has(foe):
+			continue
+		seen_foes[foe] = true
+		if not world.map.is_floor(foe.cell):
+			continue
+		if eligible_hostiles == null and not allowed_profiles.has(foe.profile):
+			continue
+		# Don't pull away a patrol already attacking or actively chasing the hero.
+		if foe.behavior in [EnemyState.Behavior.ALERT, EnemyState.Behavior.CHASE, EnemyState.Behavior.FIGHT]:
+			continue
+		if world.map.can_step(foe.cell, world.player.cell, occupied, true):
+			continue
+		_add_candidate(hostile_candidates, foe, allied_anchor, hostile_ids.has(foe.patrol_id), world.map)
+	var ally_candidates: Array[Dictionary] = []
+	var seen_allies: Dictionary = {}
+	for ally in friendly_candidates:
+		if ally == null or ally.hp <= 0 or allies.has(ally) or seen_allies.has(ally) or not world.map.is_floor(ally.cell):
+			continue
+		seen_allies[ally] = true
+		_add_candidate(ally_candidates, ally, foe_anchor,
+			allied_ids.has(int(friendly_patrol_ids.get(ally, 0))), world.map)
+
+	hostile_candidates.sort_custom(_nearest_candidate)
+	ally_candidates.sort_custom(_nearest_candidate)
+	# Plan with one shared reservation set even when both sides call at once.
+	for i in range(maxi(hostile_candidates.size(), ally_candidates.size())):
+		if i < hostile_candidates.size() and opponents.size() < MAX_SIZE:
+			var candidate := hostile_candidates[i]
+			if _reserve_reinforcement(world, candidate, allied_anchor, occupied, 1):
+				opponents.append(candidate["actor"])
+		if i < ally_candidates.size() and allies.size() < MAX_SIZE:
+			var candidate := ally_candidates[i]
+			if _reserve_reinforcement(world, candidate, foe_anchor, occupied, 0):
+				allies.append(candidate["actor"])
+
+	# Commit only after every route shares the same occupied starts and
+	# exclusively reserved endpoints. The renderer replays authoritative legs.
+	for approach in approaches:
+		var actor: Variant = approach["actor"]
+		var route: Array[Vector2i] = approach["route"]
+		actor.cell = route[-1]
+		if actor is EnemyState:
+			var foe := actor as EnemyState
+			foe.field_step_path = []
+			foe.field_step_origin = foe.cell
+	_recalculate_duration()
+
+
+static func _add_candidate(output: Array[Dictionary], actor: Variant, focus: Vector2i, same_patrol: bool, map: DungeonMap) -> void:
+	var reach := FieldEncounter.PATROL_APPROACH_LIMIT if same_patrol else FieldEncounter.APPROACH_LIMIT
+	var delta: Vector2i = (actor.cell - focus).abs()
+	if maxi(delta.x, delta.y) > reach:
+		return
+	output.append({"actor": actor, "same": same_patrol, "reach": reach, "distance": delta.length_squared(),
+		"tile": map.index(actor.cell)})
+
+
+static func _nearest_candidate(a: Dictionary, b: Dictionary) -> bool:
+	if a["same"] != b["same"]:
+		return a["same"]
+	if a["distance"] != b["distance"]:
+		return a["distance"] < b["distance"]
+	return a["tile"] < b["tile"]
+
+
+func _reserve_reinforcement(world: WorldState, candidate: Dictionary, focus: Vector2i, occupied: Dictionary, side: int) -> bool:
+	var actor: Variant = candidate["actor"]
+	var route_info := FieldEncounter.plan_approach(world, actor.cell, focus, occupied, candidate["reach"])
+	if not route_info["joined"]:
+		return false
+	var route: Array[Vector2i] = route_info["path"]
+	if not route.is_empty():
+		occupied[route[-1]] = true
+		approaches.append({"actor": actor, "origin": actor.cell, "route": route, "side": side})
+	return true
+
+
 
 func living_friends() -> Array[BattleAlly]:
 	return allies.filter(func(actor: BattleAlly) -> bool: return actor.hp > 0)
@@ -164,7 +291,7 @@ func encode(enemies: Array[EnemyState]) -> Dictionary:
 			"calc": actor.calc, "calc_max": actor.calc_max})
 	return {"foes": roster, "allies": friend_data, "elapsed": elapsed_turns, "duration": duration_turns,
 		"resolved": resolved or joined, "last_world_turn": last_world_turn,
-		"relations": side_relations, "names": side_names}
+		"relations": side_relations, "names": side_names, "help_request_seen": help_request_seen}
 
 static func decode(data: Variant, enemies: Array[EnemyState], map: DungeonMap) -> NpcBattle:
 	if not data is Dictionary or not data.get("foes") is Array or not data.get("allies") is Array:
@@ -200,6 +327,8 @@ static func decode(data: Variant, enemies: Array[EnemyState], map: DungeonMap) -
 	battle.duration_turns = clampi(data["duration"], 5, MAX_TURNS)
 	battle.elapsed_turns = clampi(data["elapsed"], 0, battle.duration_turns)
 	battle.resolved = data["resolved"]
+	battle.help_request_seen = data.get("help_request_seen", false) == true
+	battle._gathered = true
 	var timestamp: Variant = data.get("last_world_turn", -1)
 	battle.last_world_turn = maxi(-1, timestamp) if timestamp is int else -1
 	var relations: Variant = data.get("relations")

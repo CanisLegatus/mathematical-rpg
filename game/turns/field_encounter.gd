@@ -185,16 +185,20 @@ func _approach_limit(actor: EnemyState) -> int:
 
 
 func _approach(start: Vector2i, occupied: Dictionary, reach: int) -> Dictionary:
-	var sector := _world.map
+	return plan_approach(_world, start, hero_cell, occupied, reach)
+
+
+static func plan_approach(world: WorldState, start: Vector2i, focus: Vector2i, occupied: Dictionary, reach: int) -> Dictionary:
+	var sector := world.map
 	var path: Array[Vector2i] = []
 	var visited := {start: start}
 	var depth := {start: 0}
 	var pending: Array[Vector2i] = [start]
 	var cursor := 0
 	var best := start
-	var initial := (start - hero_cell).length_squared()
+	var initial := (start - focus).length_squared()
 	var best_distance := initial
-	var connected := sector.can_step(start, hero_cell, occupied, true)
+	var connected := sector.can_step(start, focus, occupied, true)
 	var local := occupied.duplicate()
 	local.erase(start)
 	while cursor < pending.size():
@@ -211,8 +215,8 @@ func _approach(start: Vector2i, occupied: Dictionary, reach: int) -> Dictionary:
 			visited[to] = at
 			depth[to] = steps + 1
 			pending.append(to)
-			var range_squared := (to - hero_cell).length_squared()
-			if sector.can_step(to, hero_cell, local, true):
+			var range_squared := (to - focus).length_squared()
+			if sector.can_step(to, focus, local, true):
 				connected = true
 			if range_squared < best_distance and range_squared <= 13:
 				best_distance = range_squared
@@ -221,7 +225,7 @@ func _approach(start: Vector2i, occupied: Dictionary, reach: int) -> Dictionary:
 		# A third row may queue outside the ring, but can only reinforce
 		# when it really shares a walkable approach to the engagement.
 		for tile: Vector2i in visited:
-			if (tile - hero_cell).length_squared() <= 8 and _world._visible_from(hero_cell, tile):
+			if (tile - focus).length_squared() <= 8 and world._visible_from(focus, tile):
 				connected = true
 				break
 	if not connected:

@@ -99,6 +99,8 @@ var _friendly_hp: Array[int] = []
 var _friendly_focus := -1
 var _friendly_fanned := false
 var _friendly_swing: Dictionary = {}
+var _npc_rally_id := -1
+var _npc_rally_origin := Vector2.ZERO
 var _display_slot := 0
 var _target_row: HBoxContainer
 var _turn_rail: CombatPortraitRail
@@ -1298,8 +1300,8 @@ func _present_exchange() -> void:
 				_status.text = "ЩИТОНОСЕЦ СОБИРАЕТСЯ"
 				await get_tree().create_timer(0.16).timeout
 			"spell":
-				if actor == "ally":
-					await _play_friendly_spell(entry)
+				if bool(entry.get("npc_rally", false)) or actor == "ally":
+					await _play_npc_spell(entry)
 				else:
 					await _play_spell(entry)
 			"fizzle":
@@ -1394,43 +1396,89 @@ func _on_friendly_book(kind: StringName) -> void:
 		_body_recoil("professor", Vector2.RIGHT, &"physical", 1.0)
 
 
-func _play_friendly_spell(entry: Dictionary) -> void:
-	var index := BattleInitiative.friendly_index(int(entry["source_slot"]))
-	if index < 0 or index >= _friendly_hp.size() or not _friendly_rigs[index].visible:
-		return
-	var rig := _friendly_rigs[index]
-	var target := _professor_contact()
-	var damage := int(entry.get("damage", 0))
-	_status.text = "ЖУЛЬБЭН · ИСЧИСЛЕНИЕ"
-	_focus(_friendly_center(index), 0.43)
-	rig.play(&"cast")
-	await rig.force_released
-	var origin := rig.get_transform() * (rig.release_origin() - rig.position)
+func _play_npc_spell(entry: Dictionary) -> void:
+	var source := BattleInitiative.friendly_index(int(entry["source_slot"]))
+	var defender := BattleInitiative.friendly_index(int(entry["target_slot"]))
+	var hops := int(entry.get("hops", 0))
+	var spell_id := int(entry.get("spell_id", -1))
+	var first := hops == 0 or spell_id != _npc_rally_id
+	var target := _friendly_point(defender) if defender >= 0 else _professor_contact()
+	var origin := _npc_rally_origin
+	if first:
+		_npc_rally_id = spell_id
+		_status.text = "ИСЧИСЛЕНИЕ"
+		if source >= 0:
+			var rig := _friendly_rigs[source]
+			if not rig.visible:
+				return
+			_focus(_friendly_center(source), 0.43)
+			rig.play(&"cast")
+			await rig.force_released
+			origin = rig.get_transform() * (rig.release_origin() - rig.position)
+		else:
+			_skeleton.play(&"brace")
+			origin = _professor_contact() + Vector2(-14.0, -11.0)
+			_focus(origin, 0.38)
+			await get_tree().create_timer(0.20).timeout
 	var direction := origin.direction_to(target)
-	_projectile.set_rally_depth(0)
-	_projectile.appear(origin, origin, 1.03)
-	_accent(origin, direction, &"launch", 1.08)
-	_kick(-direction, 0.51)
+	_projectile.set_rally_depth(hops)
+	if first:
+		_projectile.appear(origin, origin, 1.03)
+		_accent(origin, direction, &"launch", 1.08)
+		_kick(-direction, 0.51)
 	var shot := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	shot.tween_method(func(t: float) -> void:
 		var point := origin.lerp(target, t)
 		_projectile.appear(origin, point, 1.03)
 		_focus(point.lerp(target, 0.20), lerpf(0.42, 0.76, t))
-	, 0.0, 1.0, 0.28)
+	, 0.0, 1.0, 0.28 if first else 0.18)
 	await shot.finished
+	var outcome := str(entry.get("outcome", "hit"))
+	if outcome in ["reflect", "dispel"]:
+		if defender >= 0:
+			_friendly_rigs[defender].play(&"reflect" if outcome == "reflect" else &"absorb")
+		else:
+			_skeleton.play(&"brace")
+		if outcome == "reflect":
+			_status.text = "ОТРАЖЕНО · %d" % (hops + 1)
+			_npc_rally_origin = target
+			_projectile.redirect(target, -direction, hops + 1)
+			_accent(target, -direction, &"reflect")
+			_kick(-direction, 0.53)
+		else:
+			_status.text = "СНАРЯД РАССЕЯН"
+			_projectile.burst(target, true)
+			_accent(target, direction, &"absorb")
+			_kick(direction, 0.35)
+		_focus(target, 0.77)
+		await get_tree().create_timer(0.12 if outcome == "reflect" else 0.23).timeout
+		return
+
+	var damage := int(entry.get("damage", 0))
 	_status.text = "БЛОКАДА СОРВАНА" if bool(entry.get("interrupted", false)) else "ИСЧИСЛЕНИЕ · ПОПАДАНИЕ"
 	_projectile.burst(target, false)
 	_accent(target, direction, &"force", 1.10)
-	_change_visible_hp("professor", -damage)
-	_float_feedback("−%d" % damage, PROFESSOR_X, BLUE)
-	if bool(entry.get("interrupted", false)):
-		_float_feedback("Блокада сорвана", PROFESSOR_X, BLUE)
-	_skeleton.shatter(direction, bool(entry.get("target_alive", true)))
-	await get_tree().create_timer(0.038).timeout
-	_kick(direction, 0.97)
-	await _skeleton.shatter_finished
+	if defender >= 0:
+		_friendly_hit(defender, entry)
+		await get_tree().create_timer(0.26).timeout
+	else:
+		_change_visible_hp("professor", -damage)
+		_float_feedback("−%d" % damage, PROFESSOR_X, BLUE)
+		if bool(entry.get("interrupted", false)):
+			_float_feedback("Блокада сорвана", PROFESSOR_X, BLUE)
+		var shatter := bool(entry.get("shatter", false))
+		if shatter:
+			_skeleton.shatter(direction, bool(entry.get("target_alive", true)))
+		else:
+			_skeleton.play(&"hurt")
+			_body_recoil("professor", direction, &"spell", 1.04)
+		await get_tree().create_timer(0.038).timeout
+		_kick(direction, 0.97)
+		if shatter:
+			await _skeleton.shatter_finished
+		else:
+			await get_tree().create_timer(0.22).timeout
 	await _ease_focus(_stage.size * 0.5, 0.0, 0.21)
-
 
 func _play_friendly_support(entry: Dictionary) -> void:
 	var index := BattleInitiative.friendly_index(int(entry["source_slot"]))
@@ -1446,7 +1494,8 @@ func _play_friendly_support(entry: Dictionary) -> void:
 	var words := {"guard":"Защита", "charge":"Готовит удар", "heal":"+%d здоровья" % amount, "rest":"Передышка"}
 	var brush := {"guard":&"block", "charge":&"cast", "heal":&"counter", "rest":&"breath"}
 	var label: String = words[kind]
-	_status.text = "ЖУЛЬБЭН · " + label.to_upper()
+	var title := (_duel as ShieldSkeletonDuel).friendly_actors[index].title.trim_prefix("Профессор ")
+	_status.text = title.to_upper() + " · " + label.to_upper()
 	rig.play(StringName(kind))
 	var point := _friendly_point(index)
 	_accent(point, Vector2.UP, brush[kind], 0.84)
@@ -1769,6 +1818,8 @@ func _contact(actor: String) -> Vector2:
 func _launch(actor: String) -> Vector2:
 	if actor == "player":
 		return _hero.palm_origin()
+	if _skeleton_mode:
+		return _professor_contact() + Vector2(-14.0, -11.0)
 	return _professor.release_origin()
 
 
@@ -1799,6 +1850,10 @@ func _play_spell(entry: Dictionary) -> void:
 		_skeleton.modulate.a = 1.0
 		if actor == "player":
 			_hero.play_pose(&"release", 0.44)
+		elif _skeleton_mode:
+			_skeleton.play(&"brace")
+			_focus(_launch(actor), 0.49)
+			await get_tree().create_timer(0.20).timeout
 		else:
 			_professor.play(&"weak_cast" if weak else &"cast")
 			_focus(_launch(actor), 0.49)
@@ -1872,7 +1927,7 @@ func _play_spell(entry: Dictionary) -> void:
 			_status.text = "ПОПАДАНИЕ"
 			_projectile.burst(end, false)
 			_accent(end, direction, &"force", strength)
-			var bone_rig := _skeleton_mode and defender == "professor"
+			var bone_rig := _skeleton_mode and defender == "professor" and bool(entry.get("shatter", true))
 			if bone_rig:
 				_skeleton.shatter(direction, bool(entry.get("target_alive", true)))
 				if bool(entry.get("interrupted", false)):
@@ -2008,6 +2063,8 @@ func _reset_visuals() -> void:
 	_incoming.clear()
 	_enemy_book_event.clear()
 	_redirect_live = false
+	_npc_rally_id = -1
+	_npc_rally_origin = Vector2.ZERO
 	_professor.modulate = Color.WHITE
 	_professor.play(&"idle")
 	_focus(_stage.size * 0.5, 0.0)

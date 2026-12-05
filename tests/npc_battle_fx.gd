@@ -23,6 +23,66 @@ func _check(condition: bool, message: String) -> void:
 		push_error(message)
 
 
+func _test_reinforcement_stride(view: DungeonView, world: WorldState, map: DungeonMap) -> void:
+	map.npc_battle = null
+	var contact := EnemyState.new(REGULAR, FOE, 1, false, RULES)
+	var origin := Vector2i(11, 10)
+	var reserve := EnemyState.new(REGULAR, origin, 1, false, RULES)
+	world.enemies.assign([contact, reserve])
+	view.draw_state(world, map.biome)
+	await process_frame
+	await process_frame
+
+	var mentor := BattleAlly.new("Профессор Жульбэн", MENTOR)
+	var clash := NpcBattle.new([mentor], [contact])
+	clash.gather_reinforcements(world)
+	map.npc_battle = clash
+	_check(clash.approaches.size() == 1 and reserve.cell != origin, "The model already committed a legal reinforcement route")
+	if clash.approaches.is_empty():
+		return
+	view.draw_state(world, map.biome)
+	var layer := view._npc_approach_fx
+	var sprite: Sprite2D = view._sprite_by_foe[reserve]
+	_check(layer.tracks.size() == 1 and view._npc_stride_targets.has(sprite)
+		and sprite.position.is_equal_approx(view._tile_position(origin)), "Renderer opens one pulse and a real sprite stride from the authored origin")
+	if layer.tracks.is_empty():
+		return
+	var route: Dictionary = layer.tracks[0]
+	var destination := reserve.cell
+	var shown := layer.visible_segments(route)
+	_check(not shown.is_empty() and shown.has(route["cells"].size() - 1), "Visible tiles emit a route pulse, including the final visible leg")
+	view._fog._live.erase(destination)
+	var obscured := layer.visible_segments(route)
+	_check(not obscured.has(route["cells"].size() - 1), "A hidden endpoint cannot be displayed even when its previous tile is visible")
+	view._fog._live[destination] = true
+	var bias := view._camera.offset
+	view._camera.offset += Vector2(2200, 0)
+	view._camera.force_update_scroll()
+	_check(layer.visible_segments(route).is_empty(), "Panning the actual camera away hides fight tracks")
+	view._camera.offset = bias
+	view._camera.force_update_scroll()
+	view.draw_state(world, map.biome)
+	await create_timer(0.048).timeout
+	_check(layer.tracks.size() == 1 and sprite.position != view._tile_position(origin)
+		and sprite.position != view._tile_position(destination), "Repeated refresh does not restart a stride; the sprite moves between authored cells")
+	_check(reserve.cell == destination and view._combat_routes.ribbons.is_empty(), "The effect never shifts world cells or writes to the player standoff ribbons")
+	if "--capture" in OS.get_cmdline_user_args() and DisplayServer.get_name() != "headless":
+		await RenderingServer.frame_post_draw
+		root.get_texture().get_image().save_png("/tmp/KRPG-NPC-Reinforcement.png")
+
+
+	# Both milestones can arrive in one field turn: a visible hit preempts
+	# any unfinished stride for these two sprites, not the independent trail.
+	clash.last_exchange = [{"source": mentor, "target": reserve, "from": MENTOR, "to": destination,
+		"damage": 2, "magic": false, "kind": "hit"}]
+	view.draw_state(world, map.biome)
+	_check(not view._npc_stride_targets.has(sprite) and sprite.position.is_equal_approx(view._tile_position(destination))
+		and view._npc_battle_fx._target.visible and layer.tracks.size() == 1,
+		"An actual hit takes ownership of that sprite while the reinforcement trace fades normally")
+	await create_timer(0.50).timeout
+	_check(layer.tracks.is_empty(), "Brief route pulses clear themselves without another world turn")
+
+
 func _run() -> void:
 	root.size = Vector2i(444, 888)
 	var view := DungeonView.new()
@@ -89,6 +149,7 @@ func _run() -> void:
 	battle.release()
 	view.draw_state(world, map.biome)
 	_check(layer.markers.is_empty(), "Finished fights remove the live swords marker immediately")
+	await _test_reinforcement_stride(view, world, map)
 	view.queue_free()
 	await process_frame
 	if failures == 0:

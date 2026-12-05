@@ -115,6 +115,7 @@ func _run() -> void:
 	if not demo:
 		await _test_ally_arena(arena, world, duel.opponents)
 		await _test_ally_spell_animation(arena, world, duel.opponents[0])
+		await _test_npc_rally_animation(arena, world)
 	WorldState.clear_saved_expedition(game._save_path)
 	if demo:
 		root.get_node("AmbientMusic").stop()
@@ -211,6 +212,34 @@ func _test_ally_spell_animation(arena: ProfessorArena, world: WorldState, origin
 	_check(magic.size() == 1 and magic[0]["outcome"] == "hit" and magic[0]["interrupted"]
 		and duel.hp_at(0) < 40 and animation[0] and duel.phase == ProfessorDuel.Phase.CHOOSE,
 		"Mentor auto-casts at the charged skeleton; no reflection, bones shatter on the real arena")
+
+
+func _test_npc_rally_animation(arena: ProfessorArena, world: WorldState) -> void:
+	var mentor := BattleAlly.new("Союзный маг", Vector2i.LEFT, 38, 38, 125)
+	mentor.can_dispel_spells = false
+	mentor.calc = 5
+	mentor.turns_taken = 2
+	var profile := EnemyProfile.new()
+	profile.title = "Маг"
+	profile.health = 60
+	profile.speed = 75
+	profile.spell_reserve = 2
+	profile.spell_damage = 12
+	profile.can_reflect_spells = true
+	var enemy := EnemyState.new(profile, Vector2i.RIGHT, 1, false, world.balance)
+	var duel := ShieldSkeletonDuel.new(world.player, enemy, 81, 1, 2, 1, [], [mentor])
+	duel.wound_hp = 0
+	duel.player_hp = duel.player_hp_max
+	duel.begin_initiative(&"player")
+	arena.present(duel)
+	await process_frame
+	arena._action(ProfessorDuel.Action.BLOCK)
+	_check(await _wait(arena), "Autonomous spell rally renders all its legs and returns control")
+	var rallies := arena._shown_events.filter(func(event): return event.get("npc_rally", false))
+	_check(rallies.size() == 5 and rallies[0]["outcome"] == "reflect" and rallies[-1]["outcome"] == "hit"
+		and not rallies[-1]["shatter"] and duel.hp_at(0) == 47 and duel.phase == ProfessorDuel.Phase.CHOOSE
+		and not arena._question_box.visible,
+		"The live arena plays four returns and a real hit without asking the player or shattering the mage")
 
 
 func _wait(arena: ProfessorArena) -> bool:

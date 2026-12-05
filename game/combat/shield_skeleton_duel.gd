@@ -14,6 +14,7 @@ var _ordinary_since_charge := 0
 var _reassembling := false
 var _exposed_round := -1
 var _weapon_turns := 0
+var _foe_turns := 0
 var opponents: Array[EnemyState] = []
 var friendly_actors: Array[BattleAlly] = []
 var opening_friendly_hp: Array[int] = []
@@ -40,21 +41,20 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 	player_hp = clampi(player.hp, 0, player.recoverable_hp())
 	_wound_rng.seed = seed ^ 0x71ac599
 	# The training bonus does not carry into expedition encounters.
-	# This strictly physical foe cannot spend the player's last point on a counterspell.
-	# Full cast pairs prevent a one-point remainder from locking out the emergency cast.
+	# Full cast pairs preserve the ordinary reserve in the default physical encounter.
 	player_calc_max = FORCE_COST * clampi(1 + floori((_intellect + _school_rank) * 0.5), 2, 9)
 	player_calc = player_calc_max
 	professor_hp_max = maxi(enemy.max_hp, 1)
 	professor_hp = clampi(enemy.hp, 0, professor_hp_max)
-	professor_calc = 0
-	professor_calc_max = 0
+	professor_calc_max = enemy.profile.spell_reserve
+	professor_calc = professor_calc_max
 	last_message = "Щитоносец перехватывает меч."
 	opponents.append(enemy)
 	for ally: EnemyState in allies:
 		if opponents.size() < MAX_OPPONENTS and ally != null and ally.hp > 0 and not opponents.has(ally):
 			opponents.append(ally)
 	for foe: EnemyState in opponents:
-		_slots.append({"hp": foe.hp, "guard": false, "charge": false, "ordinary": 0, "rebuild": false, "exposed_round": -1, "weapon_turns": 0})
+		_slots.append({"hp": foe.hp, "guard": false, "charge": false, "ordinary": 0, "rebuild": false, "exposed_round": -1, "weapon_turns": 0, "calc": foe.profile.spell_reserve, "turns": 0})
 	for friendly: BattleAlly in friendlies:
 		if friendly != null and friendly.hp > 0 and not friendly_actors.has(friendly):
 			friendly_actors.append(friendly)
@@ -123,6 +123,8 @@ func _run_until_player(notes: Array[String]) -> void:
 		if next_slot >= 0:
 			_load_slot(next_slot)
 			_perform_enemy_turn(notes)
+			if phase == Phase.REACTION:
+				return
 		else:
 			var friendly_index := BattleInitiative.friendly_index(next_slot)
 			assert(friendly_index >= 0 and friendly_index < friendly_actors.size())
@@ -184,7 +186,7 @@ func _load_slot(slot: int) -> void:
 		return
 	_slots[_active_slot] = {"hp": professor_hp, "guard": professor_guarding, "charge": professor_charged,
 		"ordinary": _ordinary_since_charge, "rebuild": _reassembling, "exposed_round": _exposed_round,
-		"weapon_turns": _weapon_turns}
+		"weapon_turns": _weapon_turns, "calc": professor_calc, "turns": _foe_turns}
 	_active_slot = slot
 	var state := _slots[slot]
 	enemy_state = opponents[slot]
@@ -196,6 +198,9 @@ func _load_slot(slot: int) -> void:
 	_reassembling = bool(state["rebuild"])
 	_exposed_round = int(state["exposed_round"])
 	_weapon_turns = int(state["weapon_turns"])
+	_foe_turns = int(state["turns"])
+	professor_calc_max = enemy_state.profile.spell_reserve
+	professor_calc = int(state["calc"])
 
 
 func _event(actor: String, kind: String, extra: Dictionary = {}) -> void:
@@ -224,7 +229,8 @@ func _event(actor: String, kind: String, extra: Dictionary = {}) -> void:
 func _enemy_turn(notes: Array[String]) -> void:
 	if initiative_enabled:
 		_run_until_player(notes)
-		player_guarding = false
+		if phase != Phase.REACTION:
+			player_guarding = false
 		if phase == Phase.CHOOSE:
 			round_number += 1
 		return
@@ -237,6 +243,8 @@ func _enemy_turn(notes: Array[String]) -> void:
 				return
 	if not is_group():
 		_perform_enemy_turn(notes)
+		if phase == Phase.REACTION:
+			return
 	else:
 		for slot in range(opponents.size()):
 			if player_hp <= 0:
@@ -245,6 +253,8 @@ func _enemy_turn(notes: Array[String]) -> void:
 				continue
 			_load_slot(slot)
 			_perform_enemy_turn(notes)
+			if phase == Phase.REACTION:
+				return
 		_load_living_target()
 	_finish_round(notes)
 
@@ -256,7 +266,7 @@ func _perform_friendly_turn(index: int, notes: Array[String]) -> void:
 		if hp_at(slot) <= 0:
 			continue
 		var threat := professor_charged if slot == _active_slot else bool(_slots[slot]["charge"])
-		if threat and friendly.calc >= FORCE_COST:
+		if threat and friendly.spell_damage > 0 and friendly.calc >= FORCE_COST:
 			best = slot
 			break
 		var guards := professor_guarding if slot == _active_slot else bool(_slots[slot]["guard"])
@@ -272,7 +282,7 @@ func _perform_friendly_turn(index: int, notes: Array[String]) -> void:
 	friendly.guarding = false
 	# He saves calculation for a charged foe whenever one threatens; otherwise
 	# interleaves a cast with book attacks rather than opening every fight with it.
-	if friendly.calc >= FORCE_COST and professor_charged:
+	if friendly.spell_damage > 0 and friendly.calc >= FORCE_COST and professor_charged:
 		_friendly_cast(friendly, slot, best, notes)
 		return
 	if friendly.heal_charges > 0 and friendly.hp * 5 <= friendly.max_hp * 2:
@@ -285,7 +295,7 @@ func _perform_friendly_turn(index: int, notes: Array[String]) -> void:
 	if friendly.charged:
 		_friendly_book(friendly, slot, best, true, notes)
 		return
-	if friendly.calc >= FORCE_COST and friendly.turns_taken % 4 == 3:
+	if friendly.spell_damage > 0 and friendly.calc >= FORCE_COST and friendly.turns_taken % 4 == 3:
 		_friendly_cast(friendly, slot, best, notes)
 		return
 	if professor_charged or (friendly.hp * 2 < friendly.max_hp and friendly.turns_taken % 3 == 0):
@@ -328,19 +338,107 @@ func _friendly_book(friendly: BattleAlly, slot: int, target: int, heavy: bool, n
 
 func _friendly_cast(friendly: BattleAlly, slot: int, target: int, notes: Array[String]) -> void:
 	friendly.calc -= FORCE_COST
+	_resolve_npc_spell(slot, target, friendly.spell_damage, notes)
+
+
+func _enemy_cast(target: int, notes: Array[String]) -> void:
+	professor_calc -= FORCE_COST
+	if target == PLAYER_SLOT:
+		var power := enemy_state.profile.spell_damage
+		if player_calc >= DEFENSE_COST:
+			_start_spell("professor", power, false, notes)
+		else:
+			# No asynchronous player reaction; the caller will continue the
+			# same initiative pass. Do not recurse into the scheduler here.
+			_spell_id += 1
+			var damage := _damage(true, power)
+			_event("professor", "spell", {"damage": damage, "outcome": "hit", "weak": false,
+				"spell_id": _spell_id, "hops": 0, "source_slot": _active_slot, "target_slot": PLAYER_SLOT, "target": "player"})
+			notes.append("%s применяет Исчисление: −%d здоровья." % [enemy_state.profile.title, damage])
+	else:
+		_resolve_npc_spell(_active_slot, target, enemy_state.profile.spell_damage, notes)
+
+
+func _npc_spell_defense(slot: int) -> Action:
+	var reserve := professor_calc
+	var reflection := enemy_state.profile.can_reflect_spells
+	var dispel := enemy_state.profile.can_dispel_spells
+	if slot < PLAYER_SLOT:
+		var friendly := friendly_actors[BattleInitiative.friendly_index(slot)]
+		reserve = friendly.calc
+		reflection = friendly.can_reflect_spells
+		dispel = friendly.can_dispel_spells
+	if reserve < DEFENSE_COST or not (reflection or dispel):
+		return Action.ACCEPT
+	# A combatant at the last point would rather stop the next leg than
+	# expose itself with an ambitious return, if it knows both techniques.
+	if reflection and (not dispel or (reserve > DEFENSE_COST and _rng.randf() < 0.58)):
+		return Action.REFLECT
+	return Action.DISPEL
+
+
+func _spend_npc_defense(slot: int) -> void:
+	if slot >= 0:
+		professor_calc -= DEFENSE_COST
+	else:
+		friendly_actors[BattleInitiative.friendly_index(slot)].calc -= DEFENSE_COST
+
+
+func _resolve_npc_spell(source: int, target: int, power: int, notes: Array[String]) -> void:
+	# Presentation sees every leg, but the initiative scheduler has consumed
+	# exactly one turn. Reserves strictly decrease after each successful
+	# reflection, so there is no arbitrary hop cap or possibility of a loop.
 	_spell_id += 1
-	var damage := _damage(false, 13)
-	var interrupted := professor_charged and damage > 0
-	if damage > 0:
-		professor_charged = false
-		professor_guarding = false
-		_reassembling = professor_hp > 0
-	_event("ally", "spell", {"source_slot": slot, "target_slot": target, "target": "professor",
-		"damage": damage, "outcome": "hit", "charged": false, "spell_id": _spell_id, "weak": false,
-		"hops": 0, "shatter": damage > 0, "interrupted": interrupted})
-	notes.append("%s применяет Исчисление: −%d здоровья." % [friendly.title, damage])
-	if interrupted:
-		notes.append("Блокада сорвана.")
+	var hops := 0
+	while true:
+		var extra := {"source_slot": source, "target_slot": target, "hops": hops, "spell_id": _spell_id,
+			"weak": false, "charged": false, "target": "ally" if target < PLAYER_SLOT else "professor",
+			"npc_rally": true}
+		var actor := "ally" if source < PLAYER_SLOT else "professor"
+		var defense := _npc_spell_defense(target)
+		if defense == Action.REFLECT or defense == Action.DISPEL:
+			_spend_npc_defense(target)
+			if defense == Action.REFLECT:
+				extra["outcome"] = "reflect"
+				_event(actor, "spell", extra)
+				notes.append("%s отражает снаряд." % _npc_title(target))
+				var previous_source := source
+				source = target
+				target = previous_source
+				hops += 1
+				continue
+			extra["outcome"] = "dispel"
+			_event(actor, "spell", extra)
+			notes.append("%s рассеивает снаряд." % _npc_title(target))
+			return
+		extra["outcome"] = "hit"
+		if target >= 0:
+			var damage := _damage(false, power)
+			var interrupted := professor_charged and damage > 0
+			var shatter := enemy_state.profile.shatters_on_spell() and damage > 0
+			if damage > 0:
+				professor_charged = false
+				professor_guarding = false
+				_reassembling = shatter and professor_hp > 0
+			extra["damage"] = damage
+			extra["shatter"] = shatter
+			extra["interrupted"] = interrupted
+			if interrupted:
+				notes.append("Блокада сорвана.")
+		else:
+			var friendly := friendly_actors[BattleInitiative.friendly_index(target)]
+			var damage := mini(friendly.hp, power)
+			friendly.hp -= damage
+			friendly.charged = false
+			extra["damage"] = damage
+			extra["ally_withdrawn"] = friendly.hp == 0
+		_event(actor, "spell", extra)
+		notes.append("%s получает магический удар: −%d здоровья." % [_npc_title(target), int(extra["damage"])])
+		return
+
+
+func _npc_title(slot: int) -> String:
+	return enemy_state.profile.title if slot >= 0 else friendly_actors[BattleInitiative.friendly_index(slot)].title
 
 
 func _enemy_target_slot() -> int:
@@ -388,6 +486,7 @@ func _attack_friendly(kind: String, target: int, raw_bonus: int, notes: Array[St
 
 
 func _perform_enemy_turn(notes: Array[String]) -> void:
+	_foe_turns += 1
 	if _reassembling:
 		_reassembling = false
 		_event("professor", "reassemble")
@@ -396,6 +495,8 @@ func _perform_enemy_turn(notes: Array[String]) -> void:
 		professor_guarding = false
 		professor_charged = false
 		_enemy_weapon_attack("ram", notes)
+	elif enemy_state.profile.spell_damage > 0 and professor_calc >= FORCE_COST and _foe_turns % 3 == 1:
+		_enemy_cast(_enemy_target_slot(), notes)
 	elif _wants_blockade():
 		_ordinary_since_charge = 0
 		professor_guarding = true
@@ -508,17 +609,33 @@ func _spell_hit(source: String, notes: Array[String], timed_out := false) -> voi
 		return
 	var damage := _damage(false, _spell_power)
 	var interrupted := professor_charged and damage > 0
+	var shatter := enemy_state.profile.shatters_on_spell() and damage > 0
 	if interrupted:
 		professor_charged = false
 		professor_guarding = false
-		_reassembling = professor_hp > 0
+		_reassembling = shatter and professor_hp > 0
 	_event(source, "spell", {"damage": damage, "outcome": "hit", "weak": _spell_weak,
 		"hops": rally_hops, "spell_id": _spell_id, "timed_out": timed_out, "target": "professor",
-		"interrupted": interrupted, "target_alive": professor_hp > 0})
+		"interrupted": interrupted, "shatter": shatter, "target_alive": professor_hp > 0})
 	notes.append("Ваше заклинание: −%d здоровья." % damage)
 	if interrupted:
 		notes.append("Блокада сорвана.")
 	_finish_spell(notes)
+
+
+func _enemy_spell_defense() -> Action:
+	return _npc_spell_defense(_active_slot)
+
+
+func _finish_spell(notes: Array[String]) -> void:
+	if _spell_origin != "professor" or not initiative_enabled:
+		super(notes)
+		return
+	# Resume AFTER casting enemy's already-consumed initiative slot, not at
+	# a fake new round. Set away from REACTION so only a new prompt can pause.
+	_spell_origin = ""
+	phase = Phase.CHOOSE
+	_enemy_turn(notes)
 
 
 func _has_living_enemy() -> bool:

@@ -438,6 +438,65 @@ func _advance_enemies(now_ms: int) -> void:
 	phase = Phase.PLAYER
 
 
+const NPC_HELP_RANGE := 7
+
+
+## An offer selects a living, visible allied participant and an explored legal
+## route. Returning an empty dictionary means no offer; an empty path in a
+## valid offer means the player is already at the joining tile.
+func npc_help_offer() -> Dictionary:
+	if phase != Phase.PLAYER or not _field_encounters:
+		return {}
+	var map := world.map
+	var battle := map.npc_battle
+	if battle == null or not battle.is_active() or not battle.joinable_sides().has(0):
+		return {}
+	if battle.side_relations[0] != NpcBattle.Relation.ALLIED:
+		return {}
+	var hero := world.player.cell
+	var visible := world.visible_cells()
+	var occupied := world.traversal_occupancy()
+	for ally in battle.living_friends():
+		occupied[ally.cell] = true
+	var result := {}
+	var best := NPC_HELP_RANGE + 1
+	for ally in battle.living_friends():
+		var reach := (ally.cell - hero).abs()
+		if maxi(reach.x, reach.y) > NPC_HELP_RANGE or not visible.has(ally.cell):
+			continue
+		if map.can_step(hero, ally.cell, occupied, true):
+			var no_steps: Array[Vector2i] = []
+			return {"caller": ally.title, "path": no_steps}
+		for direction: Vector2i in DungeonMap.MOVE_DIRECTIONS:
+			var destination := ally.cell + direction
+			if occupied.has(destination) or map.portals.has(destination) or destination == map.exit:
+				continue
+			if not map.can_step(destination, ally.cell, occupied, true):
+				continue
+			var path := ExplorationMap.path(map, hero, destination, occupied, false, map.portals, world.explored_cells())
+			if not path.is_empty() and path.size() < best:
+				best = path.size()
+				result = {"caller": ally.title, "path": path}
+	return result
+
+
+func accept_npc_help(now_ms: int, battle: NpcBattle) -> bool:
+	if battle == null or world.map.npc_battle != battle:
+		return false
+	var offer := npc_help_offer()
+	if offer.is_empty():
+		return false
+	var path: Array[Vector2i] = offer["path"]
+	var original := world.player.cell
+	if not path.is_empty():
+		world.player.cell = path[-1]
+	if not join_npc_battle(now_ms):
+		world.player.cell = original
+		return false
+	world.reveal_from_player()
+	return true
+
+
 func can_join_npc_battle() -> bool:
 	if phase != Phase.PLAYER or not _field_encounters:
 		return false
@@ -528,7 +587,11 @@ func _try_start_npc_battle() -> void:
 		FieldEncounter.MENTOR_MAX_HP if sector.mentor_battle_hp < 0 else sector.mentor_battle_hp, FieldEncounter.MENTOR_MAX_HP, 100)
 	if sector.mentor_battle_stamina >= 0:
 		mentor.stamina = sector.mentor_battle_stamina
-	sector.npc_battle = NpcBattle.new([mentor], foes)
+	var battle := NpcBattle.new([mentor], foes)
+	battle.gather_reinforcements(world)
+	for foe in battle.opponents:
+		_prepare_shield_skeleton(foe)
+	sector.npc_battle = battle
 
 
 func _catch_up_npc_battle() -> void:

@@ -13,6 +13,9 @@ func _initialize() -> void:
 	_test_live_and_join()
 	_test_procedural_approach()
 	_test_generated_seed()
+	_test_two_sided_reinforcements()
+	_test_blocked_reinforcements()
+	_test_generated_reinforcement()
 	_test_late_arrival()
 	_test_save()
 	_test_protected_active_battle()
@@ -155,6 +158,7 @@ func _test_save() -> void:
 	var match_ := map.npc_battle
 	if match_ == null:
 		return
+	match_.help_request_seen = true
 	var original_hp := turns.world.enemies[0].hp
 	var original_stamina := turns.world.enemies[0].field_battle_stamina
 	var raw := ExpeditionSave.encode_local(map, turns.world.enemies)
@@ -165,8 +169,9 @@ func _test_save() -> void:
 	var restored: NpcBattle = decoded["map"].npc_battle
 	_check(restored != null and restored.is_active() and restored.last_exchange.is_empty() and restored.elapsed_turns == 2
 		and restored.opponents[0] == decoded["enemies"][0] and restored.opponents[0].hp == original_hp
-		and restored.opponents[0].field_battle_stamina == original_stamina and restored.allies[0].hp == match_.allies[0].hp,
-		"Save restores live actors by identity, timer, energy and health, not old visuals")
+		and restored.opponents[0].field_battle_stamina == original_stamina and restored.allies[0].hp == match_.allies[0].hp
+		and restored.help_request_seen,
+		"Save restores live actors by identity, timer, energy, health and offered help, not old visuals")
 	match_.advance()
 	if restored != null:
 		restored.advance()
@@ -276,3 +281,94 @@ func _test_arsenal() -> void:
 	duel._perform_friendly_turn(0, notes)
 	_check(duel.last_exchange[-1]["kind"] == "book" and duel.last_exchange[-1]["charged"]
 		and not mentor.charged and mentor.stamina == 3, "The charged book swing executes and spends reserves")
+
+func _test_two_sided_reinforcements() -> void:
+	var world := WorldState.new(42, RULES, SETTINGS, REGULAR, ELITE, true, true, false)
+	world.map = DungeonMap.new(Vector2i(26, 19))
+	world.map.biome = RoomCatalog.Biome.STARTER
+	for y in range(7, 17):
+		for x in range(2, 25):
+			world.map.carve(Vector2i(x, y))
+	world.map.carve(Vector2i(10, 4))
+	world.map.mentor_cell = Vector2i(12, 10)
+	world.player.cell = Vector2i(3, 15)
+	world.enemies.clear()
+	var mentor := BattleAlly.new("Жульбэн", world.map.mentor_cell)
+	var leader := EnemyState.new(REGULAR, Vector2i(13, 10), 1, false, RULES)
+	leader.patrol_id = 7
+	var within_7 := EnemyState.new(REGULAR, Vector2i(18, 11), 1, false, RULES)
+	var same_patrol := EnemyState.new(REGULAR, Vector2i(22, 10), 1, false, RULES)
+	same_patrol.patrol_id = 7
+	var too_far := EnemyState.new(REGULAR, Vector2i(22, 11), 1, false, RULES)
+	var cut_off := EnemyState.new(REGULAR, Vector2i(10, 4), 1, false, RULES)
+	world.enemies.assign([leader, within_7, same_patrol, too_far, cut_off])
+	var near := BattleAlly.new("Первый дружественный наблюдатель", Vector2i(8, 10))
+	var far := BattleAlly.new("Второй дружественный наблюдатель", Vector2i(3, 11))
+	var match_ := NpcBattle.new([mentor], [leader])
+	var duration := match_.duration_turns
+	var occupied := world.traversal_occupancy()
+	for ally in [mentor, near, far]:
+		occupied[ally.cell] = true
+	occupied[world.player.cell] = true
+	match_.gather_reinforcements(world, [near, far], {mentor: 3, far: 3})
+	_check(match_.opponents == [leader, same_patrol, within_7] and match_.allies == [mentor, far, near]
+		and match_.approaches.size() == 4, "Both sides gather, giving same patrols priority and 11 instead of 7 tiles")
+	_check(match_.elapsed_turns == 0 and match_.last_exchange.is_empty() and match_.duration_turns > duration
+		and match_.opponents.all(func(actor: EnemyState) -> bool: return actor.hp == actor.max_hp)
+		and match_.allies.all(func(actor: BattleAlly) -> bool: return actor.hp == actor.max_hp),
+		"Gather changes only positions/reserves and duration, never spends a turn or damages anyone")
+	var routes_legal := true
+	var endpoints := {}
+	for approach in match_.approaches:
+		var actor: Variant = approach["actor"]
+		var origin: Vector2i = approach["origin"]
+		var route: Array[Vector2i] = approach["route"]
+		var p := origin
+		var blocking := occupied.duplicate()
+		blocking.erase(origin)
+		for tile in route:
+			routes_legal = routes_legal and world.map.can_step(p, tile, blocking)
+			p = tile
+		routes_legal = routes_legal and p == actor.cell and not endpoints.has(p)
+		endpoints[p] = true
+		occupied[p] = true
+	_check(routes_legal and endpoints.size() == 4, "Every displayed route contains legal tiles and exclusively reserved arrivals")
+	match_.gather_reinforcements(world, [near, far])
+	_check(match_.opponents.size() == 3 and match_.allies.size() == 3 and match_.approaches.size() == 4,
+		"Refreshing the initial call never recruits or relocates twice")
+
+func _test_blocked_reinforcements() -> void:
+	var world := WorldState.new(42, RULES, SETTINGS, REGULAR, ELITE, true, true, false)
+	world.map = DungeonMap.new(Vector2i(24, 15))
+	world.map.biome = RoomCatalog.Biome.STARTER
+	for x in range(2, 22):
+		world.map.carve(Vector2i(x, 8))
+	world.map.mentor_cell = Vector2i(12, 8)
+	world.player.cell = Vector2i(20, 8)
+	world.map.add_door(DungeonDoor.new(Vector2i(9, 8), Vector2i.RIGHT, DungeonDoor.State.LOCKED))
+	world.enemies.clear()
+	var leader := EnemyState.new(REGULAR, Vector2i(13, 8), 1, false, RULES)
+	var blocked_foe := EnemyState.new(REGULAR, Vector2i(7, 8), 1, false, RULES)
+	world.enemies.assign([leader, blocked_foe])
+	var mentor := BattleAlly.new("Жульбэн", world.map.mentor_cell)
+	var blocked_ally := BattleAlly.new("Дозорный", Vector2i(6, 8))
+	var match_ := NpcBattle.new([mentor], [leader])
+	match_.gather_reinforcements(world, [blocked_ally])
+	_check(match_.allies == [mentor] and match_.opponents == [leader] and match_.approaches.is_empty()
+		and blocked_foe.cell == Vector2i(7, 8) and blocked_ally.cell == Vector2i(6, 8),
+		"A shut door blocks reinforcement of either side; actors aren't teleported through it")
+
+func _test_generated_reinforcement() -> void:
+	var world := WorldState.new(70, RULES, SETTINGS, REGULAR, ELITE, true, true)
+	var turns := TurnSystem.new(world, MATH, true, true)
+	for i in range(6):
+		turns.wait_turn(i+1)
+	var match_ := world.map.npc_battle
+	_check(match_ != null and match_.is_active() and match_.opponents.size() == 3 and match_.approaches.size() == 2
+		and world.visible_cells().has(world.map.mentor_cell), "Seed 70 shows an actual generated clash with two reinforcement routes")
+	if match_ == null:
+		return
+	_check(turns.move(Vector2i.UP, 7) and turns.move(Vector2i.UP, 8) and turns.join_npc_battle(9)
+		and turns.skeleton_duel != null and turns.skeleton_duel.opponents.size() == 3 and match_.elapsed_turns == 3
+		and turns.skeleton_duel.friendly_actors[0].hp < turns.skeleton_duel.friendly_actors[0].max_hp,
+		"Walking up and joining the generated clash retains both recruited actors and actual battle damage")

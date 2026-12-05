@@ -166,8 +166,13 @@ func _test_npc_battle_join() -> void:
 	if battle == null:
 		return
 	_check(not _game._npc_join_button.visible and _world.player.hp == hero_hp,
-		"At a distance the player observes without losing health or getting a join action")
+		"At a distance the player observes without losing health or getting a manual join action")
+	_check(_game._npc_help_panel.is_visible_in_tree() and battle.help_request_seen,
+		"A visible ally within a real route calls the nearby player exactly once")
+	_game._npc_help_no.pressed.emit()
 	_game._wait_button.pressed.emit()
+	_check(not _game._npc_help_panel.visible and battle.elapsed_turns == 2,
+		"Declining doesn't move the player, stop the battle or cause a second prompt")
 	_game._move(Vector2i.RIGHT)
 	_game._move(Vector2i.RIGHT)
 	_check(_turns.phase == TurnSystem.Phase.PLAYER and _game._npc_join_button.is_visible_in_tree()
@@ -189,6 +194,43 @@ func _test_npc_battle_join() -> void:
 	if duel != null:
 		_check(duel.hp_at(0) == before_join and duel.friendly_actors[0].hp == mentor_hp,
 			"The battle arena inherits the exact damaged HP of both existing participants")
+
+
+func _test_npc_help_rush() -> void:
+	_game._professor_arena.hide()
+	_fixture([Vector2i(9, 8)], Vector2i(5, 8), Vector2i(8, 8))
+	_game._wait_button.pressed.emit()
+	var battle := _world.map.npc_battle
+	_check(battle != null and _game._npc_help_panel.is_visible_in_tree(),
+		"An allied participant offers help before the player is adjacent")
+	if battle == null:
+		return
+	var before_cell := _world.player.cell
+	var before_turn := _turns.turn_count
+	var before_exchange := battle.elapsed_turns
+	var offer := _turns.npc_help_offer()
+	if offer.is_empty():
+		return
+	var route: Array[Vector2i] = offer["path"]
+	_check(not route.is_empty() and route[-1].distance_squared_to(_world.map.mentor_cell) <= 2,
+		"The help offer includes a legal rush route to a free flank")
+	var foe_hp := battle.opponents[0].hp
+	_game._npc_help_yes.pressed.emit()
+	_check(_world.player.cell == before_cell and _turns.turn_count == before_turn and _game._npc_help_rushing,
+		"The rush animation does not spend field moves before joining")
+	_check(await _until(func() -> bool: return _turns.skeleton_duel != null), "The help button reaches the real arena")
+	_check(_world.player.cell == route[-1] and _turns.turn_count == before_turn + 1
+		and battle.elapsed_turns == before_exchange and _turns.skeleton_duel.hp_at(0) == foe_hp,
+		"Joining spends only the entry turn and preserves the exact ongoing battle state")
+
+	_game._professor_arena.hide()
+	_fixture([Vector2i(9, 8)], Vector2i(5, 8), Vector2i(8, 8))
+	for y in range(3, 14):
+		_world.map.block(Vector2i(7, y))
+	_world.reveal_from_player()
+	_game._wait_button.pressed.emit()
+	_check(_world.map.npc_battle != null and not _game._npc_help_panel.is_visible_in_tree()
+		and _turns.npc_help_offer().is_empty(), "A wall blocks the call and prevents the rush")
 
 
 func _run() -> void:
@@ -306,6 +348,7 @@ func _run() -> void:
 	if not _demo:
 		await _test_friendly_admission()
 		await _test_npc_battle_join()
+		await _test_npc_help_rush()
 	if _demo:
 		await _wait(0.72)
 		root.get_node("AmbientMusic").stop()

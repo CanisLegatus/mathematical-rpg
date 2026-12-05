@@ -46,6 +46,8 @@ var _edges := FieldEdges.new()
 var _actors := Node2D.new()
 var _combat_routes := FieldEncounterRoutes.new()
 var _npc_battle_fx := NpcBattleFx.new()
+var _npc_approach_fx := NpcApproachFx.new()
+var _npc_stride_targets: Dictionary[Sprite2D, Vector2i] = {}
 var _last_npc_battle: NpcBattle
 var _last_npc_exchange: Array = []
 var _npc_camera_bias := Vector2.ZERO
@@ -132,6 +134,7 @@ func _ready() -> void:
 	_viewport.add_child(_mist)
 	_viewport.add_child(_door_layer)
 	_viewport.add_child(_combat_routes)
+	_viewport.add_child(_npc_approach_fx)
 	_viewport.add_child(_actors)
 	_viewport.add_child(_npc_battle_fx)
 	_viewport.add_child(_fog)
@@ -238,6 +241,10 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 		if fresh_path:
 			_drawn_field_paths[enemy] = enemy.field_step_path
 		var target := _tile_position(enemy.cell)
+		if _npc_stride_targets.has(sprite):
+			if enemy.hp > 0 and _npc_stride_targets[sprite] == enemy.cell:
+				continue # Reinforcement stride controls its own per-cell visibility.
+			_stop_npc_stride(sprite, false)
 		var step_animation := not rebuilt and fresh_path and enemy.hp > 0 and enemy.field_step_path.size() > 1
 		if step_animation and enemy.field_step_path.back() == enemy.cell:
 			_move_enemy_on_path(sprite, enemy.field_step_origin, enemy.field_step_path)
@@ -248,7 +255,7 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 				_move_sprite(sprite, target, true)
 			sprite.visible = spotted
 	for resident in _residents.get_children():
-		if not _mentor_approaching or resident.name != &"ProfessorZhulben":
+		if not _npc_stride_targets.has(resident) and (not _mentor_approaching or resident.name != &"ProfessorZhulben"):
 			resident.visible = _fog.sees(resident.get_meta(&"cell"))
 	for effect in _ambient_objects.get_children():
 		var seen := false
@@ -286,13 +293,16 @@ func _refresh_npc_battle(world: WorldState, rebuilt: bool) -> void:
 			if nearest != null:
 				markers.append(_tile_position(friendly.cell).lerp(_tile_position(nearest.cell), 0.5))
 	_npc_battle_fx.set_markers(markers)
-	if battle == _last_npc_battle and is_same(battle.last_exchange, _last_npc_exchange):
+	var new_clash := battle != _last_npc_battle
+	if not new_clash and is_same(battle.last_exchange, _last_npc_exchange):
 		return
 	_last_npc_battle = battle
 	_last_npc_exchange = battle.last_exchange
 	# Loading a saved sector can restore the icon, never a cached last hit.
 	if rebuilt:
 		return
+	if new_clash and not _mentor_approaching:
+		_start_npc_approaches(battle)
 	var effects: Array[Dictionary] = []
 	for entry: Dictionary in battle.last_exchange:
 		var source_cell: Vector2i = entry.get("source_cell", entry["from"])
@@ -303,6 +313,9 @@ func _refresh_npc_battle(world: WorldState, rebuilt: bool) -> void:
 		var target_sprite := _npc_battle_sprite(entry["target"])
 		if source_sprite == null or target_sprite == null or source_sprite == target_sprite:
 			continue
+		# Never slide a fighter underneath a visible hit pose.
+		_stop_npc_stride(source_sprite, true)
+		_stop_npc_stride(target_sprite, true)
 		effects.append({
 			"source_cell": source_cell, "target_cell": target_cell,
 			"source_sprite": source_sprite, "target_sprite": target_sprite,
@@ -315,10 +328,76 @@ func _refresh_npc_battle(world: WorldState, rebuilt: bool) -> void:
 	_npc_battle_fx.play_exchange(effects, _fog.sees)
 
 
+func _npc_route_cell_visible(cell: Vector2i, point: Vector2) -> bool:
+	return is_visible_in_tree() and _fog.sees(cell) and _viewport.get_visible_rect().has_point(_tiles.get_canvas_transform() * point)
+
+
+func _start_npc_approaches(battle: NpcBattle) -> void:
+	for arrival: Dictionary in battle.approaches:
+		var route: Array[Vector2i] = arrival["route"]
+		var actor: Variant = arrival["actor"]
+		var sprite := _npc_battle_sprite(actor)
+		if route.is_empty() or sprite == null or actor.hp <= 0 or actor.cell != route[-1]:
+			continue
+		var cells: Array[Vector2i] = [arrival["origin"]]
+		cells.append_array(route)
+		var positions := PackedVector2Array()
+		var relevant := false
+		for cell: Vector2i in cells:
+			var point := _tile_position(cell)
+			positions.append(point)
+			relevant = relevant or _npc_route_cell_visible(cell, point)
+		if not relevant:
+			continue
+		var duration := clampf(0.075 * route.size(), 0.13, 0.52)
+		_npc_approach_fx.trace(positions, cells, int(arrival["side"]), duration, _npc_route_cell_visible)
+		_run_npc_stride(sprite, cells, positions, duration)
+
+
+func _run_npc_stride(sprite: Sprite2D, cells: Array[Vector2i], positions: PackedVector2Array, duration: float) -> void:
+	_move_sprite(sprite, positions[0], true)
+	var destination := cells[-1]
+	_npc_stride_targets[sprite] = destination
+	_targets[sprite] = positions[-1]
+	sprite.visible = _fog.sees(cells[0])
+	var motion := create_tween().set_trans(Tween.TRANS_LINEAR)
+	_motions[sprite] = motion
+	motion.tween_method(func(p: float) -> void:
+		var i := mini(floori(p), positions.size() - 2)
+		var weight := p - float(i)
+		sprite.position = positions[i].lerp(positions[i + 1], weight)
+		sprite.visible = _fog.sees(cells[i if weight < 0.5 else i + 1])
+	, 0.0, float(cells.size() - 1), duration)
+	motion.finished.connect(func() -> void:
+		_npc_stride_targets.erase(sprite)
+		_motions.erase(sprite)
+	)
+
+
+func _stop_npc_stride(sprite: Sprite2D, snap: bool) -> void:
+	if not _npc_stride_targets.has(sprite):
+		return
+	var destination: Vector2i = _npc_stride_targets[sprite]
+	_npc_stride_targets.erase(sprite)
+	var motion: Tween = _motions.get(sprite)
+	if motion != null:
+		motion.kill()
+		_motions.erase(sprite)
+	if snap:
+		_move_sprite(sprite, _tile_position(destination), true)
+		sprite.visible = _fog.sees(destination)
+
+
+func _clear_npc_approaches() -> void:
+	for sprite: Sprite2D in _npc_stride_targets.keys():
+		_stop_npc_stride(sprite, true)
+	_npc_approach_fx.clear()
+
+
 func _npc_battle_sprite(actor: Variant) -> Sprite2D:
 	if actor is EnemyState:
 		return _sprite_by_foe.get(actor)
-	if actor is BattleAlly:
+	if actor is BattleAlly and actor.title == "Профессор Жульбэн":
 		return _residents.get_node_or_null("ProfessorZhulben") as Sprite2D
 	return null
 
@@ -349,6 +428,7 @@ func _refresh_medkits(map: DungeonMap, rebuilt: bool) -> void:
 
 
 func animate_field_encounter(encounter: FieldEncounter, world: WorldState) -> Signal:
+	_clear_npc_approaches()
 	_clear_npc_battle_camera()
 	_npc_battle_fx.clear()
 	var focus := _tile_position(encounter.hero_cell).lerp(_tile_position(encounter.leader.cell), 0.37)
@@ -670,6 +750,7 @@ func _region(atlas: Texture2D, col: int, row: int, square: int) -> AtlasTexture:
 
 
 func _rebuild(world: WorldState) -> void:
+	_clear_npc_approaches()
 	_clear_npc_battle_camera()
 	_npc_battle_fx.clear()
 	_last_npc_battle = null
@@ -787,6 +868,7 @@ func _sync_enemy_sprites(world: WorldState, reset := false) -> void:
 		if present.has(enemy):
 			continue
 		var former: Sprite2D = _sprite_by_foe[enemy]
+		_stop_npc_stride(former, false)
 		var motion: Tween = _motions.get(former)
 		if motion != null:
 			motion.kill()
