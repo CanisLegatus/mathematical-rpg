@@ -68,6 +68,25 @@ func _run() -> void:
 	_check(fog._blend > 0.0 and fog._blend < 1.0, "Exploration shade traverses intermediate alpha")
 	await create_timer(FieldFog.TRANSITION_SECONDS).timeout
 	_check(fog._blend == 1.0 and not fog.is_processing(), "Feather animation stops once settled")
+	# A slow/diagonal step can finish the previous fade before the next
+	# revision restarts the shared shader clock. Old revealed cells must
+	# not jump back to the dark start of their previous transition.
+	var stable := Vector2i(8, 5)
+	world.player.cell += Vector2i.RIGHT
+	world.reveal_from_player()
+	game._refresh()
+	_check(fog.sees(stable) and fog.sees(Vector2i(11, 5)) and fog._blend < 1.0,
+		"The next visibility revision starts a new fade while the old tile is still in view")
+	var settled := fog._transition.get_pixelv(stable)
+	_check(lerpf(settled.r, settled.g, fog._blend) < 0.01,
+		"Settled visible floor never jumps dark when another tile starts fading")
+	_check(fog._transition.get_pixelv(Vector2i(11, 5)).r > 0.99,
+		"Genuinely new tiles still start dark and feather in")
+	# Reset to the fixture's original view before the remaining sight checks.
+	world.player.cell = map.start
+	world.reveal_from_player()
+	game._refresh()
+	await create_timer(FieldFog.TRANSITION_SECONDS * 1.25).timeout
 	_check(not fog.sees(Vector2i(11, 5)) and not fog.sees(Vector2i(7, 2)),
 		"Opening a doorway does not reveal the whole room, through a jamb or beyond range")
 	_check(map.is_floor(Vector2i(7, 3)) and not world._visible_from(Vector2i(5, 5), Vector2i(7, 3)),

@@ -15,7 +15,9 @@ var _transition: Image # Start opacity / target opacity / permanent unknown flag
 var _mask: ImageTexture
 var _revision := -1
 var _live: Dictionary = {}
-var _fading: Dictionary = {}
+# Cells whose two mask samples still differ. The timer may be finished,
+# but the old sample remains in the texture until the next revision.
+var _unbaked: Dictionary = {}
 var _elapsed := TRANSITION_SECONDS
 var _blend := 1.0
 var _shader_parameters := ShaderMaterial.new()
@@ -37,7 +39,7 @@ func synchronize(world: WorldState, tile_size: int) -> void:
 	if not visible:
 		_map = null
 		_live.clear()
-		_fading.clear()
+		_unbaked.clear()
 		set_process(false)
 		return
 
@@ -63,12 +65,12 @@ func synchronize(world: WorldState, tile_size: int) -> void:
 		texture = _mask
 		_shader_parameters.set_shader_parameter("fog_mask", _mask)
 		scale = Vector2.ONE * tile_size
-		_fading.clear()
+		_unbaked.clear()
 		_elapsed = TRANSITION_SECONDS
 		_set_blend(1.0)
 		set_process(false)
 	elif _live != now_visible:
-		var changed := _fading.duplicate()
+		var changed := _unbaked.duplicate()
 		for cell: Vector2i in _live:
 			if not now_visible.has(cell):
 				_image.set_pixelv(cell, MEMORY)
@@ -78,20 +80,21 @@ func synchronize(world: WorldState, tile_size: int) -> void:
 				_image.set_pixelv(cell, SEEN)
 				changed[cell] = true
 
-		# Rebase an unfinished fade on the alpha actually on screen. Only
-		# this revision needs an upload; animation updates one shader float.
-		_fading.clear()
+		# Rebase all differing samples, including already-settled cells.
+		# Otherwise resetting the shared uniform resurrects their old shade.
+		# Only a sight revision uploads the mask; a frame updates one float.
+		_unbaked.clear()
 		for cell: Vector2i in changed:
 			var prior := _transition.get_pixelv(cell)
 			var start := lerpf(prior.r, prior.g, _blend)
 			var goal := _image.get_pixelv(cell).a
 			_transition.set_pixelv(cell, Color(start, goal, 0.0, 1.0))
-			if absf(start - goal) >= 1.0 / 255.0:
-				_fading[cell] = true
+			if roundi(start * 255.0) != roundi(goal * 255.0):
+				_unbaked[cell] = true
 		_mask.update(_transition)
 		_elapsed = 0.0
-		_set_blend(0.0 if not _fading.is_empty() else 1.0)
-		set_process(not _fading.is_empty())
+		_set_blend(0.0 if not _unbaked.is_empty() else 1.0)
+		set_process(not _unbaked.is_empty())
 	_live = now_visible
 	_revision = world.sight_revision
 
@@ -100,7 +103,9 @@ func _process(delta: float) -> void:
 	_elapsed = minf(_elapsed + delta, TRANSITION_SECONDS)
 	_set_blend(smoothstep(0.0, TRANSITION_SECONDS, _elapsed))
 	if _elapsed >= TRANSITION_SECONDS:
-		_fading.clear()
+		# Do not forget the previous red-channel values. The next revision
+		# rebases these cells at blend=1 before restarting the shared clock.
+		# No extra texture upload is needed at the end of the fade.
 		set_process(false)
 
 
