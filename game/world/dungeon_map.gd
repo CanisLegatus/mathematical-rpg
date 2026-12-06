@@ -16,7 +16,7 @@ var enemy_spawns: Array[Vector2i] = []
 var start: Vector2i
 var exit: Vector2i
 var mentor_cell := Vector2i(-1, -1)
-# -1 grants default combat health; 0 means withdrawn from further assistance.
+# -1 grants default combat health; 0 marks a defeated resident who must not respawn.
 var mentor_battle_hp := -1
 var mentor_battle_stamina := -1
 var mentor_traits: Dictionary = {}
@@ -198,3 +198,12 @@ func movement_distances(origin: Vector2i) -> PackedInt32Array:
 				steps[index(next)] = distance
 				queue.append(next)
 	return steps
+
+
+func remove_defeated_mentor() -> void:
+	mentor_battle_hp = 0
+	mentor_cell = Vector2i(-1, -1)
+	mentor_step_origin = mentor_cell
+	mentor_step_path = []
+	mentor_step_remainder = 0
+	mentor_focus = 0

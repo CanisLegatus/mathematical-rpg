@@ -17,6 +17,7 @@ func _initialize() -> void:
 	_test_blocked_reinforcements()
 	_test_generated_reinforcement()
 	_test_late_arrival()
+	_test_defeated_resident()
 	_test_save()
 	_test_protected_active_battle()
 	_test_fatigue()
@@ -155,6 +156,36 @@ func _test_late_arrival() -> void:
 		and turns.world.player.experience == 0, "Expired or won background battle cannot be joined and gives no XP")
 	match_.advance()
 	_check(terminal_hp == turns.world.map.mentor_battle_hp, "Finished outcomes no longer tick")
+
+func _test_defeated_resident() -> void:
+	var turns := _fixture()
+	var world := turns.world
+	var cell := world.map.mentor_cell
+	var mentor := FieldEncounter.mentor_snapshot(world.map)
+	mentor.hp = 1
+	var clash := NpcBattle.new([mentor], [world.enemies[0]])
+	world.map.npc_battle = clash
+	turns.wait_turn(1)
+	_check(mentor.hp == 0 and world.map.mentor_battle_hp == 0 and world.map.mentor_cell == WorldState.NO_EXIT
+		and not world.traversal_occupancy().has(cell), "A defeat in an NPC-only clash releases the mentor tile")
+
+	var generated := WorldState.new(42, RULES, SETTINGS, REGULAR, ELITE, true, true)
+	var raw := ExpeditionSave.encode_local(generated.map, generated.enemies)
+	_check(generated.map.is_floor(raw["mentor_cell"]) and not RoomDungeon.topology(generated.map).is_empty(),
+		"The legacy fixture has a real mentor position and the topology that normally spawns him")
+	raw["mentor_battle_hp"] = 0
+	var restored := ExpeditionSave.decode_local(raw, REGULAR, ELITE, RULES)
+	_check(not restored.is_empty() and restored["map"].mentor_cell == WorldState.NO_EXIT,
+		"A legacy zero-HP mentor is removed during decoding")
+	if restored.is_empty():
+		return
+	var current: DungeonMap = restored["map"]
+	var saved := ExpeditionSave.encode_local(current, restored["enemies"])
+	restored = ExpeditionSave.decode_local(saved, REGULAR, ELITE, RULES)
+	generated._activate(WorldAtlas.ORIGIN, restored, current.start)
+	_check(generated.map.mentor_battle_hp == 0 and generated.map.mentor_cell == WorldState.NO_EXIT,
+		"A defeated mentor remains absent after saving again and activating the starting sector")
+
 
 func _test_save() -> void:
 	var turns := _fixture()

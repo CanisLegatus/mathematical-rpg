@@ -330,7 +330,8 @@ func _activate(at: Vector3i, local: Dictionary, arrival: Vector2i) -> void:
 	map = local["map"]
 	enemies = local["enemies"]
 	player.cell = arrival
-	if at == WorldAtlas.ORIGIN and map.mentor_cell == NO_EXIT and not RoomDungeon.topology(map).is_empty():
+	if at == WorldAtlas.ORIGIN and map.mentor_cell == NO_EXIT and map.mentor_battle_hp != 0 \
+			and not RoomDungeon.topology(map).is_empty():
 		map.mentor_cell = _choose_mentor_stand(map, enemies, arrival)
 		if map.is_floor(map.mentor_cell):
 			var mentor := BattleAlly.new("Профессор Жульбэн", map.mentor_cell)

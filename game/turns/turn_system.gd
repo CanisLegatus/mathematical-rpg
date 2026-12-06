@@ -366,13 +366,15 @@ func finish_skeleton_duel(now_ms: int) -> int:
 		if enemy.hp == 0:
 			enemy.behavior = EnemyState.Behavior.DEAD
 			gained += enemy.experience
-	# A withdrawn ally stays alive for dialogue but cannot keep joining at
-	# zero HP. The battle model is a copy until the real outcome is committed.
+	# Commit casualties only once the arena is over: resurrection and
+	# temporary knockdowns within the encounter are resolved first.
 	for friendly: BattleAlly in duel.friendly_actors:
 		if friendly.cell == world.map.mentor_cell:
 			world.map.mentor_battle_hp = clampi(friendly.hp, 0, friendly.max_hp)
 			if friendly.use_fatigue:
 				world.map.mentor_battle_stamina = friendly.stamina
+			if world.map.mentor_battle_hp == 0:
+				world.map.remove_defeated_mentor()
 	skeleton_duel = null
 	if _patrol_round != null:
 		_patrol_round.refresh_after_combat()
@@ -652,6 +654,8 @@ func _catch_up_npc_battle() -> void:
 		if ally.cell == sector.mentor_cell:
 			sector.mentor_battle_hp = ally.hp
 			sector.mentor_battle_stamina = ally.stamina
+			if ally.hp <= 0:
+				sector.remove_defeated_mentor()
 	if not battle.is_active():
 		sector.npc_battle_cooldown = 6
 

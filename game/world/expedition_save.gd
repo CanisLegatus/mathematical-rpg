@@ -216,6 +216,11 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 		var mentor_energy: Variant = data.get("mentor_battle_stamina", -1)
 		if mentor_energy is int:
 			map.mentor_battle_stamina = clampi(mentor_energy, -1, base_mentor.stamina_max)
+	# Old saves retained a defeated mentor's coordinates. New saves retain
+	# only the zero-health marker so activation cannot recreate him.
+	var saved_mentor_hp: Variant = data.get("mentor_battle_hp")
+	if saved_mentor_hp is int and saved_mentor_hp == 0:
+		map.remove_defeated_mentor()
 	var kits: Variant = data.get("medkits", [])
 	if not _array_of(kits, TYPE_VECTOR2I) or kits.size() > map.tiles.size():
 		return {}

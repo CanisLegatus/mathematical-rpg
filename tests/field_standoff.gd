@@ -145,12 +145,26 @@ func _test_friendly_admission() -> void:
 	else:
 		_check(false, "Friendly ambush allows a normal escape")
 
-	_fixture(foes)
-	_world.map.mentor_cell = stand
-	_world.map.mentor_battle_hp = 0
+	_fixture(foes, Vector2i(8, 8), Vector2i(7, 8))
+	var old_cell := _world.map.mentor_cell
+	var resident := _game._dungeon_view._residents.get_node("ProfessorZhulben") as Sprite2D
+	_check(resident.visible and _game._professor_button.visible, "A living nearby mentor is drawn and offers dialogue")
 	_turns.wait_turn(160)
-	_check(_turns.field_encounter != null and _turns.field_encounter.friendlies.is_empty(),
-		"A withdrawn mentor stays at his post but no longer joins new battles")
+	_check(_turns.accept_field_combat() and _turns.skeleton_duel != null, "A nearby living mentor joins this real ambush")
+	duel = _turns.skeleton_duel
+	if duel == null or duel.friendly_actors.is_empty():
+		_check(false, "The combat has a mentor casualty to commit")
+		return
+	duel.friendly_actors[0].hp = 0
+	duel._load_slot(0)
+	duel.professor_hp = 0
+	duel._check_finished([])
+	_turns.finish_skeleton_duel(170)
+	_game._refresh()
+	_check(_world.map.mentor_battle_hp == 0 and not resident.visible and not _game._professor_button.visible,
+		"The finished arena hides the defeated mentor and removes his dialogue")
+	_check(not _world.traversal_occupancy().has(old_cell) and _turns.move(Vector2i.LEFT, 180)
+		and _world.player.cell == old_cell, "The hero can walk straight through the former mentor tile")
 
 
 func _test_npc_battle_join() -> void:

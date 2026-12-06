@@ -276,7 +276,14 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 
 func _sync_mentor_step(map: DungeonMap, rebuilt: bool) -> void:
 	var mentor := _residents.get_node_or_null("ProfessorZhulben") as Sprite2D
-	if mentor == null or _mentor_approaching or _npc_stride_targets.has(mentor):
+	if mentor == null:
+		return
+	if map.mentor_battle_hp == 0:
+		_stop_npc_stride(mentor, false)
+		_move_sprite(mentor, mentor.position, true)
+		mentor.hide()
+		return
+	if _mentor_approaching or _npc_stride_targets.has(mentor):
 		return
 	var current := map.mentor_cell
 	var fresh := not is_same(_drawn_mentor_path, map.mentor_step_path)
