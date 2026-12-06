@@ -1284,6 +1284,8 @@ func _place_furnishing(cell: Vector2i, variant: int, glow: GradientTexture2D) ->
 
 
 func object_texture(object: FieldObject) -> Texture2D:
+	if object.kind == FieldObject.CAMPFIRE:
+		return preload("res://assets/woodcut/home/campfire.svg")
 	if object.is_household():
 		return _load_art("res://assets/woodcut/home/%s.png" % FieldObject.HOME_ART[object.kind - FieldObject.HOME_BED])
 	if _features == null:
@@ -1298,7 +1300,7 @@ func _place_object(object: FieldObject, glow: GradientTexture2D) -> void:
 		return
 	var footprint := object.footprint.size
 	var center := _tile_position(object.footprint.position) + (Vector2(footprint) - Vector2.ONE) * (CELL * 0.5)
-	if not object.is_household() or object.kind == FieldObject.HOME_STOVE:
+	if not object.is_household() or object.kind in [FieldObject.HOME_STOVE, FieldObject.CAMPFIRE]:
 		var light := Sprite2D.new()
 		light.texture = glow
 		light.position = center

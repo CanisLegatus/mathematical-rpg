@@ -57,7 +57,7 @@ func _run() -> void:
 		four += int(lounge)
 		var furniture := {}
 		for prop in map.objects:
-			if not prop.is_household():
+			if not prop.is_household() or prop.kind == FieldObject.CAMPFIRE:
 				continue
 			furniture[prop.kind] = true
 			var approach := false

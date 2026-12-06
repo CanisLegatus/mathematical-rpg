@@ -274,6 +274,7 @@ func _test_arsenal() -> void:
 	two.hp = 60
 	two.max_hp = 60
 	var mentor := BattleAlly.new()
+	mentor.spell_damage = 25
 	var duel := ShieldSkeletonDuel.new(turns.world.player, one, 1, 1, 2, 1, [two], [mentor])
 	var notes: Array[String] = []
 	duel._load_slot(1)
@@ -287,7 +288,7 @@ func _test_arsenal() -> void:
 		and magic["target_slot"] == 1 and magic["outcome"] == "hit" and magic["interrupted"]
 		and magic["shatter"] and magic["hops"] == 0 and mentor.calc == max_calc - ProfessorDuel.FORCE_COST,
 		"Mentor prioritizes a charged skeleton, pays his own math and hits without player input/reflection")
-	_check(duel.hp_at(0) == 60 and duel.hp_at(1) == 47 and not duel.professor_charged
+	_check(duel.hp_at(0) == 60 and duel.hp_at(1) == 60 - int(magic["damage"]) and not duel.professor_charged
 		and not duel.professor_guarding and duel._reassembling, "The targeted foe scatters and loses its charge, not the untouched foe")
 	duel._perform_enemy_turn(notes)
 	_check(duel.last_exchange[-1]["kind"] == "reassemble" and not duel._reassembling,

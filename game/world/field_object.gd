@@ -11,9 +11,10 @@ const HOME_BOOKSHELF := 20
 const HOME_DESK := 21
 const HOME_CHAIR := 22
 const HOME_BENCH := 23
-const HOME_ART := ["bed", "stove", "prep_table", "latrine", "bookshelf", "desk", "chair", "lounge_bench"]
+const CAMPFIRE := 24
+const HOME_ART := ["bed", "stove", "prep_table", "latrine", "bookshelf", "desk", "chair", "lounge_bench", "campfire"]
 const HOME_NAMES := ["Кровать Жульбэна", "Дровяная печь", "Кухонный стол", "Уборная",
-	"Книжный шкаф", "Письменный стол", "Стул", "Скамья"]
+	"Книжный шкаф", "Письменный стол", "Стул", "Скамья", "Костёр Исчисления"]
 const HOME_DETAILS := [
 	"Под шерстяным одеялом лежит пухлая тетрадь. Видимо, Жульбэн считает овец с выкладками.",
 	"Пахнет дровами и хлебом. У печи висит перечёркнутый рецепт алхимической каши.",
@@ -23,6 +24,7 @@ const HOME_DETAILS := [
 	"На полях формул Жульбэн записал три дела: поесть, выспаться, разобраться с бесконечностью.",
 	"Спинка отполирована локтями. На сиденье аккуратно оставили кусок мела.",
 	"Скамья рассчитана на двух спорщиков. Между ними как раз влезает раскрытая книга.",
+	"Здесь можно безопасно медитировать и восполнить Исчисление, решая задачи.",
 ]
 const HOME_ACTIVITIES := {
 	HOME_BED: "Отдыхает", HOME_STOVE: "Готовит", HOME_LATRINE: "В уборной",
@@ -155,7 +157,7 @@ func _init(biome_id: int, index: int, type_id: int, bounds: Rect2i) -> void:
 
 
 static func is_home_kind(type_id: int) -> bool:
-	return type_id >= HOME_BED and type_id <= HOME_BENCH
+	return type_id >= HOME_BED and type_id <= CAMPFIRE
 
 
 func is_household() -> bool:

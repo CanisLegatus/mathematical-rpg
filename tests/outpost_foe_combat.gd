@@ -87,7 +87,7 @@ func _test_arm_and_mud() -> void:
 
 	var absorb := _jester_after_throw()
 	var health := absorb.player_hp
-	absorb.answer(str(absorb._answer_value), ProfessorDuel.REFLECT_MS + 1)
+	absorb.answer(str(absorb._answer_value), ceili(absorb.question_duration_ms / 2.0) + 1)
 	var absorbed := _events(absorb, "spell")
 	_check(absorbed.size() == 1 and absorbed[0]["outcome"] == "dispel"
 		and absorb.player_hp == health and _events(absorb, "stagger").is_empty(),
@@ -101,8 +101,8 @@ func _test_arm_and_mud() -> void:
 		"Reflection retains the mud type and transfers the status to the jester")
 	reflected.choose(ProfessorDuel.Action.REST)
 	var skipped := _events(reflected, "stagger")
-	_check(skipped.size() == 1 and skipped[0]["source_slot"] == 0 and skipped[0]["reassembled"],
-		"Reflected mud and skeleton reassembly share one lost enemy turn, not two")
+	_check(skipped.size() == 1 and skipped[0]["source_slot"] == 0 and skipped[0]["reassembled"] == bool(rally[1].get("shatter", false)),
+		"Reflected mud costs one turn total, even if it also reaches the impact threshold")
 
 
 func _test_priest() -> void:

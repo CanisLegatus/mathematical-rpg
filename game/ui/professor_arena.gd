@@ -85,6 +85,7 @@ var _left: Dictionary
 var _right: Dictionary
 var _buttons: Dictionary = {}
 var _action_grid: GridContainer
+var _spell_picker: OptionButton
 var _question_box: VBoxContainer
 var _question: Label
 var _answer: LineEdit
@@ -251,6 +252,19 @@ func _ready() -> void:
 	_add_action(ProfessorDuel.Action.BLOCK, "Защита", "Вместо атаки: выше шанс уворота. Если не увернулись, обычный удар блокируется, тяжёлый слабеет.", Color("#728b8d"))
 	_add_action(ProfessorDuel.Action.CAST, "Исчисление", "Математическое заклинание · задача", Color("#6096bb"))
 	_add_action(ProfessorDuel.Action.REST, "Вдох", "Потратить ход и вернуть выносливость", Color("#a48a56"))
+
+	_spell_picker = OptionButton.new()
+	_spell_picker.add_theme_font_size_override("font_size", 15)
+	_spell_picker.custom_minimum_size.y = 36
+	_spell_picker.tooltip_text = "Уровень заклинания. Каст выше мастерства усложняет задачу."
+	for spec: Dictionary in Knowledge.FORCE:
+		_spell_picker.add_item("Силовой удар %d · −%d маны · школа %d" % [
+			spec["tier"], spec["cost"][Knowledge.MATH], spec["requires"][Knowledge.MATH]])
+	_spell_picker.item_selected.connect(func(index: int) -> void:
+		if _duel != null:
+			_duel.select_spell(index + 1)
+			_update())
+	controls.add_child(_spell_picker)
 
 	_question_box = DungeonStyle.column(5)
 	controls.add_child(_question_box)
@@ -1073,7 +1087,9 @@ func _update() -> void:
 	_combat_backpack.disabled = not choosing or not _duel.can_open_combat_inventory()
 	for action: int in _buttons:
 		_buttons[action].disabled = _playing or not _duel.can_choose(action)
-	(_buttons[ProfessorDuel.Action.CAST] as Button).text = "Без заряда" if _duel.player_calc <= 0 else "Исчисление"
+	(_buttons[ProfessorDuel.Action.CAST] as Button).text = "Без заряда" if _duel.player_calc < ProfessorDuel.FORCE_COST else "Каст · −%d" % _duel.cast_cost()
+	_spell_picker.visible = choosing
+	_spell_picker.select(_duel.spell_tier - 1)
 	_question_box.visible = composing
 	_clock_row.visible = (choosing or composing) and (not _playing or _clock_row.visible)
 	_clock_split.visible = reacting
@@ -1279,7 +1295,7 @@ func _update_clock(remaining_ms: int) -> void:
 	var ratio := clampf(float(remaining_ms) / _deadline_total, 0.0, 1.0)
 	var tone := MAGIC_COLOR.lerp(URGENT, smoothstep(0.0, 0.83, 1.0 - ratio))
 	if _duel.phase == ProfessorDuel.Phase.REACTION:
-		var early := remaining_ms > ProfessorDuel.REACTION_MS - ProfessorDuel.REFLECT_MS
+		var early := remaining_ms * 2 > _deadline_total
 		tone = COUNTER_EARLY if early else COUNTER_LATE.lerp(URGENT, 1.0 - smoothstep(0.05, 0.28, ratio))
 		_status.text = "ОТРАЖЕНИЕ" if early else "ПОГЛОЩЕНИЕ"
 		_status.add_theme_color_override("font_color", tone)
@@ -2026,16 +2042,9 @@ func _physical_contact(entry: Dictionary) -> void:
 		_body_recoil(defender, direction, &"absorb", 0.50)
 
 
-# Cues reuse the game's existing charge, force and shatter decisions; this
-# does not assign new combat classes, change damage, or consume a turn.
+# The combat result carries force after mitigation, before overkill clamps HP.
 func _powerful_reaction(entry: Dictionary) -> bool:
-	if int(entry.get("damage", 0)) <= 0:
-		return false
-	var kind := str(entry.get("kind", ""))
-	return bool(entry.get("shatter", false)) or bool(entry.get("charged", false)) \
-		or kind in ["ram", "slam", "sweep"] \
-		or (kind == "spell" and str(entry.get("spell_style", "force")) == "force" and not bool(entry.get("weak", false)))
-
+	return bool(entry.get("powerful", false))
 
 func _foe_reaction(slot: int, direction: Vector2, entry: Dictionary) -> void:
 	if slot < 0 or slot >= _rigs.size() or int(entry.get("damage", 0)) <= 0:
@@ -2043,7 +2052,7 @@ func _foe_reaction(slot: int, direction: Vector2, entry: Dictionary) -> void:
 	var rig := _rigs[slot]
 	var kind := _foe_kind(slot)
 	var survives := bool(entry.get("target_alive", true))
-	var heavy: bool = _powerful_reaction(entry) and entry.get("outcome", "") != "block"
+	var heavy := _powerful_reaction(entry)
 	var bones := kind in [EnemyProfile.Kind.SHIELD, EnemyProfile.Kind.JESTER, EnemyProfile.Kind.PRIEST]
 	if heavy and bones:
 		_breaking_foe = rig

@@ -246,7 +246,8 @@ func _test_powerful_reactions() -> void:
 		if light:
 			break
 	_check(light and not airborne, "Ordinary strike uses a light pose without launching the rat")
-	_check(_press(ProfessorDuel.Action.CAST), "Rat's real arena makes a force spell available")
+	duel.select_spell(3)
+	_check(_press(ProfessorDuel.Action.CAST), "Rat's arena accepts a high-tier force spell above 35%")
 	if duel.phase != ProfessorDuel.Phase.QUESTION:
 		return
 	_arena._answer.text = str(duel._answer_value)
@@ -267,8 +268,9 @@ func _test_powerful_reactions() -> void:
 	_check(not _arena._playing and reach > 20.0 and max_height > 19.0 and max_tilt > 1.3 and wall_hit,
 		"Force sends this rat spinning into the bounded wall, with a second particle impact and recovery")
 
-	duel = _new_fight(DROWNED, 70)
+	duel = _new_fight(DROWNED, 70, [], 75)
 	await process_frame
+	duel.select_spell(3)
 	rig = _arena._rigs[0] as OutpostFoeAnimator
 	_check(_press(ProfessorDuel.Action.CAST), "Drowned can take the same real force cast as the rat")
 	if duel.phase != ProfessorDuel.Phase.QUESTION:

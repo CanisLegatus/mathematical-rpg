@@ -8,6 +8,8 @@ class Round:
 	var answer: MathEngine.Outcome
 	var damage_dealt: int = 0
 	var damage_received: int = 0
+	var powerful_hit := false
+	var powerful_received := false
 	var attack_missed := false
 	var enemy_missed := false
 	var wound_added: int = 0
@@ -30,6 +32,13 @@ var _physical_rng := RandomNumberGenerator.new()
 var _immediate_physical := false
 var _pending_physical := false
 
+func can_cast() -> bool:
+	return not _immediate_physical or _player.knowledge.afford(Knowledge.FORCE[0]["cost"], _player.intellect)
+
+func mana_caption() -> String:
+	return "Исчисление %d/%d" % [_player.knowledge.energy(Knowledge.MATH, _player.intellect),
+		_player.knowledge.capacity(Knowledge.MATH, _player.intellect)]
+
 
 func _init(player: PlayerState, opponent: EnemyState, balance: GameBalance, engine: MathEngine, wound_seed := 1, immediate_physical := false) -> void:
 	_player = player
@@ -46,6 +55,8 @@ func _init(player: PlayerState, opponent: EnemyState, balance: GameBalance, engi
 func choose(action: Action, now_ms: int) -> bool:
 	if status != Status.OPEN or trial != null or _pending_physical or (quick and action != Action.ATTACK):
 		return false
+	if _immediate_physical and action == Action.POWER and not _player.knowledge.spend(Knowledge.FORCE[0]["cost"], _player.intellect):
+		return false
 	last_action = action
 	if _immediate_physical and action in [Action.ATTACK, Action.GUARD]:
 		_pending_physical = true
@@ -53,7 +64,7 @@ func choose(action: Action, now_ms: int) -> bool:
 	var difficulty: int = _difficulty(action)
 	var agility_time: float = minf(_balance.max_agility_seconds, _player.agility * _balance.seconds_per_agility)
 	var seconds: float = _balance.base_seconds + (difficulty - 1) * _balance.seconds_per_difficulty + agility_time
-	trial = _math.begin(difficulty, seconds, now_ms)
+	trial = _math.begin_study(difficulty, seconds, now_ms) if _immediate_physical and action == Action.POWER else _math.begin(difficulty, seconds, now_ms)
 	return true
 
 
@@ -68,12 +79,14 @@ func resolve(input: String, now_ms: int) -> Round:
 	_pending_physical = false
 	var round_result := Round.new()
 	var fast := 0
+	var remaining_fraction := 0.0
 	if immediate:
 		round_result.answer = MathEngine.Outcome.CORRECT
 	else:
 		var evaluation: MathEngine.Result = _math.evaluate(trial, input, now_ms)
 		trial = null
 		round_result.answer = evaluation.outcome
+		remaining_fraction = 1.0 - evaluation.elapsed_fraction
 		fast = _balance.fast_bonus if evaluation.elapsed_fraction <= _balance.fast_fraction else 0
 	var success := round_result.answer == MathEngine.Outcome.CORRECT
 	var player_energy := PhysicalAttack.freshness(_player.field_stamina(), _player.field_stamina_max())
@@ -85,8 +98,13 @@ func resolve(input: String, now_ms: int) -> Round:
 	if success and last_action != Action.GUARD:
 		var attack := 0
 		if last_action == Action.POWER:
-			# The original numeric screen's spell keeps its fast-answer bonus.
-			attack = roundi(_player.strength * _balance.power_multiplier) + fast
+			if _immediate_physical:
+				attack = Knowledge.spell_damage(Knowledge.FORCE[0]["bounds"], Knowledge.scale(_player.knowledge.rank(Knowledge.MATH)),
+					remaining_fraction, _physical_rng.randf())
+				_player.knowledge.award_cast(Knowledge.FORCE[0]["cost"], _player.intellect)
+				_player.knowledge.train_skill("cast")
+			else:
+				attack = roundi(_player.strength * _balance.power_multiplier) + fast
 		elif _physical_rng.randf() < PhysicalAttack.hit_chance(_player.agility, enemy.agility,
 				player_energy, enemy_energy):
 			var window := PhysicalAttack.bounds(_player.strength, _player.level, PhysicalAttack.Move.STRIKE)
@@ -94,6 +112,9 @@ func resolve(input: String, now_ms: int) -> Round:
 				enemy.armor)
 		else:
 			round_result.attack_missed = true
+		round_result.powerful_hit = Knowledge.powerful(attack, enemy.max_hp)
+		if _immediate_physical and last_action == Action.ATTACK and attack > 0:
+			_player.knowledge.train_skill("strike")
 		round_result.damage_dealt = mini(enemy.hp, attack)
 		enemy.hp -= round_result.damage_dealt
 		if enemy.hp == 0:
@@ -141,10 +162,15 @@ func _receive_enemy_turn(round_result: Round, guarding: bool, immediate: bool, f
 		if guarding:
 			damage = 0 if immediate else floori(damage * _balance.guard_multiplier) - fast
 		var minimum := 0 if guarding and immediate else _balance.minimum_damage
+		round_result.powerful_received = Knowledge.powerful(maxi(minimum, damage), _player.max_hp)
 		round_result.damage_received = mini(_player.hp, maxi(minimum, damage))
+		if _immediate_physical and guarding:
+			_player.knowledge.train_skill("block")
 		_player.hp -= round_result.damage_received
 	else:
 		round_result.enemy_missed = true
+		if _immediate_physical:
+			_player.knowledge.train_skill("dodge")
 	if round_result.damage_received > 0:
 		round_result.wound_added = PlayerState.serious_wound(round_result.damage_received,
 			_player.max_hp, _player.wound_hp, false, _wound_rng.randi_range(0, 99))
@@ -163,5 +189,7 @@ func _difficulty(action: Action) -> int:
 	var difficulty: int = _balance.base_difficulty + enemy_pressure + enemy.challenge_modifier - reduction
 	var base: int = clampi(difficulty, 1, _balance.difficulty_limit)
 	if action == Action.POWER:
+		if _immediate_physical:
+			return Knowledge.test_rank(2, _player.knowledge.rank(Knowledge.MATH), _player.knowledge.difficulty)
 		return mini(_balance.difficulty_limit + _balance.power_difficulty, base + _balance.power_difficulty)
 	return base

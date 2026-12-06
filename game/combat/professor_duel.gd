@@ -16,6 +16,7 @@ const REFLECT_MS := 4000
 const EMERGENCY_QUESTION_MS := 13000
 const FORCE_COST := 2
 const DEFENSE_COST := 1
+const MAX_REFLECTIONS := 8
 const STANCE_EVASION_BONUS := PhysicalAttack.STANCE_EVASION
 # Local to the sparring match; does not increase expedition resources.
 const TRAINING_CALC := 10
@@ -78,10 +79,17 @@ var _spell_id := 0
 var _spell_power := 0
 var _spell_weak := false
 var _heal_charges := 1
+var _learner: PlayerState
+var _real_resources := false
+var spell_tier := 1
+var _cast_paid: Dictionary = {}
+var _projectile_cost := FORCE_COST
+var _resolved_impact := false
 
 
 func _init(player: PlayerState, seed: int, school_rank: int = 1, question_rank: int = 2,
 		stamina_stat: int = 1, combatant: BattleAlly = null) -> void:
+	_learner = player
 	_level = player.level
 	_strength = maxi(1, player.strength)
 	_armor = maxi(0, player.effective_defense())
@@ -90,7 +98,7 @@ func _init(player: PlayerState, seed: int, school_rank: int = 1, question_rank: 
 	_school_rank = clampi(school_rank, 1, 50)
 	_question_rank = clampi(question_rank, 1, 12)
 	player_stamina_max = clampi(10 + 2 * maxi(1, stamina_stat) + roundi(_strength / 6.0), 12, 36)
-	player_calc_max = clampi(6 + 2 * _intellect + 2 * _school_rank, TRAINING_CALC, 30)
+	player_calc_max = maxi(TRAINING_CALC, player.knowledge.capacity(Knowledge.MATH, _intellect))
 	player_hp_max = maxi(1, player.max_hp)
 	player_hp = player_hp_max
 	player_stamina = player_stamina_max
@@ -122,7 +130,7 @@ func can_choose(action: int) -> bool:
 		Action.BLOCK, Action.REST:
 			return true
 		Action.CAST:
-			return player_calc >= FORCE_COST or (player_calc == 0 and not weak_cast_used)
+			return _can_pay_spell() or (player_calc < FORCE_COST and not weak_cast_used)
 	return false
 
 
@@ -134,7 +142,18 @@ func choose(action: int) -> bool:
 	player_guarding = false
 	match action:
 		Action.CAST:
-			_open_question(player_calc == 0)
+			var weak := not _can_pay_spell()
+			_cast_paid.clear()
+			if weak:
+				weak_cast_used = true
+			else:
+				_cast_paid = selected_spell()["cost"].duplicate()
+				if _real_resources:
+					_learner.knowledge.spend(_cast_paid, _intellect)
+					player_calc = _learner.knowledge.energy(Knowledge.MATH, _intellect)
+				else:
+					player_calc -= cast_cost()
+			_open_question(weak)
 			return true
 		Action.STRIKE:
 			_physical_attack(true, false, notes)
@@ -224,6 +243,7 @@ func _resolve_question(correct: bool, timed_out: bool, elapsed_ms: int) -> void:
 	last_exchange.clear()
 	var notes: Array[String] = []
 	var incoming := phase == Phase.REACTION
+	var duration := maxi(1, question_duration_ms)
 	if timed_out:
 		notes.append("Время вышло.")
 	if not correct:
@@ -231,26 +251,30 @@ func _resolve_question(correct: bool, timed_out: bool, elapsed_ms: int) -> void:
 	question_prompt = ""
 	question_duration_ms = 0
 	if not incoming:
-		if _pending_weak:
-			weak_cast_used = true
-		else:
-			player_calc -= FORCE_COST
 		if correct:
-			var power := 4 + roundi(_intellect * 0.55) if _pending_weak else 13 + _intellect + _school_rank
+			var bounds: Vector2 = selected_spell()["bounds"] if not _pending_weak else Vector2(3, 8)
+			var power := Knowledge.spell_damage(bounds, _learner.knowledge.combined_scale(_cast_paid) if _real_resources else Knowledge.scale(_player_school()),
+				1.0 - float(elapsed_ms) / duration, _quiz_rng.randf())
+			if not _pending_weak and _real_resources:
+				_learner.knowledge.award_cast(_cast_paid, _intellect)
+				player_calc_max = _learner.knowledge.capacity(Knowledge.MATH, _intellect)
+			_train_player("cast")
 			_start_spell("player", power, _pending_weak, notes)
 		else:
 			_event("player", "fizzle", {"weak": _pending_weak, "timed_out": timed_out})
-			notes.append("Ваше заклинание рассеялось.")
+			notes.append("Заклинание рассеялось. Мана и ход потрачены." if not _pending_weak else "Заклинание рассеялось.")
 			_enemy_turn(notes)
 	else:
-		player_calc -= DEFENSE_COST
 		if not correct:
 			_spell_hit("professor", notes, timed_out)
-		elif elapsed_ms >= REFLECT_MS:
+		elif elapsed_ms * 2 >= duration or rally_hops >= MAX_REFLECTIONS:
+			var restored := _absorb_player()
+			_train_player("absorb")
 			_spell_event("professor", "dispel")
-			notes.append("Вы поглотили снаряд.")
+			notes.append("Вы поглотили снаряд: +%d Исчисления." % restored)
 			_finish_spell(notes)
 		else:
+			_train_player("reflect")
 			_spell_event("professor", "reflect")
 			notes.append("Вы вернули снаряд Жульбэну.")
 			rally_hops += 1
@@ -287,7 +311,7 @@ func _enemy_turn(notes: Array[String]) -> void:
 				professor_weak_cast_used = true
 			else:
 				professor_calc -= FORCE_COST
-			_start_spell("professor", 6 if weak else _professor_spell_damage, weak, notes)
+			_start_spell("professor", 6 if weak else _roll_npc_magic(_professor_spell_damage, _opponent_school()), weak, notes)
 			return
 		EnemyAction.REST:
 			var amount := mini(REST_AMOUNT, professor_stamina_max - professor_stamina)
@@ -345,6 +369,8 @@ func _physical_attack(player_attacks: bool, charged: bool, notes: Array[String])
 		var level := _level if player_attacks else _opponent_level()
 		var armor := _opponent_armor() if player_attacks else _armor
 		raw = PhysicalAttack.mitigate(_roll_damage(strength, level, move, source_energy), armor, blocked, charged)
+		if not player_attacks and blocked and raw > 0:
+			raw = maxi(1, raw - roundi(_learner.knowledge.skill_bonus("block")))
 	var damage := _damage(not player_attacks, raw)
 	_event(actor, kind, {"outcome": outcome, "damage": damage, "charged": charged})
 	if outcome == "dodge":
@@ -380,8 +406,8 @@ func _physical_evaded(target_is_player: bool) -> bool:
 
 
 func _physical_evasion_chance(target_is_player: bool) -> float:
-	var aim := _opponent_agility() if target_is_player else float(_agility)
-	var evasion := float(_agility) if target_is_player else _opponent_agility()
+	var aim := _opponent_agility() if target_is_player else float(_agility) + _learner.knowledge.skill_bonus("strike")
+	var evasion := float(_agility) + _learner.knowledge.skill_bonus("dodge") if target_is_player else _opponent_agility()
 	return 1.0 - PhysicalAttack.hit_chance(aim, evasion, _physical_energy(not target_is_player),
 		_physical_energy(target_is_player), target_is_player and player_guarding)
 
@@ -411,6 +437,7 @@ func _start_spell(source: String, power: int, weak: bool, notes: Array[String]) 
 	_spell_id += 1
 	_spell_origin = source
 	_spell_power = power
+	_projectile_cost = 0 if weak else int(_cast_paid.get(Knowledge.MATH, FORCE_COST)) if source == "player" else FORCE_COST
 	_spell_weak = weak
 	rally_hops = 0
 	_spell_leg(source, notes)
@@ -418,31 +445,25 @@ func _start_spell(source: String, power: int, weak: bool, notes: Array[String]) 
 
 func _spell_leg(source: String, notes: Array[String]) -> void:
 	if source == "professor":
-		if player_calc >= DEFENSE_COST:
-			_open_reaction()
-			_spell_event(source, "pending")
-			notes.append("Снаряд летит к вам.")
-		else:
-			_spell_hit(source, notes)
+		_open_reaction()
+		_spell_event(source, "pending")
+		notes.append("Снаряд летит к вам.")
 		return
 
-	if professor_calc >= DEFENSE_COST:
-		var defense := _enemy_spell_defense()
-		if defense in [Action.DISPEL, Action.REFLECT]:
-			professor_calc -= DEFENSE_COST
-			if _enemy_defense_success(defense):
-				if defense == Action.REFLECT:
-					_spell_event(source, "reflect")
-					notes.append("Жульбэн вернул снаряд.")
-					rally_hops += 1
-					_spell_leg("professor", notes)
-				else:
-					_spell_event(source, "dispel")
-					notes.append("Жульбэн погасил снаряд.")
-					_finish_spell(notes)
-				return
+	var defense := _enemy_spell_defense()
+	if defense in [Action.DISPEL, Action.REFLECT] and _enemy_defense_success(defense):
+		if defense == Action.REFLECT and rally_hops < MAX_REFLECTIONS:
+			_spell_event(source, "reflect")
+			notes.append("Противник вернул снаряд.")
+			rally_hops += 1
+			_spell_leg("professor", notes)
+		else:
+			professor_calc = mini(professor_calc_max, professor_calc + _absorb_value())
+			_spell_event(source, "dispel")
+			notes.append("Противник поглотил снаряд.")
+			_finish_spell(notes)
+		return
 	_spell_hit(source, notes)
-
 
 func _enemy_spell_defense() -> Action:
 	var roll := _rng.randf()
@@ -458,7 +479,7 @@ func _enemy_defense_success(action: Action) -> bool:
 	var odds := 0.68 if action == Action.REFLECT else 0.87
 	if _spell_weak:
 		odds += 0.08
-	return _rng.randf() < odds
+	return _rng.randf() < clampf(odds * Knowledge.reaction_ms(_player_school(), _opponent_school(), rally_hops) / REACTION_MS, 0.1, 0.96)
 
 
 func _spell_hit(source: String, notes: Array[String], timed_out := false) -> void:
@@ -515,17 +536,19 @@ func _open_question(weak: bool) -> void:
 		_make_emergency_question()
 	else:
 		question_duration_ms = QUESTION_MS
-		if _question_rank <= 3:
-			_make_basic_question()
-		else:
-			_make_advanced_question()
+		var required: int = selected_spell()["requires"][Knowledge.MATH]
+		var rank := Knowledge.test_rank(required, _player_school(), _question_rank)
+		var task := StudyProblem.generate(_quiz_rng, rank, false)
+		question_prompt = task.prompt
+		_answer_value = task.numerator
+		return
 	question_prompt += " = ?"
 
 
 func _open_reaction() -> void:
 	phase = Phase.REACTION
 	question_options.clear()
-	question_duration_ms = REACTION_MS
+	question_duration_ms = Knowledge.reaction_ms(_opponent_school(), _player_school(), rally_hops)
 	# Both timing bands use the same single mental-math task.
 	_make_basic_question()
 	question_prompt += " = ?"
@@ -565,33 +588,8 @@ func _make_emergency_question() -> void:
 		_answer_value = a * c + b
 
 
-func _make_advanced_question() -> void:
-	var boost := mini(_question_rank - 1, 5)
-	var a := _quiz_rng.randi_range(5, 13 + boost)
-	var b := _quiz_rng.randi_range(3, 8 + boost)
-	var c := _quiz_rng.randi_range(4, 9)
-	var d := _quiz_rng.randi_range(3, 8)
-	if _question_rank == 4:
-		question_prompt = "%d × %d + %d" % [a, b, c]
-		_answer_value = a * b + c
-		return
-	match _quiz_rng.randi_range(0, 3):
-		0:
-			question_prompt = "%d × %d + %d × %d" % [a, b, c, d]
-			_answer_value = a * b + c * d
-		1:
-			var reduction := _quiz_rng.randi_range(7, 26 + boost)
-			question_prompt = "(%d + %d) × %d − %d" % [a, b, c, reduction]
-			_answer_value = (a + b) * c - reduction
-		2:
-			question_prompt = "%d ÷ %d + %d × %d" % [a * b, b, c, d]
-			_answer_value = a + c * d
-		_:
-			question_prompt = "%d − (%d + %d) × %d" % [a, b, c, d]
-			_answer_value = a - (b + c) * d
-
-
 func _damage(target_is_player: bool, amount: int) -> int:
+	_resolved_impact = Knowledge.powerful(amount, player_hp_max if target_is_player else professor_hp_max)
 	if target_is_player:
 		var applied := mini(player_hp, maxi(amount, 0))
 		player_hp -= applied
@@ -611,6 +609,14 @@ func _event(actor: String, kind: String, extra: Dictionary = {}) -> void:
 		"professor_charged": professor_charged,
 	}
 	data.merge(extra, true)
+	data["powerful"] = int(data["damage"]) > 0 and _resolved_impact
+	if actor == "player" and kind == "strike" and int(data["damage"]) > 0:
+		_train_player("strike")
+	elif actor == "professor" and kind in ["sword", "shield_bash", "ram", "book", "slam", "sweep", "bite", "arm_throw"] and data.get("target", "player") == "player" and int(data.get("target_slot", -1)) == -1:
+		if data.get("outcome") == "dodge":
+			_train_player("dodge")
+		elif data.get("outcome") == "block":
+			_train_player("block")
 	last_exchange.append(data)
 
 
@@ -621,3 +627,51 @@ func _record(notes: Array[String]) -> void:
 	event_log.append(last_message)
 	if event_log.size() > MAX_LOG:
 		event_log.pop_front()
+
+
+func selected_spell() -> Dictionary:
+	return Knowledge.FORCE[spell_tier - 1]
+
+func cast_cost() -> int:
+	return int(selected_spell()["cost"][Knowledge.MATH])
+
+func _can_pay_spell() -> bool:
+	return _learner.knowledge.afford(selected_spell()["cost"], _intellect) if _real_resources else player_calc >= cast_cost()
+
+func select_spell(tier: int) -> void:
+	if phase == Phase.CHOOSE:
+		spell_tier = clampi(tier, 1, Knowledge.FORCE.size())
+
+func use_expedition_mana() -> void:
+	_real_resources = true
+	_question_rank = _learner.knowledge.difficulty
+	player_calc_max = _learner.knowledge.capacity(Knowledge.MATH, _intellect)
+	player_calc = _learner.knowledge.energy(Knowledge.MATH, _intellect)
+
+func _sync_player_mana() -> void:
+	if _real_resources:
+		_learner.knowledge.set_energy(Knowledge.MATH, player_calc, _intellect)
+
+func _train_player(skill: String) -> void:
+	if _real_resources:
+		_learner.knowledge.train_skill(skill)
+
+func _player_school() -> int:
+	return _learner.knowledge.rank(Knowledge.MATH) if _real_resources else maxi(_school_rank, _learner.knowledge.rank(Knowledge.MATH))
+
+func _opponent_school() -> int:
+	return 3 + maxi(0, _professor_level - 1)
+
+func _roll_npc_magic(nominal: int, school_rank: int) -> int:
+	# NPCs use the same timing damage model; competence simulates their answer.
+	return Knowledge.spell_damage(Vector2(maxi(1, nominal - 5), nominal + 2), Knowledge.scale(school_rank),
+		_quiz_rng.randf_range(0.35, 0.85), _quiz_rng.randf())
+
+func _absorb_value() -> int:
+	return 0 if _projectile_cost <= 0 else maxi(1, roundi(_projectile_cost * 0.4))
+
+func _absorb_player() -> int:
+	var old := player_calc
+	player_calc = mini(player_calc_max, player_calc + _absorb_value())
+	_sync_player_mana()
+	return player_calc - old

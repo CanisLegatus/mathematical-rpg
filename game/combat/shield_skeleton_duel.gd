@@ -52,10 +52,7 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 	player_hp = clampi(player.hp, 0, player.recoverable_hp())
 	_wound_rng.seed = seed ^ 0x71ac599
 	_status_rng.seed = seed ^ 0x4ab79d
-	# The training bonus does not carry into expedition encounters.
-	# Full cast pairs preserve the ordinary reserve in the default physical encounter.
-	player_calc_max = FORCE_COST * clampi(1 + floori((_intellect + _school_rank) * 0.5), 2, 9)
-	player_calc = player_calc_max
+	use_expedition_mana()
 	professor_hp_max = maxi(enemy.max_hp, 1)
 	professor_hp = clampi(enemy.hp, 0, professor_hp_max)
 	professor_calc_max = enemy.spell_reserve()
@@ -270,6 +267,8 @@ func _event(actor: String, kind: String, extra: Dictionary = {}) -> void:
 	extra["source_slot"] = source
 	extra["target_slot"] = target
 	extra["target_alive"] = _slot_hp(target) > 0
+	if target >= 0 and int(extra.get("damage", 0)) > 0 and _resolved_impact and opponents[target].profile.shatters_on_spell():
+		extra["shatter"] = true
 	extra["friendly_hp"] = friendly_hp_snapshot()
 	extra["enemy_hp"] = enemy_hp_snapshot()
 	_sync_enemy_reserves()
@@ -425,7 +424,7 @@ func _friendly_book(friendly: BattleAlly, slot: int, target: int, heavy: bool, n
 
 func _friendly_cast(friendly: BattleAlly, slot: int, target: int, notes: Array[String]) -> void:
 	friendly.calc -= FORCE_COST
-	_resolve_npc_spell(slot, target, friendly.spell_damage, notes)
+	_resolve_npc_spell(slot, target, _roll_npc_magic(friendly.spell_damage, _npc_school(slot)), notes)
 
 
 func _start_spell(source: String, power: int, weak: bool, notes: Array[String]) -> void:
@@ -437,52 +436,63 @@ func _start_spell(source: String, power: int, weak: bool, notes: Array[String]) 
 func _enemy_cast(target: int, notes: Array[String], style := "force", power := -1, cost := FORCE_COST) -> void:
 	professor_calc -= cost
 	power = enemy_state.spell_damage() if power < 0 else power
+	if cost > 0:
+		power = _roll_npc_magic(power, _opponent_school())
 	if target == PLAYER_SLOT:
 		_spell_style = style
-		if player_calc >= DEFENSE_COST:
-			_start_spell("professor", power, cost == 0, notes)
-		else:
-			# No asynchronous player reaction; the caller will continue the
-			# same initiative pass. Do not recurse into the scheduler here.
-			_spell_id += 1
-			var damage := _damage(true, power)
-			var status := _apply_spell_status(style, PLAYER_SLOT, damage, notes)
-			_event("professor", "spell", {"damage": damage, "outcome": "hit", "weak": cost == 0, "status": status,
-				"spell_id": _spell_id, "hops": 0, "source_slot": _active_slot, "target_slot": PLAYER_SLOT, "target": "player"})
-			notes.append("%s применяет магию: −%d здоровья." % [enemy_state.profile.title, damage])
+		_start_spell("professor", power, cost == 0, notes)
+		_projectile_cost = cost
 	else:
-		_resolve_npc_spell(_active_slot, target, power, notes, style)
+		_resolve_npc_spell(_active_slot, target, power, notes, style, cost)
 
 
 func _npc_spell_defense(slot: int) -> Action:
-	var reserve := professor_calc
-	var reflection := enemy_state.profile.can_reflect_spells
-	var dispel := enemy_state.profile.can_dispel_spells
-	if slot < PLAYER_SLOT:
+	var reflection := false
+	var dispel := false
+	if slot >= 0:
+		reflection = opponents[slot].profile.can_reflect_spells
+		dispel = opponents[slot].profile.can_dispel_spells
+	elif slot < PLAYER_SLOT:
 		var friendly := friendly_actors[BattleInitiative.friendly_index(slot)]
-		reserve = friendly.calc
 		reflection = friendly.can_reflect_spells
 		dispel = friendly.can_dispel_spells
-	if reserve < DEFENSE_COST or not (reflection or dispel):
-		return Action.ACCEPT
-	# A combatant at the last point would rather stop the next leg than
-	# expose itself with an ambitious return, if it knows both techniques.
-	if reflection and (not dispel or (reserve > DEFENSE_COST and _rng.randf() < 0.58)):
+	if reflection and (not dispel or _rng.randf() < 0.58):
 		return Action.REFLECT
-	return Action.DISPEL
+	return Action.DISPEL if dispel else Action.ACCEPT
 
-
-func _spend_npc_defense(slot: int) -> void:
+func _npc_school(slot: int) -> int:
 	if slot >= 0:
-		professor_calc -= DEFENSE_COST
-	else:
-		friendly_actors[BattleInitiative.friendly_index(slot)].calc -= DEFENSE_COST
+		return maxi(1, opponents[slot].level + (2 if opponents[slot].spell_reserve() > 0 else 0))
+	if slot < PLAYER_SLOT:
+		var ally := friendly_actors[BattleInitiative.friendly_index(slot)]
+		return maxi(1, ally.level + (2 if ally.spell_damage > 0 else 0))
+	return _player_school()
+
+func _opponent_school() -> int:
+	return _npc_school(_active_slot)
+
+func _absorb_npc(slot: int, cost: int) -> void:
+	var gain := 0 if cost <= 0 else maxi(1, roundi(cost * 0.4))
+	if slot >= 0:
+		if slot == _active_slot:
+			professor_calc = mini(professor_calc_max, professor_calc + gain)
+		else:
+			_slots[slot]["calc"] = mini(opponents[slot].spell_reserve(), int(_slots[slot]["calc"]) + gain)
+	elif slot < PLAYER_SLOT:
+		var friendly := friendly_actors[BattleInitiative.friendly_index(slot)]
+		friendly.calc = mini(friendly.calc_max, friendly.calc + gain)
 
 
-func _resolve_npc_spell(source: int, target: int, power: int, notes: Array[String], style := "force") -> void:
+func _npc_defense_succeeds(source: int, target: int, defense: Action, hops: int) -> bool:
+	var reaction := Knowledge.reaction_ms(_npc_school(source), _npc_school(target), hops)
+	var odds := clampf((0.72 if defense == Action.REFLECT else 0.87) * float(reaction) / REACTION_MS, 0.1, 0.96)
+	return _rng.randf() < odds
+
+
+func _resolve_npc_spell(source: int, target: int, power: int, notes: Array[String], style := "force", cost := FORCE_COST) -> void:
 	# Presentation sees every leg, but the initiative scheduler has consumed
-	# exactly one turn. Reserves strictly decrease after each successful
-	# reflection, so there is no arbitrary hop cap or possibility of a loop.
+	# exactly one turn. Each leg recalculates the defense odds. Resonance
+	# weakens the returning spell so a volley cannot monopolize the turn.
 	_spell_id += 1
 	var hops := 0
 	while true:
@@ -491,9 +501,8 @@ func _resolve_npc_spell(source: int, target: int, power: int, notes: Array[Strin
 			"npc_rally": true, "spell_style": style}
 		var actor := "ally" if source < PLAYER_SLOT else "professor"
 		var defense := _npc_spell_defense(target)
-		if defense == Action.REFLECT or defense == Action.DISPEL:
-			_spend_npc_defense(target)
-			if defense == Action.REFLECT:
+		if defense != Action.ACCEPT and _npc_defense_succeeds(source, target, defense, hops):
+			if defense == Action.REFLECT and hops < MAX_REFLECTIONS:
 				extra["outcome"] = "reflect"
 				_event(actor, "spell", extra)
 				notes.append("%s отражает снаряд." % _npc_title(target))
@@ -503,30 +512,30 @@ func _resolve_npc_spell(source: int, target: int, power: int, notes: Array[Strin
 				hops += 1
 				continue
 			extra["outcome"] = "dispel"
+			_absorb_npc(target, cost)
 			_event(actor, "spell", extra)
 			notes.append("%s рассеивает снаряд." % _npc_title(target))
 			return
 		extra["outcome"] = "hit"
-		if target >= 0:
-			var damage := _damage(false, power)
-			var interrupted := professor_charged and damage > 0
-			var shatter := enemy_state.profile.shatters_on_spell() and damage > 0
-			if damage > 0:
+		var damage := _damage_slot(target, power)
+		extra["damage"] = damage
+		if target >= 0 and damage > 0:
+			var interrupted := professor_charged if target == _active_slot else bool(_slots[target]["charge"])
+			var shatter := opponents[target].profile.shatters_on_spell() and _resolved_impact
+			if target == _active_slot:
 				professor_charged = false
 				professor_guarding = false
-				_reassembling = shatter and professor_hp > 0
-			extra["damage"] = damage
+				_reassembling = shatter and _slot_hp(target) > 0
+			else:
+				_slots[target]["charge"] = false
+				_slots[target]["guard"] = false
+				_slots[target]["rebuild"] = shatter and _slot_hp(target) > 0
 			extra["shatter"] = shatter
 			extra["interrupted"] = interrupted
-			if interrupted:
-				notes.append("Блокада сорвана.")
-		else:
-			var friendly := friendly_actors[BattleInitiative.friendly_index(target)]
-			var damage := mini(friendly.hp, power)
-			friendly.hp -= damage
-			friendly.charged = false
-			extra["damage"] = damage
-			extra["ally_withdrawn"] = friendly.hp == 0
+			if interrupted: notes.append("Блокада сорвана.")
+		elif target < PLAYER_SLOT:
+			friendly_actors[BattleInitiative.friendly_index(target)].charged = false
+			extra["ally_withdrawn"] = _slot_hp(target) == 0
 		extra["status"] = _apply_spell_status(style, target, int(extra["damage"]), notes)
 		_event(actor, "spell", extra)
 		notes.append("%s получает магический удар: −%d здоровья." % [_npc_title(target), int(extra["damage"])])
@@ -565,8 +574,7 @@ func _attack_friendly(kind: String, target: int, energy: float, notes: Array[Str
 		raw = _roll_skeleton_damage(kind, energy, friendly.armor, outcome == "block")
 	if charged:
 		_exposed_round = round_number + 1
-	var damage := mini(friendly.hp, raw)
-	friendly.hp -= damage
+	var damage := _damage_slot(target, raw)
 	_event("professor", kind, {"target_slot": target, "outcome": outcome, "damage": damage, "charged": charged,
 		"braced": false, "wound_added": 0, "wound_total": wound_hp, "ally_withdrawn": friendly.hp == 0})
 	if damage > 0:
@@ -642,6 +650,8 @@ func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
 	var raw := 0
 	if outcome != "dodge":
 		raw = _roll_skeleton_damage(kind, energy, _armor, outcome == "block")
+		if outcome == "block" and raw > 0:
+			raw = maxi(1, raw - roundi(_learner.knowledge.skill_bonus("block")))
 	var damage := _damage(true, raw)
 	var wound := 0
 	if not braced:
@@ -746,7 +756,7 @@ func _spell_hit(source: String, notes: Array[String], timed_out := false) -> voi
 		return
 	var damage := _damage(false, _spell_power)
 	var interrupted := professor_charged and damage > 0
-	var shatter := enemy_state.profile.shatters_on_spell() and damage > 0
+	var shatter := enemy_state.profile.shatters_on_spell() and damage > 0 and _resolved_impact
 	if interrupted:
 		professor_charged = false
 		professor_guarding = false
@@ -942,6 +952,8 @@ func _stats_for(slot: int) -> Dictionary:
 
 
 func _damage_slot(slot: int, amount: int) -> int:
+	var maximum := player_hp_max if slot == PLAYER_SLOT else opponents[slot].max_hp if slot >= 0 else friendly_actors[BattleInitiative.friendly_index(slot)].max_hp
+	_resolved_impact = Knowledge.powerful(amount, maximum)
 	var applied := mini(_slot_hp(slot), maxi(amount, 0))
 	if slot == PLAYER_SLOT:
 		player_hp -= applied

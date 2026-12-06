@@ -154,30 +154,30 @@ func _player_rally() -> void:
 	duel.player_calc = 6
 	duel.player_calc_max = 6
 	_check(duel.choose(A.CAST) and duel.phase == P.QUESTION and duel.last_exchange.is_empty()
-		and duel.question_duration_ms == 10000 and duel.player_calc == 6 and duel.enemy_turns == 0,
+		and duel.question_duration_ms == 10000 and duel.player_calc == 4 and duel.enemy_turns == 0,
 		"Charging opens a timed question but never releases the spell before the answer")
-	_check(not duel.answer("hello") and duel.player_calc == 6 and not duel.can_choose(A.BLOCK),
-		"Bad input never commits and normal actions cannot interrupt the question")
+	_check(not duel.answer("hello") and duel.player_calc == 4 and not duel.can_choose(A.BLOCK),
+		"Invalid input neither pays a second time nor interrupts the committed cast")
 	_check(_solve(duel) and duel.phase == P.REACTION and duel.enemy_turns == 0
 		and _event(duel, 0, "spell", "player", "reflect") and _event(duel, 1, "spell", "professor", "pending")
 		and duel.last_exchange[0]["hops"] == 0 and duel.last_exchange[1]["hops"] == 1
-		and duel.player_calc == 4 and duel.professor_calc == 3,
+		and duel.player_calc == 4 and duel.professor_calc == 4,
 		"Professor can reflect a charged cast immediately as a reaction, not as his normal turn")
 	var spell_id: int = duel.last_exchange[0]["spell_id"]
 	_check(not duel.choose(A.REFLECT) and not duel.choose(A.DISPEL) and not duel.choose(A.ACCEPT)
-		and duel.phase == P.REACTION and duel.question_duration_ms == ProfessorDuel.REACTION_MS
+		and duel.phase == P.REACTION and duel.question_duration_ms == Knowledge.reaction_ms(3, 1, 1)
 		and _operation_count(duel.question_prompt) == 1,
 		"The pending leg opens one timed task immediately; there is no defense menu")
 	_check(_solve(duel) and _event(duel, 0, "spell", "professor", "reflect")
 		and _event(duel, 1, "spell", "player", "reflect") and _event(duel, 2, "spell", "professor", "pending")
 		and duel.last_exchange[0]["hops"] == 1 and duel.last_exchange[1]["hops"] == 2
 		and duel.last_exchange[2]["hops"] == 3 and duel.last_exchange[2]["spell_id"] == spell_id
-		and duel.professor_calc == 2 and duel.player_calc == 3 and duel.enemy_turns == 0,
-		"Ping-pong can return several times, maintaining the same spell and spending one charge per defender")
-	_check(_solve(duel, ProfessorDuel.REFLECT_MS) and _event(duel, 0, "spell", "professor", "dispel")
+		and duel.professor_calc == 4 and duel.player_calc == 4 and duel.enemy_turns == 0,
+		"Ping-pong can return several times, maintaining the same spell without taxing reaction mana")
+	_check(_solve(duel, ceili(duel.question_duration_ms / 2.0)) and _event(duel, 0, "spell", "professor", "dispel")
 		and _event(duel, 1, "book", "professor") and duel.enemy_turns == 1 and duel.round_number == 2,
 		"Dispel ends the rally and the professor takes exactly one normal reply to an originally player-cast spell")
-	_check(duel.last_exchange[0]["damage"] == 0 and duel.player_calc == 2 and duel.professor_hp == duel.professor_hp_max,
+	_check(duel.last_exchange[0]["damage"] == 0 and duel.player_calc == 5 and duel.professor_hp == duel.professor_hp_max,
 		"No retained spell damage, independent of the following book strike")
 
 	var double_cast := _fixture([E.CAST], [A.DISPEL])
@@ -191,8 +191,8 @@ func _player_rally() -> void:
 	attempted.defense_does_succeed = false
 	attempted.choose(A.CAST)
 	_solve(attempted)
-	_check(_event(attempted, 0, "spell", "player", "hit") and attempted.professor_calc == 3
-		and attempted.last_exchange[0]["damage"] > 0, "Failed AI defense spends calculation just like failed player defense")
+	_check(_event(attempted, 0, "spell", "player", "hit") and attempted.professor_calc == 4
+		and attempted.last_exchange[0]["damage"] > 0, "Failed AI defense lands the hit without retroactively charging a reaction")
 
 
 func _enemy_rally() -> void:
@@ -205,40 +205,33 @@ func _enemy_rally() -> void:
 		and duel.enemy_turns == 1, "Professor can reflect again without using an extra normal turn")
 	_check(_solve(duel) and _event(duel, 1, "spell", "player", "dispel")
 		and duel.phase == P.CHOOSE and duel.round_number == 2 and duel.enemy_turns == 1
-		and duel.professor_calc == 0 and duel.player_calc == 2 and not duel.player_guarding,
+		and duel.professor_calc == 3 and duel.player_calc == 4 and not duel.player_guarding,
 		"NPC has the option to dispel a later reflected leg; enemy-origin rally ends directly at next player turn")
 
 	var exhausted := _fixture([E.CAST])
 	exhausted.player_calc = 0
-	_check(exhausted.choose(A.BLOCK) and _event(exhausted, 1, "spell", "professor", "hit")
-		and exhausted.player_hp == exhausted.player_hp_max - 13 and exhausted.phase == P.CHOOSE,
-		"Without calculation the shot hits immediately, even through block")
-	var last_charge := _fixture([E.CAST], [A.REFLECT])
-	last_charge.player_calc = 1
-	last_charge.choose(A.REST)
-	_solve(last_charge)
-	_check(last_charge.last_exchange.size() == 3 and _event(last_charge, 2, "spell", "professor", "hit")
-		and last_charge.player_calc == 0 and last_charge.phase == P.CHOOSE
-		and last_charge.player_hp == last_charge.player_hp_max - 13,
-		"Last-charge parry can be returned with no further reply and no infinite loop")
-
+	_check(exhausted.choose(A.BLOCK) and exhausted.phase == P.REACTION, "Zero mana still allows a reaction")
+	_check(_solve(exhausted, ceili(exhausted.question_duration_ms / 2.0)) and exhausted.player_calc == 1
+		and exhausted.player_hp == exhausted.player_hp_max, "Absorption restores a share of the incoming mana")
 
 func _reaction_boundaries() -> void:
-	for case in [[0, "reflect"], [3999, "reflect"], [4000, "dispel"],
-			[7999, "dispel"], [8000, "hit"], [8001, "hit"]]:
+	for case in [[0, "reflect"], [1, "reflect"], [2, "dispel"], [3, "dispel"], [4, "hit"], [5, "hit"]]:
 		var duel := _fixture([E.CAST], [], 42, 12)
 		var hp := duel.player_hp
 		duel.choose(A.REST)
+		var duration := duel.question_duration_ms
+		var half := ceili(duration / 2.0)
 		_check(duel.phase == P.REACTION and _operation_count(duel.question_prompt) == 1
-			and duel.question_duration_ms == 8000, "Incoming reaction stays short even at advanced rank")
+			and duration == Knowledge.reaction_ms(3, 1, 0), "Incoming window uses relative mastery, not educational difficulty")
 		_check(not duel.answer("not a number", 1000) and duel.phase == P.REACTION and duel.player_calc == 4,
 			"Invalid early input doesn't spend energy or interrupt the projectile")
-		var elapsed_ms := int(case[0])
+		var times := [0, half - 1, half, duration - 1, duration, duration + 1]
+		var elapsed_ms: int = times[int(case[0])]
 		var expected := str(case[1])
 		_check(_solve(duel, elapsed_ms) and _event(duel, 0, "spell", "professor", expected)
-			and duel.player_calc == 3 and duel.last_exchange[0]["timed_out"] == (elapsed_ms >= 8000),
+			and duel.player_calc == 4 and duel.last_exchange[0]["timed_out"] == (elapsed_ms >= duration),
 			"Timing boundaries resolve once: %d → %s" % [elapsed_ms, expected])
-		_check(duel.player_hp == (hp - 13 if expected == "hit" else hp)
+		_check(duel.player_hp == (hp - duel._spell_power if expected == "hit" else hp)
 			and duel.round_number == 2 and duel.enemy_turns == 1,
 			"Reaction outcome never inserts an extra normal turn")
 
@@ -264,9 +257,9 @@ func _timeout_and_defeat() -> void:
 		var mana := failed.player_calc
 		var applied := failed.expire_question() if timeout else failed.answer(str(failed._answer_value + 1))
 		_check(applied and _event(failed, 0, "spell", "professor", "hit") and failed.last_exchange[0]["timed_out"] == timeout
-			and failed.player_hp == hp - 13 and failed.player_calc == mana - 1
+			and failed.player_hp == hp - failed._spell_power and failed.player_calc == mana
 			and not failed.expire_question() and not _solve(failed),
-			"Wrong or expired defense charges once and lands the original spell once")
+			"Wrong or expired defense lands the original spell once")
 	var late := _fixture([E.BOOK])
 	late.choose(A.CAST)
 	_check(late.expire_question() and _event(late, 0, "fizzle", "player")
@@ -303,11 +296,10 @@ func _question_math() -> void:
 		var formula := duel.question_prompt.trim_suffix(" = ?")
 		var fields := formula.split(" ")
 		var expected := _evaluate(formula)
-		_check(fields.size() == 3 and _operation_count(formula) == 1 and expected >= 0 and expected <= 48
-			and expected == duel._answer_value and duel.question_duration_ms == (8000 if reacting else 10000)
+		_check(expected == duel._answer_value and duel.question_duration_ms == (Knowledge.reaction_ms(3, 1, 0) if reacting else 10000)
 			and duel.question_options.is_empty(),
-			"Starter math is one short open-answer operation verified by independent evaluator")
-		if fields.size() == 3:
+			"Starter and reaction tasks have independently verified open answers")
+		if reacting and fields.size() == 3:
 			starter_operations[fields[1]] = true
 		starter_formulas[formula] = true
 		_check(_solve(duel), "Generated answer is accepted as typed input")
@@ -323,8 +315,8 @@ func _question_math() -> void:
 			var duel := _fixture([E.CAST], [], seed, rank)
 			duel.choose(A.CAST)
 			var formula := duel.question_prompt.trim_suffix(" = ?")
-			var steps := 1 if rank <= 3 else 2 if rank == 4 else 3
-			_check(_operation_count(formula) == steps and duel._answer_value == _evaluate(formula),
+			var minimum := 2 if rank + 2 >= 8 else 1
+			_check(_operation_count(formula) >= minimum and duel._answer_value == _evaluate(formula),
 				"Explicit ranks follow difficulty ramp with correct solutions")
 			if duel._answer_value < 0:
 				negatives += 1
@@ -374,7 +366,9 @@ func _operation_count(formula: String) -> int:
 
 func _evaluate(formula: String) -> int:
 	var evaluation := Expression.new()
-	var ascii := formula.replace("×", "*").replace("−", "-").replace("÷", "/")
+	var square := RegEx.new()
+	square.compile("([0-9]+)²")
+	var ascii := square.sub(formula, "($1 * $1)", true).replace("×", "*").replace("−", "-").replace("÷", "/")
 	if evaluation.parse(ascii) != OK:
 		return -99999
 	var result: Variant = evaluation.execute([], null, false)

@@ -9,8 +9,10 @@ class Problem:
 	var left: int
 	var right: int
 	var answer: int
+	var custom_expression := ""
 
 	func expression() -> String:
+		if not custom_expression.is_empty(): return custom_expression
 		return "%d %s %d" % [left, ["+", "−", "×", "÷"][operation], right]
 
 
@@ -79,6 +81,18 @@ func begin(difficulty: int, seconds: float, now_ms: int) -> Trial:
 	return trial
 
 
+func begin_study(difficulty: int, seconds: float, now_ms: int) -> Trial:
+	var question := StudyProblem.generate(_rng, difficulty, false)
+	var problem := Problem.new()
+	problem.answer = question.numerator
+	problem.custom_expression = question.prompt.trim_suffix(" = ?")
+	var trial := Trial.new()
+	trial.problem = problem
+	trial.started_ms = now_ms
+	trial.duration_ms = maxi(1, roundi(seconds * 1000))
+	return trial
+
+
 static func evaluate(trial: Trial, input: String, now_ms: int) -> Result:
 	var result := Result.new()
 	result.elapsed_ms = clampi(now_ms - trial.started_ms, 0, trial.duration_ms)
@@ -93,10 +107,5 @@ static func evaluate(trial: Trial, input: String, now_ms: int) -> Result:
 
 
 static func _matches(answer: int, input: String) -> bool:
-	var digits: String = input.strip_edges()
-	if digits.is_empty() or digits.length() > 9:
-		return false
-	for character in digits:
-		if character < "0" or character > "9":
-			return false
-	return digits.to_int() == answer
+	var digits: String = input.strip_edges().replace("−", "-")
+	return digits.length() <= 9 and digits.is_valid_int() and digits.to_int() == answer

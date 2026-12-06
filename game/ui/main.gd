@@ -89,6 +89,7 @@ var _door_main_button: Button
 var _door_break_button: Button
 var _door_strike_pending := false
 var _object_view: ObjectInteraction
+var _practice_view: KnowledgePractice
 var _professor_dialogue: ProfessorDialogue
 var _professor_arena: ProfessorArena
 var _professor_button: Button
@@ -142,6 +143,12 @@ func _ready() -> void:
 	_object_view.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_object_view.closed.connect(_close_object)
 	_object_view.inspected.connect(_queue_save)
+	_object_view.practice_requested.connect(_open_knowledge_practice)
+	_practice_view = KnowledgePractice.new()
+	add_child(_practice_view)
+	_practice_view.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_practice_view.saved.connect(_persist_run)
+	_practice_view.closed.connect(_close_knowledge_practice)
 	_atlas_view = AtlasView.new()
 	add_child(_atlas_view)
 	_atlas_view.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -510,7 +517,7 @@ func _build_exploration() -> void:
 	_stats_grid.add_theme_constant_override("h_separation", 14)
 	_stats_grid.add_theme_constant_override("v_separation", 6)
 	details.add_child(_stats_grid)
-	for i in range(6):
+	for i in range(8):
 		var stat := DungeonStyle.label("", 14, DungeonStyle.PAPER)
 		stat.size_flags_horizontal = SIZE_EXPAND_FILL
 		_stats_grid.add_child(stat)
@@ -1027,6 +1034,22 @@ func _open_nearby_object() -> void:
 	_game.hide()
 
 
+func _open_knowledge_practice(studying: bool) -> void:
+	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or _object_view.object == null:
+		return
+	if _turns.world.rest_threat_visible():
+		_show_toast("Сначала оторвитесь от противников.")
+		return
+	_object_view.hide()
+	_practice_view.present(_turns.world.player, studying, _turns.world.seed_value)
+
+func _close_knowledge_practice() -> void:
+	if _object_view.object != null:
+		_object_view.show()
+	else:
+		_refresh()
+
+
 func _close_object() -> void:
 	if _object_view.object == null:
 		return
@@ -1220,6 +1243,7 @@ func _return_to_menu() -> void:
 	_toast.hide()
 	_reset_route_motion()
 	_object_view.dismiss()
+	_practice_view.close()
 	_resident_menu.hide()
 	_resident_menu_cell = ExplorationMap.INVALID
 	_professor_dialogue.hide()
@@ -1572,6 +1596,8 @@ func _notification(what: int) -> void:
 			_close_professor_overlay()
 		elif _atlas_view.visible:
 			_close_atlas()
+		elif _practice_view.visible:
+			_practice_view.close()
 		elif _object_view.object != null:
 			_close_object()
 		elif _menu.visible:
@@ -1853,6 +1879,9 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 			(_stats_grid.get_child(i) as Label).text = "%s   %d" % [stat_names[i], stat_values[i]]
 		(_stats_grid.get_child(4) as Label).text = "Выносливость   %d/%d" % [player.field_stamina(), player.field_stamina_max()]
 		(_stats_grid.get_child(5) as Label).text = "Скорость   %d" % (100 + (maxi(1, player.agility) - 1) * 7)
+		(_stats_grid.get_child(6) as Label).text = "Исчисление %d/%d" % [
+			player.knowledge.energy(Knowledge.MATH, player.intellect), player.knowledge.capacity(Knowledge.MATH, player.intellect)]
+		(_stats_grid.get_child(7) as Label).text = "Математика ур. %d" % player.knowledge.rank(Knowledge.MATH)
 		_health.set_health(player.hp, player.max_hp, player.recoverable_hp())
 		_experience.max_value = player.experience_target
 		_experience.value = player.experience
@@ -1928,6 +1957,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if _atlas_view.visible:
 		if key.keycode == KEY_ESCAPE or key.physical_keycode == KEY_M:
 			_close_atlas()
+		get_viewport().set_input_as_handled()
+		return
+	if _practice_view.visible:
+		if key.keycode == KEY_ESCAPE:
+			_practice_view.close()
 		get_viewport().set_input_as_handled()
 		return
 	if _object_view.object != null:

@@ -55,7 +55,7 @@ static func clear(path: String) -> Error:
 
 static func encode_player(player: PlayerState) -> Dictionary:
 	var data := {"cell": player.cell, "stamina_spent": player.stamina_spent, "wound_hp": player.wound_hp,
-		"inventory": player.inventory.encode()}
+		"inventory": player.inventory.encode(), "knowledge": player.knowledge.encode()}
 	for field in PLAYER_FIELDS:
 		data[field] = player.get(field)
 	return data
@@ -78,6 +78,10 @@ static func decode_player(player: PlayerState, data: Variant, map: DungeonMap) -
 	player.wound_hp = clampi(wounds if wounds is int else 0, 0, player.max_hp - 1)
 	player.hp = mini(player.hp, player.recoverable_hp())
 	player.inventory.decode(data.get("inventory"))
+	if data.has("knowledge"):
+		player.knowledge.decode(data["knowledge"], player.intellect)
+	else:
+		player.knowledge.set_energy(Knowledge.MATH, player.knowledge.capacity(Knowledge.MATH, player.intellect), player.intellect)
 	return true
 
 

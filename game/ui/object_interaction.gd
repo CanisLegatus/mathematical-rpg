@@ -3,12 +3,14 @@ extends Control
 
 signal closed
 signal inspected
+signal practice_requested(studying: bool)
 var object: FieldObject
 var _title_label: Label
 var _room_label: Label
 var _description: Label
 var _inspect: Button
 var _back: Button
+var _practice: Button
 var _art: TextureRect
 var _ambient: Node2D
 
@@ -53,6 +55,9 @@ func _ready() -> void:
 	_inspect.focus_mode = Control.FOCUS_ALL
 	_inspect.pressed.connect(inspect)
 	column.add_child(_inspect)
+	_practice = DungeonStyle.button("Практика", 50, 17)
+	_practice.pressed.connect(func() -> void: practice_requested.emit(object.kind in [FieldObject.HOME_BOOKSHELF, FieldObject.HOME_DESK]))
+	column.add_child(_practice)
 	_back = DungeonStyle.button("Вернуться к карте", 50, 17)
 	_back.focus_mode = Control.FOCUS_ALL
 	_back.pressed.connect(func() -> void: closed.emit())
@@ -63,7 +68,9 @@ func _ready() -> void:
 func present(target: FieldObject, texture: Texture2D) -> void:
 	object = target
 	_title_label.text = target.display_name()
-	_room_label.text = RoomCatalog.title(target.biome, target.kind)
+	_room_label.text = "Безопасная медитация" if target.kind == FieldObject.CAMPFIRE else RoomCatalog.title(target.biome, target.kind)
+	_practice.visible = target.is_household() and target.kind in [FieldObject.CAMPFIRE, FieldObject.HOME_STOVE, FieldObject.HOME_BOOKSHELF, FieldObject.HOME_DESK]
+	_practice.text = "Учиться по книгам" if target.kind in [FieldObject.HOME_BOOKSHELF, FieldObject.HOME_DESK] else "Восполнить Исчисление"
 	_art.texture = texture
 	_description.text = "Вы подошли к объекту. Его можно осмотреть."
 	_inspect.disabled = false

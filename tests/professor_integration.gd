@@ -195,7 +195,7 @@ func _rally() -> void:
 		"Presentation observed all three mirror contacts")
 	await _save_frame("05-rally.png")
 	# Shift only the real-time deadline to exercise the other half without slowing CI.
-	_arena._deadline_ms = Time.get_ticks_msec() + 3300
+	_arena._deadline_ms = Time.get_ticks_msec() + floori(duel.question_duration_ms * 0.4)
 	await process_frame
 	_check(await _until(func() -> bool: return _arena._status.text == "ПОГЛОЩЕНИЕ"), "The midpoint visibly changes the response")
 	_solve(duel)
@@ -206,12 +206,13 @@ func _rally() -> void:
 		and not _arena._vision.visible, "Absorption holds the closeup and slides the body without damage vision")
 	await _save_frame("06-dispel.png")
 	_check(await _done(), "The final enemy rest and return to player turn finish")
-	_check(duel.phase == ProfessorDuel.Phase.CHOOSE and duel.round_number == 2 and duel.player_hp == hp and duel.player_calc == opening_calc - 4,
-		"One rally consumes the cast and two defenses, not extra turns")
+	_check(duel.phase == ProfessorDuel.Phase.CHOOSE and duel.round_number == 2 and duel.player_hp == hp and duel.player_calc == opening_calc - 1,
+		"Reflection is free; absorption restores a share of the initial cast")
 
 
 func _feedback() -> void:
 	var duel := _fresh()
+	duel._professor_spell_damage = 24
 	duel.turns.assign([ProfessorDuel.EnemyAction.CAST])
 	await process_frame
 	var hp := duel.player_hp

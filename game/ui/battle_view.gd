@@ -130,11 +130,11 @@ func _ready() -> void:
 		_actions.add_child(option)
 
 	_keypad = GridContainer.new()
-	_keypad.columns = 3
+	_keypad.columns = 4
 	_keypad.add_theme_constant_override("h_separation", 6)
 	_keypad.add_theme_constant_override("v_separation", 6)
 	controls.add_child(_keypad)
-	for digit in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "↵"]:
+	for digit in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "−", "↵"]:
 		var key: Button = DungeonStyle.button(digit, 48, 21)
 		key.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_keypad.add_child(key)
@@ -159,7 +159,7 @@ func present(combat: CombatSystem, player: PlayerState, feedback: String) -> voi
 	_actions.visible = not combat.quick
 	_portrait.texture = ELITE_PORTRAIT if combat.enemy.elite else PORTRAIT
 	_enemy_name.text = "%s · ур. %d" % [combat.enemy.profile.title, combat.enemy.level]
-	_player_hp.text = "Вы  " + HealthMeter.amount_text(player.hp, player.max_hp, player.recoverable_hp())
+	_player_hp.text = "Вы  " + HealthMeter.amount_text(player.hp, player.max_hp, player.recoverable_hp()) + " · " + combat.mana_caption()
 	_enemy_hp.text = "Враг  %d / %d" % [combat.enemy.hp, combat.enemy.max_hp]
 	_player_bar.set_health(player.hp, player.max_hp, player.recoverable_hp())
 	_enemy_bar.max_value = combat.enemy.max_hp
@@ -196,6 +196,8 @@ func _refresh_trial() -> void:
 	_timer.visible = active
 	for child in _actions.get_children():
 		(child as Button).disabled = active
+	if _actions.get_child_count() >= 2:
+		(_actions.get_child(1) as Button).disabled = active or not _combat.can_cast()
 	for child in _keypad.get_children():
 		(child as Button).disabled = not active
 	_timer.max_value = _combat.trial.duration_ms if active else 1
@@ -229,7 +231,10 @@ func _update_expression() -> void:
 
 func append_digit(digit: String) -> void:
 	if _combat != null and _combat.trial != null and _input_text.length() < 6:
-		_input_text += digit
+		if digit == "−":
+			_input_text = _input_text.substr(1) if _input_text.begins_with("-") else "-" + _input_text
+		else:
+			_input_text += digit
 		_update_expression()
 
 

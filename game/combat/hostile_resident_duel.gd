@@ -12,6 +12,7 @@ var opening_player_calc := 0
 func _init(player: PlayerState, seed: int, opponent: BattleAlly, player_initiated: bool) -> void:
 	super(player, seed, 1, 2, 1, opponent)
 	resident = opponent
+	use_expedition_mana()
 	player_hp = player.hp
 	player_stamina_max = player.field_stamina_max()
 	player_stamina = player.field_stamina()

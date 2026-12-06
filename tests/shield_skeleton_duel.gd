@@ -169,9 +169,10 @@ func _magic() -> void:
 		and slow.last_exchange[-1]["kind"] == "ram", "An expired cast cannot stop the ram")
 	var ordinary := _fixture()
 	ordinary.choose(A.CAST)
-	_check(ordinary.answer(str(ordinary._answer_value)) and not ordinary.last_exchange[0]["interrupted"]
-		and ordinary.last_exchange[0]["target_alive"] and ordinary.last_exchange[-1]["kind"] == "sword",
-		"Ordinary spell hits scatter the bones but do not grant repeated free stuns")
+	_check(ordinary.answer(str(ordinary._answer_value), 8500) and not ordinary.last_exchange[0]["interrupted"]
+		and ordinary.last_exchange[0]["target_alive"] and ordinary.last_exchange[-1]["kind"] in ["sword", "shield_bash"]
+		and not ordinary.last_exchange[0]["shatter"],
+		"Weak magical damage does not shatter bones or grant free stuns")
 
 
 func _live_pressure() -> void:

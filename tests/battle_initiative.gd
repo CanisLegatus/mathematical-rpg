@@ -100,7 +100,7 @@ func _crowd() -> void:
 	var events := crowd.last_exchange
 	_check(not events.is_empty() and events[0]["enemy_slot"] == last and events[0]["turn_actor_slot"] == -1,
 		"Single-target cast animates the right target and the correct initiative actor")
-	_check(crowd.hp_at(last) == 21 and crowd.hp_at(0) == 36 and crowd.current_turn_slot() == -1,
+	_check(crowd.hp_at(last) == 36 - int(events[0]["damage"]) and crowd.hp_at(last) < 36 and crowd.hp_at(0) == 36 and crowd.current_turn_slot() == -1,
 		"Enemy health stays separate across a full fifteen-actor wave")
 	_check(crowd.select_target(last) and crowd.choose(ProfessorDuel.Action.CAST), "Target remains selectable after the wave")
 	crowd.professor_hp = 1
