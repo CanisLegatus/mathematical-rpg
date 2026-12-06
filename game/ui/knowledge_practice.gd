@@ -10,6 +10,9 @@ var _index := 0
 var _correct := 0
 var _revealed := false
 var _body: VBoxContainer
+var _masthead: Label
+var _energy: ProgressBar
+var _scroll: ScrollContainer
 var _title: Label
 var _mode: Label
 var _track: Label
@@ -23,21 +26,25 @@ var _difficulty: OptionButton
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	var background := ColorRect.new()
-	background.color = Color("#18171e")
+	background.color = Color("#111015")
 	add_child(background)
 	background.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	var scroll := ScrollContainer.new()
-	add_child(scroll)
-	scroll.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll = ScrollContainer.new()
+	add_child(_scroll)
+	_scroll.set_anchors_and_offsets_preset(PRESET_FULL_RECT, PRESET_MODE_MINSIZE, 10)
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	resized.connect(_fit)
+	_fit()
 	var margins := MarginContainer.new()
 	margins.size_flags_horizontal = SIZE_EXPAND_FILL
 	for side in ["top", "bottom", "left", "right"]:
 		margins.add_theme_constant_override("margin_" + side, 18)
-	scroll.add_child(margins)
+	_scroll.add_child(margins)
 	_body = DungeonStyle.column(10)
 	margins.add_child(_body)
-	_title = DungeonStyle.label("ИСЧИСЛЕНИЕ", 24, DungeonStyle.GOLD, true)
+	_masthead = DungeonStyle.label("ПУТЬ ЗНАНИЯ  /  ИСЧИСЛЕНИЕ", 12, Color("#91b9ed"))
+	_body.add_child(_masthead)
+	_title = DungeonStyle.label("ИСЧИСЛЕНИЕ", 27, DungeonStyle.GOLD, true)
 	_body.add_child(_title)
 	_mode = DungeonStyle.label("", 15, DungeonStyle.PAPER)
 	_mode.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -56,12 +63,22 @@ func _ready() -> void:
 			saved.emit())
 	_track = DungeonStyle.label("", 15, DungeonStyle.GOLD)
 	_body.add_child(_track)
+	_energy = DungeonStyle.bar(Color("#79b7f4"), 7)
+	_body.add_child(_energy)
+	var slate := PanelContainer.new()
+	var slate_edge := DungeonStyle.box(Color("#241f2b"), Color("#946b43"), 13)
+	slate_edge.set_corner_radius_all(8)
+	slate.add_theme_stylebox_override("panel", slate_edge)
+	_body.add_child(slate)
+	var exercise := DungeonStyle.column(8)
+	slate.add_child(exercise)
 	_prompt = DungeonStyle.label("", 30, DungeonStyle.PAPER, true)
 	_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_body.add_child(_prompt)
+	_prompt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	exercise.add_child(_prompt)
 	_feedback = DungeonStyle.label("", 15, DungeonStyle.PAPER)
 	_feedback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_body.add_child(_feedback)
+	exercise.add_child(_feedback)
 	_answers = DungeonStyle.column(5)
 	_body.add_child(_answers)
 	_input = LineEdit.new()
@@ -88,6 +105,11 @@ func _ready() -> void:
 	_body.add_child(leave)
 	hide()
 
+func _fit() -> void:
+	var inset := maxf(10.0, (size.x - 590.0) * 0.5)
+	_scroll.offset_left = inset
+	_scroll.offset_right = -inset
+
 func present(player: PlayerState, studying: bool, seed_value: int) -> void:
 	_player = player
 	_studying = studying
@@ -96,15 +118,17 @@ func present(player: PlayerState, studying: bool, seed_value: int) -> void:
 	_correct = 0
 	_revealed = false
 	set_meta("run_seed", seed_value)
-	_mode.text = "Учебный стол: больше мастерства за правильные ответы. Ману не восстанавливает." if studying else 		"Медитация: 15 задач без таймера. Верные ответы восполняют долю недостающей энергии."
-	_title.text = "УЧЕБНЫЙ СТОЛ" if studying else "МЕДИТАЦИЯ У ОГНЯ"
+	_scroll.scroll_vertical = 0
+	_mode.text = ("За верные решения вы получите больше мастерства, но не восстановите ману." if studying else
+		"Три примера без таймера. Каждый верный ответ возвращает треть недостающего Исчисления.")
+	_title.text = "Учебный стол" if studying else "Медитация"
 	_difficulty.select(player.knowledge.difficulty - 1)
 	_difficulty.disabled = false
-	_prompt.text = ""
+	_prompt.text = "Знание — сила" if studying else "Сосредоточьтесь"
 	_feedback.text = ""
 	_answers.hide()
 	_action.show()
-	_action.text = "Начать практику"
+	_action.text = "Начать практику" if studying else "Начать медитацию"
 	_update_track()
 	show()
 
@@ -112,6 +136,11 @@ func _update_track() -> void:
 	var book := _player.knowledge
 	_track.text = "Математика %d · Исчисление %d/%d" % [book.rank(Knowledge.MATH),
 		book.energy(Knowledge.MATH, _player.intellect), book.capacity(Knowledge.MATH, _player.intellect)]
+	_energy.max_value = book.capacity(Knowledge.MATH, _player.intellect)
+	_energy.value = book.energy(Knowledge.MATH, _player.intellect)
+
+func _session_size() -> int:
+	return Knowledge.STUDY_LENGTH if _studying else Knowledge.MEDITATION_LENGTH
 
 func _advance() -> void:
 	if _player == null:
@@ -133,7 +162,7 @@ func _build_session() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([get_meta("run_seed"), book.practice_serial, _studying])
 	var known := {}
-	while _questions.size() < Knowledge.PRACTICE_LENGTH:
+	while _questions.size() < _session_size():
 		var task := StudyProblem.generate(rng, book.difficulty + (2 if _studying else 0), true)
 		if not known.has(task.prompt):
 			known[task.prompt] = true
@@ -145,7 +174,7 @@ func _build_session() -> void:
 func _show_question() -> void:
 	_revealed = false
 	_prompt.text = _questions[_index].prompt
-	_feedback.text = "%d из %d · верных: %d" % [_index + 1, Knowledge.PRACTICE_LENGTH, _correct]
+	_feedback.text = "%d из %d · верных: %d" % [_index + 1, _session_size(), _correct]
 	_input.clear()
 	_answers.show()
 	_action.text = "Ответить"
@@ -174,7 +203,7 @@ func _finish() -> void:
 	else:
 		restored = book.recover(Knowledge.MATH, _correct, _player.intellect)
 		book.learn(Knowledge.MATH, floori(_correct / 3.0), _player.intellect)
-	_prompt.text = "%d / %d" % [_correct, Knowledge.PRACTICE_LENGTH]
+	_prompt.text = "%d / %d" % [_correct, _session_size()]
 	_feedback.text = ("Мастерство +%d. Запас не пополнялся." % (_correct * 2) if _studying else
 		"Восстановлено Исчисления: +%d." % restored)
 	_answers.hide()

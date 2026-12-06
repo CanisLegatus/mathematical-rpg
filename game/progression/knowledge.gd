@@ -14,7 +14,8 @@ const FORCE := [
 	{"tier": 3, "bounds": Vector2(14, 33), "cost": {"math": 6}, "requires": {"math": 10}},
 ]
 const MAX_RANK := 50
-const PRACTICE_LENGTH := 15
+const MEDITATION_LENGTH := 3
+const STUDY_LENGTH := 15
 
 var points: Dictionary = {}
 var mana: Dictionary = {}
@@ -25,6 +26,10 @@ var practice_serial := 0
 
 func rank(school: String) -> int:
 	return clampi(1 + floori(sqrt(float(points.get(school, 0)) / 12.0)), 1, MAX_RANK)
+
+static func points_for_rank(level: int) -> int:
+	var steps := clampi(level, 1, MAX_RANK) - 1
+	return 12 * steps * steps
 
 func capacity(school: String, intellect: int) -> int:
 	return 8 + 2 * maxi(intellect, 1) + 2 * (rank(school) - 1) + int(library_bonuses.get(school, 0))
@@ -43,7 +48,7 @@ func restore(school: String, amount: int, intellect: int) -> int:
 
 func recover(school: String, correct: int, intellect: int) -> int:
 	var missing := capacity(school, intellect) - energy(school, intellect)
-	return restore(school, floori(float(missing * clampi(correct, 0, PRACTICE_LENGTH)) / PRACTICE_LENGTH), intellect)
+	return restore(school, floori(float(missing * clampi(correct, 0, MEDITATION_LENGTH)) / MEDITATION_LENGTH), intellect)
 
 func afford(costs: Dictionary, intellect: int) -> bool:
 	for school: String in costs:

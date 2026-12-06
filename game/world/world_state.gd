@@ -157,11 +157,24 @@ func set_rest_sight(active: bool) -> void:
 
 
 func rest_threat_visible() -> bool:
+	return _nearby_enemy_visible(REST_SIGHT_RADIUS)
+
+
+func meditation_blocked() -> bool:
+	const SAFE_RADIUS := 5
+	if map.mentor_hostile and map.mentor_battle_hp != 0 and map.is_floor(map.mentor_cell) \
+			and player.cell.distance_squared_to(map.mentor_cell) <= SAFE_RADIUS * SAFE_RADIUS \
+			and _visible_from(player.cell, map.mentor_cell):
+		return true
+	return _nearby_enemy_visible(SAFE_RADIUS)
+
+
+func _nearby_enemy_visible(radius: int) -> bool:
 	for enemy: EnemyState in enemies:
 		if enemy.hp <= 0:
 			continue
 		for tile in enemy.occupied_cells():
-			if (tile - player.cell).length_squared() <= REST_SIGHT_RADIUS * REST_SIGHT_RADIUS and _visible_from(player.cell, tile):
+			if player.cell.distance_squared_to(tile) <= radius * radius and _visible_from(player.cell, tile):
 				return true
 	return false
 
@@ -338,44 +351,9 @@ func _activate(at: Vector3i, local: Dictionary, arrival: Vector2i) -> void:
 			var mentor := BattleAlly.new("Профессор Жульбэн", map.mentor_cell)
 			mentor.apply_birth_variation(hash([seed_value, at, &"professor"]))
 			map.mentor_traits = mentor.encode_traits()
-	if at == WorldAtlas.ORIGIN and map.biome == RoomCatalog.Biome.STARTER:
-		_install_practice_camp(arrival)
 	_arrival_hold = arrival if map.portals.has(arrival) else NO_EXIT
 	_charted[at] = VISITED
 	reveal_from_player()
-
-
-func _install_practice_camp(arrival: Vector2i) -> void:
-	for prop in map.objects:
-		if prop.kind == FieldObject.CAMPFIRE:
-			return
-	var steps := map.distances(map.start)
-	var best := NO_EXIT
-	var distance := 999
-	for index in range(steps.size()):
-		if steps[index] < 2 or steps[index] >= distance:
-			continue
-		@warning_ignore("integer_division")
-		var cell := Vector2i(index % map.size.x, index / map.size.x)
-		if cell == arrival or cell == map.exit or cell == map.mentor_cell or map.mentor_home_floor.has(cell) 				or cell in map.mentor_home_connector or map.portals.has(cell) or map.medkits.has(cell) 				or map.doors.has(cell) or map.object_at(cell) != null or enemy_at(cell) != null:
-			continue
-		# Only decorate a dead end or an open room tile (its complete ring
-		# remains connected). Never put a blocking prop in a corridor.
-		var exits := 0
-		for delta in DungeonMap.DIRECTIONS:
-			exits += int(map.is_floor(cell + delta))
-		var safe_tile := exits == 1
-		if exits == 4:
-			safe_tile = true
-			for delta in DungeonMap.MOVE_DIRECTIONS:
-				if not map.is_floor(cell + delta) or map.doors.has(cell + delta):
-					safe_tile = false
-					break
-		if safe_tile:
-			distance = steps[index]
-			best = cell
-	if best != NO_EXIT:
-		map.add_object(FieldObject.new(map.biome, -1, FieldObject.CAMPFIRE, Rect2i(best, Vector2i.ONE)))
 
 
 func _choose_mentor_stand(layout: DungeonMap, locals: Array[EnemyState], arrival: Vector2i) -> Vector2i:

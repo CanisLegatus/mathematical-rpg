@@ -1,5 +1,6 @@
 extends Control
 
+const CharacterSheet = preload("res://game/ui/character_sheet.gd")
 const InventoryPanel = preload("res://game/ui/inventory_panel.gd")
 const BALANCE: GameBalance = preload("res://data/balance.tres")
 const DUNGEON: DungeonSettings = preload("res://data/dungeon.tres")
@@ -28,13 +29,13 @@ var _menu: VBoxContainer
 var _game: Control
 var _hud: Control
 var _hud_chip: Button
-var _stats_panel: PanelContainer
-var _stats_grid: GridContainer
+var _stats_panel: CharacterSheet
 var _menu_button: Button
 var _step_slot: Control
 var _wait_button: Button
 var _stop_button: Button
 var _stop_pointer_held := false
+var _meditate_button: Button
 var _inventory_button: Button
 var _inventory_panel: InventoryPanel
 var _combat_inventory_open := false
@@ -61,12 +62,9 @@ var _seed_input: LineEdit
 var _menu_title: Label
 var _menu_summary: Label
 var _floor_label: Label
-var _floor_seed: Label
 var _health_label: Label
-var _experience_label: Label
 var _status: Label
 var _health: HealthMeter
-var _experience: ProgressBar
 var _feedback: String = ""
 var _preview_biome := -1
 var _path: Array[Vector2i] = []
@@ -143,7 +141,7 @@ func _ready() -> void:
 	_object_view.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_object_view.closed.connect(_close_object)
 	_object_view.inspected.connect(_queue_save)
-	_object_view.practice_requested.connect(_open_knowledge_practice)
+	_object_view.practice_requested.connect(_open_knowledge_practice.bind(true))
 	_practice_view = KnowledgePractice.new()
 	add_child(_practice_view)
 	_practice_view.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -282,7 +280,7 @@ func _build_exploration() -> void:
 	_game.move_child(_field_panel, -1)
 
 	_hud_chip = _overlay_button("", 72)
-	_hud_chip.tooltip_text = "Характеристики героя"
+	_hud_chip.tooltip_text = "Лист персонажа (C)"
 	_hud.add_child(_hud_chip)
 	_hud_chip.set_anchor_and_offset(SIDE_LEFT, 0, 12)
 	_hud_chip.set_anchor_and_offset(SIDE_TOP, 0, 12)
@@ -420,6 +418,15 @@ func _build_exploration() -> void:
 	_rest_button.pressed.connect(_toggle_rest)
 	row.add_child(_rest_button)
 	_rest_button.hide()
+	_meditate_button = _overlay_button("Медитация", 48, 14)
+	_meditate_button.name = "Meditate"
+	_meditate_button.custom_minimum_size.x = 104
+	_meditate_button.focus_mode = Control.FOCUS_NONE
+	_meditate_button.tooltip_text = "Восполнить Исчисление (T)"
+	_meditate_button.pressed.connect(_open_knowledge_practice.bind(false))
+	row.add_child(_meditate_button)
+	_meditate_button.hide()
+
 	_inventory_button = _overlay_button("", 48, 15, true)
 	_inventory_button.custom_minimum_size.x = 50
 	_inventory_button.icon = preload("res://assets/ui/inventory/backpack.png")
@@ -489,45 +496,14 @@ func _build_exploration() -> void:
 	_toast_timer.timeout.connect(_toast.hide)
 	_hud.add_child(_toast_timer)
 
-	_stats_panel = PanelContainer.new()
-	_stats_panel.add_theme_stylebox_override("panel", _overlay_box(Color("#10171bf8"), Color("#a38254"), 13))
+	_stats_panel = CharacterSheet.new()
+	_stats_panel.name = "CharacterSheet"
 	_hud.add_child(_stats_panel)
-	_stats_panel.set_anchors_and_offsets_preset(PRESET_BOTTOM_WIDE)
-	_stats_panel.offset_left = 12
-	_stats_panel.offset_right = -12
-	_stats_panel.offset_top = -213
-	_stats_panel.offset_bottom = -14
-	var details := DungeonStyle.column(6)
-	_stats_panel.add_child(details)
-	var heading := HBoxContainer.new()
-	details.add_child(heading)
-	var hero_title := DungeonStyle.label("Герой", 24, DungeonStyle.PAPER, true)
-	hero_title.size_flags_horizontal = SIZE_EXPAND_FILL
-	heading.add_child(hero_title)
-	var close := _overlay_button("×", 44, 21)
-	close.tooltip_text = "Закрыть характеристики"
-	close.pressed.connect(_set_stats.bind(false))
-	heading.add_child(close)
-	_experience_label = DungeonStyle.label("", 14, DungeonStyle.MUTED)
-	details.add_child(_experience_label)
-	_experience = DungeonStyle.bar(DungeonStyle.GOLD, 4)
-	details.add_child(_experience)
-	_stats_grid = GridContainer.new()
-	_stats_grid.columns = 2
-	_stats_grid.add_theme_constant_override("h_separation", 14)
-	_stats_grid.add_theme_constant_override("v_separation", 6)
-	details.add_child(_stats_grid)
-	for i in range(8):
-		var stat := DungeonStyle.label("", 14, DungeonStyle.PAPER)
-		stat.size_flags_horizontal = SIZE_EXPAND_FILL
-		_stats_grid.add_child(stat)
-	_floor_seed = DungeonStyle.label("", 12, DungeonStyle.MUTED)
-	details.add_child(_floor_seed)
-	_stats_panel.hide()
+	_stats_panel.closed.connect(_restore_field_after_stats)
 
 	# The map uses _input for camera gestures; reserve overlay controls before
 	# that stage consumes a tap and prevents normal Control handling.
-	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _stop_button, _rest_button, _inventory_button, _context, _door_actions, _npc_join_button, _npc_help_panel, _stats_panel])
+	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _stop_button, _rest_button, _inventory_button, _meditate_button, _context, _door_actions, _npc_join_button, _npc_help_panel, _stats_panel])
 
 
 func _build_npc_help_panel() -> void:
@@ -629,14 +605,37 @@ func _show_toast(message: String) -> void:
 
 
 func _set_stats(open: bool) -> void:
-	if open:
-		_stop_rest()
-	if open and _door_strike_pending:
+	if not open:
+		_stats_panel.dismiss()
 		return
-	_stats_panel.visible = open
+	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or _door_strike_pending \
+			or _escape_animating or _npc_help_rushing or not _hud.is_visible_in_tree() \
+			or _atlas_view.visible or _inventory_panel.is_open() or _resident_menu.visible \
+			or _object_view.object != null or _npc_side_menu.visible:
+		return
+	_stop_rest()
+	_stop_walking()
+	_cancel_route()
+	var world := _turns.world
+	var expedition := "Код экспедиции %d" % world.seed_value if _preview_biome < 0 else ""
+	if world.global_map != null:
+		expedition += "  ·  X%d Y%d Z%d" % [world.coordinates.x, world.coordinates.y, world.coordinates.z]
+	_stats_panel.present(world.player, expedition)
+	_dungeon_view.set_input_enabled(false)
 	_refresh_walk_buttons()
-	_field_footer.visible = not open and not _inventory_panel.is_open()
-	_context.visible = not open and (_door_actions.visible or _npc_join_button.visible)
+	_field_footer.hide()
+	_context.hide()
+
+
+func _restore_field_after_stats() -> void:
+	if _turns == null:
+		return
+	var ready := _hud.is_visible_in_tree() and _turns.phase == TurnSystem.Phase.PLAYER
+	var can_move := ready and not _inventory_panel.is_open() and not _door_strike_pending
+	_dungeon_view.set_input_enabled(can_move)
+	_refresh_walk_buttons()
+	_field_footer.visible = ready and not _inventory_panel.is_open()
+	_context.visible = ready and not _npc_help_panel.visible and (_door_actions.visible or _npc_join_button.visible)
 
 
 static func _overlay_box(fill: Color, stroke: Color, padding: int) -> StyleBoxFlat:
@@ -1035,13 +1034,27 @@ func _open_nearby_object() -> void:
 
 
 func _open_knowledge_practice(studying: bool) -> void:
-	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or _object_view.object == null:
+	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or _practice_view.visible:
 		return
-	if _turns.world.rest_threat_visible():
-		_show_toast("Сначала оторвитесь от противников.")
+	if studying and (_object_view.object == null or _object_view.object.kind not in [FieldObject.HOME_BOOKSHELF, FieldObject.HOME_DESK]):
 		return
+	if not studying and (not _meditate_button.is_visible_in_tree() or _stats_panel.visible or _inventory_panel.is_open()):
+		return
+	var world := _turns.world
+	if world.meditation_blocked():
+		if studying:
+			_object_view._description.text = "Сначала оторвитесь от противников."
+		else:
+			_show_toast("Слишком близко враги. Найдите тихое место.")
+		return
+	_stop_rest()
+	_stop_walking()
+	_cancel_route()
+	_dungeon_view.set_input_enabled(false)
 	_object_view.hide()
-	_practice_view.present(_turns.world.player, studying, _turns.world.seed_value)
+	_game.hide()
+	_practice_view.present(world.player, studying, world.seed_value)
+
 
 func _close_knowledge_practice() -> void:
 	if _object_view.object != null:
@@ -1276,6 +1289,7 @@ func _refresh_walk_buttons() -> void:
 	_step_slot.visible = _stop_button.visible or _wait_button.visible
 	_rest_button.visible = field_ready and _preview_biome < 0
 	_inventory_button.visible = _rest_button.visible
+	_meditate_button.visible = _rest_button.visible and not _turns.resting
 
 
 func _stop_button_pressed() -> void:
@@ -1460,6 +1474,8 @@ func _route_visible_enemies(world: WorldState, include_steps := false) -> Dictio
 
 
 func _process(delta: float) -> void:
+	if _practice_view != null and _practice_view.visible:
+		return
 	if _inventory_panel != null and _inventory_panel.is_open():
 		return
 	if _turns != null and _turns.resting:
@@ -1586,7 +1602,9 @@ func _notification(what: int) -> void:
 	elif what == NOTIFICATION_WM_GO_BACK_REQUEST and is_node_ready():
 		if _npc_help_rushing:
 			return
-		if _npc_help_panel.visible and _npc_help_panel.is_visible_in_tree():
+		if _stats_panel.visible:
+			_set_stats(false)
+		elif _npc_help_panel.visible and _npc_help_panel.is_visible_in_tree():
 			_decline_npc_help()
 		elif _resident_menu.visible:
 			_resident_menu.go_back()
@@ -1797,7 +1815,7 @@ func _animate_field_impacts(impacts: Array[Dictionary], world: WorldState) -> vo
 
 
 func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
-	if _field_impact_playing or _turns == null or _object_view.object != null or _atlas_view.visible \
+	if _field_impact_playing or _turns == null or _practice_view.visible or _object_view.object != null or _atlas_view.visible \
 			or _professor_dialogue.visible or _professor_arena.visible or _resident_menu.visible:
 		return
 	var world: WorldState = _turns.world
@@ -1847,7 +1865,7 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 	_hud.visible = _turns.phase == TurnSystem.Phase.PLAYER
 	if not _hud.visible:
 		_set_stats(false)
-	_dungeon_view.set_input_enabled(_turns.phase == TurnSystem.Phase.PLAYER and not _door_strike_pending and not _inventory_panel.is_open())
+	_dungeon_view.set_input_enabled(_turns.phase == TurnSystem.Phase.PLAYER and not _door_strike_pending and not _inventory_panel.is_open() and not _stats_panel.visible)
 	if not full_combat:
 		var shown_biome := maxi(world.map.biome, 0)
 		_floor_label.text = ExplorationMap.NAMES[_preview_biome] if _preview_biome >= 0 else "Этаж %d · %s" % [world.floor_number, ExplorationMap.NAMES[shown_biome]]
@@ -1867,24 +1885,11 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 				_focus_room = world.map.room_types.find(current_type)
 			var title := RoomCatalog.title(shown_biome, current_type)
 			_room_label.text = "%02d/16  %s" % [_focus_room + 1, title if not title.is_empty() else "Коридор"]
-		_floor_seed.text = "" if _preview_biome >= 0 else "Код %d" % world.seed_value
-		if world.global_map != null:
-			_floor_seed.text += "  ·  X%d Y%d Z%d" % [world.coordinates.x, world.coordinates.y, world.coordinates.z]
 		_health_label.text = " " + HealthMeter.amount_text(player.hp, player.max_hp, player.recoverable_hp())
 		_health_label.tooltip_text = "Тяжёлые ранения: −%d к максимуму. Устраняет аптечка." % player.wound_hp if player.wound_hp > 0 else "Здоровье"
-		_experience_label.text = "Ур. %d    Опыт %d/%d" % [player.level, player.experience, player.experience_target]
-		var stat_names := ["Сила", "Защита", "Ловкость", "Интеллект"]
-		var stat_values := [player.strength, player.effective_defense(), player.agility, player.intellect]
-		for i in range(stat_names.size()):
-			(_stats_grid.get_child(i) as Label).text = "%s   %d" % [stat_names[i], stat_values[i]]
-		(_stats_grid.get_child(4) as Label).text = "Выносливость   %d/%d" % [player.field_stamina(), player.field_stamina_max()]
-		(_stats_grid.get_child(5) as Label).text = "Скорость   %d" % (100 + (maxi(1, player.agility) - 1) * 7)
-		(_stats_grid.get_child(6) as Label).text = "Исчисление %d/%d" % [
-			player.knowledge.energy(Knowledge.MATH, player.intellect), player.knowledge.capacity(Knowledge.MATH, player.intellect)]
-		(_stats_grid.get_child(7) as Label).text = "Математика ур. %d" % player.knowledge.rank(Knowledge.MATH)
 		_health.set_health(player.hp, player.max_hp, player.recoverable_hp())
-		_experience.max_value = player.experience_target
-		_experience.value = player.experience
+		if _stats_panel.visible:
+			_stats_panel.reload()
 		_dungeon_view.draw_state(world, shown_biome, striker_origin)
 		var adjacent := _nearby_object() if not _door_strike_pending else null
 		var door := _nearby_door() if not _door_strike_pending else null
@@ -1969,6 +1974,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_close_object()
 		get_viewport().set_input_as_handled()
 		return
+	if _stats_panel.visible:
+		if key.keycode == KEY_ESCAPE or (key.physical_keycode == KEY_C and not key.echo):
+			_set_stats(false)
+		get_viewport().set_input_as_handled()
+		return
 	if _menu.visible:
 		if key.keycode in [KEY_ENTER, KEY_KP_ENTER] and not key.echo:
 			_request_start()
@@ -2006,8 +2016,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif key.physical_keycode == KEY_M and not key.echo:
 		_open_atlas()
 		get_viewport().set_input_as_handled()
-	elif key.keycode == KEY_ESCAPE and _stats_panel.visible:
-		_set_stats(false)
+	elif key.physical_keycode == KEY_T and not key.echo:
+		_open_knowledge_practice(false)
+		get_viewport().set_input_as_handled()
+	elif key.physical_keycode == KEY_C and not key.echo:
+		_set_stats(true)
 		get_viewport().set_input_as_handled()
 	elif DIRECTIONS_BY_KEY.has(key.physical_keycode):
 		_cancel_route()

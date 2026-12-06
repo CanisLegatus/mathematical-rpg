@@ -56,7 +56,8 @@ func _run() -> void:
 	var original_cell := world.player.cell
 	_click(game._hud_chip)
 	assert(game._stats_panel.visible and not game._context.visible)
-	_click(game._hud_chip)
+	await _frames(2)
+	_click(game._stats_panel.find_child("CloseCharacterSheet", true, false))
 	assert(not game._stats_panel.visible and game._context.visible)
 	_click(game._object_button)
 	assert(game._object_view.visible and not game._game.visible and world.player.cell == original_cell)

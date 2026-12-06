@@ -33,9 +33,9 @@ func run() -> void:
 		"advanced spell offers harder questions to a novice")
 	var k := Knowledge.new()
 	k.set_energy("math", 2, 2)
-	verify(k.recover("math", 12, 2) == 8 and k.energy("math", 2) == 10, "12/15 restores 80% of 10 missing")
+	verify(k.recover("math", 2, 2) == 6 and k.energy("math", 2) == 8, "2/3 restores six of ten missing mana")
 	k.set_energy("physics", 3, 2)
-	verify(not k.spend({"math": 2, "physics": 4}, 2) and k.energy("math", 2) == 10, "failed multi-school payment is atomic")
+	verify(not k.spend({"math": 2, "physics": 4}, 2) and k.energy("math", 2) == 8, "failed multi-school payment is atomic")
 	verify(k.spend({"math": 2, "physics": 3}, 2), "multi-school costs can be paid together")
 	k.award_cast({"math": 2, "physics": 3}, 2)
 	verify(k.points.get("physics") == 3 and k.points.get("math") == 2, "successful practice is proportional to cost")
@@ -68,50 +68,76 @@ func run() -> void:
 	game._seed_input.text = "0"
 	game._start()
 	var world: WorldState = game._turns.world
-	var camp: FieldObject
-	for o in world.map.objects:
-		if o.kind == FieldObject.CAMPFIRE: camp = o
-	verify(camp != null, "normal expedition gets a discoverable campfire")
-	if camp != null:
-		world.enemies.clear()
-		for direction: Vector2i in DungeonMap.DIRECTIONS:
-			if world.map.is_floor(camp.footprint.position + direction):
-				world.player.cell = camp.footprint.position + direction
-				break
-		world.player.knowledge.set_energy("math", 0, world.player.intellect)
-		game._refresh()
-		game._open_nearby_object()
-		verify(game._object_view.object == camp, "camp opens through normal map interaction")
-		game._object_view._practice.pressed.emit()
-		var panel: KnowledgePractice = game._practice_view
-		verify(panel.visible, "camp practice is an interactive screen")
-		if panel.visible:
+	for prop: FieldObject in world.map.objects:
+		if prop.kind == FieldObject.CAMPFIRE:
+			verify(false, "new maps must not require or generate a meditation camp")
+			break
+	world.enemies.clear()
+	verify(not world.meditation_blocked(), "a safe location works without a campfire")
+	var adjacent_cell := world.player.cell
+	for direction: Vector2i in DungeonMap.DIRECTIONS:
+		var candidate := world.player.cell + direction
+		if world.map.is_floor(candidate) and world._visible_from(world.player.cell, candidate):
+			adjacent_cell = candidate
+			break
+	verify(adjacent_cell != world.player.cell, "fixture has a visible neighbouring cell")
+	world.enemies.append(EnemyState.new(game.SKELETON, adjacent_cell, world.floor_number, false, BALANCE))
+	game._refresh()
+	game._meditate_button.pressed.emit()
+	var panel: KnowledgePractice = game._practice_view
+	verify(world.meditation_blocked() and not panel.visible, "nearby enemy prevents meditation")
+	world.enemies.clear()
+	world.player.knowledge.set_energy("math", 0, world.player.intellect)
+	game._refresh()
+	verify(game._meditate_button.is_visible_in_tree(), "map shows direct Meditation button away from a camp")
+	game._meditate_button.pressed.emit()
+	verify(panel.visible and not game._game.visible and game._object_view.object == null, "Meditation opens directly from the map")
+	if panel.visible:
+		panel._advance()
+		verify(panel._questions.size() == 3, "meditation offers exactly three tasks")
+		var prompts := {}
+		for task in panel._questions:
+			prompts[task.prompt] = true
+		verify(prompts.size() == 3, "three different tasks in this session")
+		for i in range(3):
+			panel.submit(panel._questions[i].answer() if i < 2 else "99999")
 			panel._advance()
-			for i in range(15):
-				panel.submit(panel._questions[i].answer() if i < 12 else "99999")
-				panel._advance()
-			verify(panel._correct == 12 and world.player.knowledge.energy("math", world.player.intellect) == 8,
-				"complete 15 task session restores exact portion of missing mana")
-			var copy := WorldState.load_expedition(game.BALANCE, game.DUNGEON, game.SKELETON, game.ELITE, game._save_path)
-			verify(not copy.is_empty() and copy["world"].player.knowledge.energy("math", world.player.intellect) == 8,
-				"actual save/load keeps restored mana")
-			panel.close()
-			verify(WorldState.has_saved_expedition(game._save_path), "the expedition still owns its original save path")
-			var old_save := ExpeditionSave.encode_player(world.player)
-			old_save.erase("knowledge")
-			var legacy := PlayerState.new(BALANCE)
-			verify(ExpeditionSave.decode_player(legacy, old_save, world.map) and legacy.knowledge.energy("math", legacy.intellect) == 10,
-				"0.10.6-shaped player record migrates without wiping the expedition")
-			var before := world.player.knowledge.energy("math", world.player.intellect)
-			var before_rank := world.player.knowledge.rank("math")
-			panel.present(world.player, true, world.seed_value)
+		verify(panel._correct == 2 and world.player.knowledge.energy("math", world.player.intellect) == 6,
+			"complete 2/3 session restores two thirds of missing mana")
+		var copy := WorldState.load_expedition(game.BALANCE, game.DUNGEON, game.SKELETON, game.ELITE, game._save_path)
+		verify(not copy.is_empty() and copy["world"].player.knowledge.energy("math", world.player.intellect) == 6,
+			"actual save/load keeps restored mana")
+		panel.close()
+		verify(game._game.visible and WorldState.has_saved_expedition(game._save_path), "close returns to the saved expedition")
+		game._meditate_button.pressed.emit()
+		panel._advance()
+		panel.submit(panel._questions[0].answer())
+		panel.close()
+		verify(world.player.knowledge.energy("math", world.player.intellect) == 6, "abandoning a session grants no mana")
+		game._meditate_button.pressed.emit()
+		panel._advance()
+		for i in range(3):
+			panel.submit(panel._questions[i].answer())
 			panel._advance()
-			for i in range(15):
-				panel.submit(panel._questions[i].answer())
-				panel._advance()
-			verify(world.player.knowledge.rank("math") > before_rank and world.player.knowledge.energy("math", world.player.intellect) == before,
-				"books improve mastery and capacity without refilling mana")
-			panel.close()
+		var capacity := world.player.knowledge.capacity("math", world.player.intellect)
+		verify(world.player.knowledge.energy("math", world.player.intellect) == capacity, "3/3 replenishes the reserve")
+		panel.close()
+		var old_save := ExpeditionSave.encode_player(world.player)
+		old_save.erase("knowledge")
+		var legacy := PlayerState.new(BALANCE)
+		verify(ExpeditionSave.decode_player(legacy, old_save, world.map) and legacy.knowledge.energy("math", legacy.intellect) == 10,
+			"0.10.6-shaped player record migrates without wiping the expedition")
+		var before := world.player.knowledge.energy("math", world.player.intellect)
+		var before_rank := world.player.knowledge.rank("math")
+		panel.present(world.player, true, world.seed_value)
+		panel._advance()
+		verify(panel._questions.size() == 15, "books retain the complete study session")
+		for i in range(15):
+			panel.submit(panel._questions[i].answer())
+			panel._advance()
+		verify(world.player.knowledge.rank("math") > before_rank and world.player.knowledge.energy("math", world.player.intellect) == before,
+			"books improve mastery and capacity without refilling mana")
+		panel.close()
 	WorldState.clear_saved_expedition(game._save_path)
 	game.queue_free()
 	for i in range(5): await process_frame
