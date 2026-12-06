@@ -1,0 +1,30 @@
+name: Ошибка в KRPG
+description: Сообщить о сбое, проблеме в игре или в установке превью
+title: "[Ошибка]: "
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Версия игры
+      placeholder: "0.10.6 Preview"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Устройство и система
+      description: Для Android укажите модель телефона и версию ОС.
+    validations:
+      required: true
+  - type: input
+    id: seed
+    attributes:
+      label: Сид и координаты сектора
+      description: Если ошибка произошла в забеге. Координаты есть на глобальной карте.
+  - type: textarea
+    id: repro
+    attributes:
+      label: Как воспроизвести и что произошло?
+      description: Укажите, что ожидали увидеть. Скриншот или короткое видео поможет.
+    validations:
+      required: true

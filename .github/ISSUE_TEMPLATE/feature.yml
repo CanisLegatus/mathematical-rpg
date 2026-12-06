@@ -1,0 +1,18 @@
+name: Идея для KRPG
+description: Предложить механику, улучшение интерфейса или другой способ решить проблему
+title: "[Идея]: "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Чего сейчас не хватает в игре?
+      description: Опишите ситуацию из забега, если она есть.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Что могло бы её улучшить?
+      description: Один конкретный результат важнее списка возможностей.
+    validations:
+      required: true
