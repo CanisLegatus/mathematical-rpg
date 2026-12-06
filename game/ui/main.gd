@@ -13,6 +13,12 @@ const ROUTE_RAMP_FRACTION := 0.34
 const REST_STEP_SECONDS := 0.19
 const REST_START_SECONDS := FieldFog.TRANSITION_SECONDS + 0.19
 const MEDKIT_SFX: AudioStream = preload("res://assets/sfx/medkit-use.wav")
+const STOP_ICON: Texture2D = preload("res://assets/ui/field_controls/stop.svg")
+const WAIT_ICON: Texture2D = preload("res://assets/ui/field_controls/wait.svg")
+const REST_ICON: Texture2D = preload("res://assets/ui/field_controls/rest.svg")
+const WAKE_ICON: Texture2D = preload("res://assets/ui/field_controls/wake.svg")
+const MEDITATE_ICON: Texture2D = preload("res://assets/ui/field_controls/meditation.svg")
+const BAG_ICON: Texture2D = preload("res://assets/ui/field_controls/backpack.svg")
 const DIRECTIONS_BY_KEY: Dictionary = {
 	KEY_W: Vector2i.UP, KEY_UP: Vector2i.UP,
 	KEY_S: Vector2i.DOWN, KEY_DOWN: Vector2i.DOWN,
@@ -31,7 +37,6 @@ var _hud: Control
 var _hud_chip: Button
 var _stats_panel: CharacterSheet
 var _menu_button: Button
-var _step_slot: Control
 var _wait_button: Button
 var _stop_button: Button
 var _stop_pointer_held := false
@@ -45,7 +50,11 @@ var _rest_button: Button
 var _rest_clock := 0.0
 var _medkit_sound: AudioStreamPlayer
 var _field_wound: WoundFlash
-var _field_footer: VBoxContainer
+var _field_footer: Control
+var _field_context_layer: VBoxContainer
+var _field_action_timer: Timer
+var _field_action_held: Button
+var _field_action_long: Button
 var _context: PanelContainer
 var _toast: PanelContainer
 var _toast_label: Label
@@ -82,7 +91,7 @@ var _room_bar: HBoxContainer
 var _room_label: Label
 var _focus_room := 0
 var _object_button: Button
-var _door_actions: HBoxContainer
+var _door_actions: HFlowContainer
 var _door_main_button: Button
 var _door_break_button: Button
 var _door_strike_pending := false
@@ -357,7 +366,10 @@ func _build_exploration() -> void:
 	_room_bar.offset_top = 92
 	_room_bar.offset_bottom = 136
 
-	_field_footer = DungeonStyle.column(5)
+	# The contextual stack is anchored ABOVE the fixed dock. Wrapping or
+	# hiding its controls never reflows a single slot in the dock.
+	_field_footer = Control.new()
+	_field_footer.name = "FieldFooter"
 	_field_footer.mouse_filter = MOUSE_FILTER_IGNORE
 	_hud.add_child(_field_footer)
 	_field_footer.set_anchors_and_offsets_preset(PRESET_BOTTOM_WIDE)
@@ -365,8 +377,43 @@ func _build_exploration() -> void:
 	_field_footer.offset_right = -12
 	_field_footer.offset_top = -62
 	_field_footer.offset_bottom = -14
-	_field_footer.grow_vertical = GROW_DIRECTION_BEGIN
-	_field_footer.minimum_size_changed.connect(_fit_field_footer.call_deferred)
+	var dock := HBoxContainer.new()
+	dock.name = "FieldActionDock"
+	dock.alignment = BoxContainer.ALIGNMENT_CENTER
+	dock.mouse_filter = MOUSE_FILTER_IGNORE
+	dock.add_theme_constant_override("separation", 6)
+	_field_footer.add_child(dock)
+	dock.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+
+	_stop_button = _field_action_button("Stop", STOP_ICON, "Стоп · отменить маршрут", true)
+	_stop_button.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
+	_stop_button.pressed.connect(_stop_button_pressed)
+	dock.add_child(_stop_button)
+	_wait_button = _field_action_button("Wait", WAIT_ICON, "Ждать · пропустить ход (Пробел)")
+	_bind_field_action(_wait_button, _wait_turn)
+	dock.add_child(_wait_button)
+	_rest_button = _field_action_button("Rest", REST_ICON, "Отдых · восстановить здоровье (R)")
+	_bind_field_action(_rest_button, _toggle_rest)
+	dock.add_child(_rest_button)
+	_meditate_button = _field_action_button("Meditate", MEDITATE_ICON, "Медитация · восполнить Исчисление (T)")
+	_bind_field_action(_meditate_button, _open_knowledge_practice.bind(false))
+	dock.add_child(_meditate_button)
+	_inventory_button = _field_action_button("FieldBackpack", BAG_ICON, "Рюкзак (I)", true)
+	_bind_field_action(_inventory_button, _open_inventory)
+	dock.add_child(_inventory_button)
+	_field_action_timer = Timer.new()
+	_field_action_timer.one_shot = true
+	_field_action_timer.timeout.connect(_show_field_action_hint)
+	_field_footer.add_child(_field_action_timer)
+
+	_field_context_layer = DungeonStyle.column(5)
+	_field_context_layer.name = "FieldContextLayer"
+	_field_context_layer.mouse_filter = MOUSE_FILTER_IGNORE
+	_field_footer.add_child(_field_context_layer)
+	_field_context_layer.set_anchors_and_offsets_preset(PRESET_TOP_WIDE)
+	_field_context_layer.offset_bottom = -5
+	_field_context_layer.grow_vertical = GROW_DIRECTION_BEGIN
+	_field_context_layer.minimum_size_changed.connect(_fit_field_footer.call_deferred)
 	_build_npc_help_panel()
 
 	_context = PanelContainer.new()
@@ -374,77 +421,19 @@ func _build_exploration() -> void:
 	_context.size_flags_horizontal = SIZE_SHRINK_CENTER
 	_context.custom_minimum_size.x = 220
 	_context.add_theme_stylebox_override("panel", _overlay_box(Color("#11191de8"), Color("#6a5132"), 6))
-	_field_footer.add_child(_context)
+	_field_context_layer.add_child(_context)
 	_status = DungeonStyle.label("", 13, DungeonStyle.PAPER)
 	_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_context.add_child(_status)
 
-	var row := HFlowContainer.new()
-	row.alignment = FlowContainer.ALIGNMENT_CENTER
-	row.last_wrap_alignment = FlowContainer.LAST_WRAP_ALIGNMENT_CENTER
-	row.mouse_filter = MOUSE_FILTER_IGNORE
-	row.add_theme_constant_override("h_separation", 6)
-	row.add_theme_constant_override("v_separation", 5)
-	_field_footer.add_child(row)
-
-	# Reuse one slot so Stop is immediately tappable even before the next
-	# container layout, and its release cannot land on a different action.
-	_step_slot = Control.new()
-	_step_slot.mouse_filter = MOUSE_FILTER_IGNORE
-	_step_slot.custom_minimum_size = Vector2(72, 48)
-	row.add_child(_step_slot)
-	_wait_button = _overlay_button("Ждать", 48, 15)
-	_wait_button.custom_minimum_size.x = 72
-	_wait_button.tooltip_text = "Пропустить один ход (Пробел)"
-	_wait_button.focus_mode = Control.FOCUS_NONE
-	_wait_button.pressed.connect(_wait_turn)
-	_step_slot.add_child(_wait_button)
-	_wait_button.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	_wait_button.hide()
-	_stop_button = _overlay_button("■ Стоп", 48, 15, true)
-	_stop_button.custom_minimum_size.x = 72
-	_stop_button.tooltip_text = "Остановить движение и сбросить маршрут"
-	_stop_button.focus_mode = Control.FOCUS_NONE
-	_stop_button.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
-	_stop_button.pressed.connect(_stop_button_pressed)
-	_step_slot.add_child(_stop_button)
-	_stop_button.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	_stop_button.hide()
-	_rest_button = _overlay_button("Отдых", 48, 15)
-	_rest_button.custom_minimum_size.x = 84
-	_rest_button.focus_mode = Control.FOCUS_NONE
-	_rest_button.tooltip_text = "Отдохнуть до восстановления доступного здоровья (R)"
-	_rest_button.pressed.connect(_toggle_rest)
-	row.add_child(_rest_button)
-	_rest_button.hide()
-	_meditate_button = _overlay_button("Медитация", 48, 14)
-	_meditate_button.name = "Meditate"
-	_meditate_button.custom_minimum_size.x = 104
-	_meditate_button.focus_mode = Control.FOCUS_NONE
-	_meditate_button.tooltip_text = "Восполнить Исчисление (T)"
-	_meditate_button.pressed.connect(_open_knowledge_practice.bind(false))
-	row.add_child(_meditate_button)
-	_meditate_button.hide()
-
-	_inventory_button = _overlay_button("", 48, 15, true)
-	_inventory_button.custom_minimum_size.x = 50
-	_inventory_button.icon = preload("res://assets/ui/inventory/backpack.png")
-	_inventory_button.expand_icon = true
-	_inventory_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_inventory_button.add_theme_constant_override("icon_max_width", 32)
-	_inventory_button.tooltip_text = "Рюкзак (I)"
-	_inventory_button.focus_mode = Control.FOCUS_NONE
-	_inventory_button.pressed.connect(_open_inventory)
-	row.add_child(_inventory_button)
-	_inventory_button.hide()
-
-	# Usually the context shares the same line. At very narrow widths its
-	# controls wrap together; never put the three main controls in a column.
-	_door_actions = HBoxContainer.new()
+	_door_actions = HFlowContainer.new()
+	_door_actions.alignment = FlowContainer.ALIGNMENT_CENTER
+	_door_actions.last_wrap_alignment = FlowContainer.LAST_WRAP_ALIGNMENT_CENTER
 	_door_actions.mouse_filter = MOUSE_FILTER_IGNORE
-	_door_actions.add_theme_constant_override("separation", 6)
-	row.add_child(_door_actions)
+	_door_actions.add_theme_constant_override("h_separation", 6)
+	_door_actions.add_theme_constant_override("v_separation", 5)
+	_field_context_layer.add_child(_door_actions)
 	_object_button = _overlay_button("Осмотреть", 48, 14, true)
 	_object_button.size_flags_horizontal = SIZE_EXPAND_FILL
 	_object_button.pressed.connect(_open_nearby_object)
@@ -470,7 +459,7 @@ func _build_exploration() -> void:
 	_npc_join_button = _overlay_button("Вступить в бой", 48, 14, true)
 	_npc_join_button.focus_mode = Control.FOCUS_NONE
 	_npc_join_button.pressed.connect(_offer_npc_join)
-	row.add_child(_npc_join_button)
+	_door_actions.add_child(_npc_join_button)
 	_npc_join_button.hide()
 	_npc_side_menu = PopupMenu.new()
 	_npc_side_menu.id_pressed.connect(_commit_npc_join)
@@ -503,14 +492,14 @@ func _build_exploration() -> void:
 
 	# The map uses _input for camera gestures; reserve overlay controls before
 	# that stage consumes a tap and prevents normal Control handling.
-	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _stop_button, _rest_button, _inventory_button, _meditate_button, _context, _door_actions, _npc_join_button, _npc_help_panel, _stats_panel])
+	_dungeon_view.pointer_exclusions.assign([_hud_chip, _menu_button, _atlas_button, _room_bar, _wait_button, _stop_button, _rest_button, _inventory_button, _meditate_button, _context, _object_button, _kit_pickup_button, _door_main_button, _door_break_button, _professor_button, _npc_join_button, _npc_help_panel, _stats_panel])
 
 
 func _build_npc_help_panel() -> void:
 	_npc_help_panel = PanelContainer.new()
 	_npc_help_panel.mouse_filter = MOUSE_FILTER_STOP
 	_npc_help_panel.add_theme_stylebox_override("panel", _overlay_box(Color("#12212af5"), Color("#7799a6"), 8))
-	_field_footer.add_child(_npc_help_panel)
+	_field_context_layer.add_child(_npc_help_panel)
 	var content := DungeonStyle.column(5)
 	_npc_help_panel.add_child(content)
 	_npc_help_text = DungeonStyle.label("", 14, DungeonStyle.PAPER, true)
@@ -591,7 +580,31 @@ func _accept_npc_help() -> void:
 
 
 func _fit_field_footer() -> void:
-	_field_footer.offset_top = _field_footer.offset_bottom - _field_footer.get_combined_minimum_size().y
+	_field_context_layer.offset_top = _field_context_layer.offset_bottom - _field_context_layer.get_combined_minimum_size().y
+
+
+func _bind_field_action(button: Button, activate: Callable) -> void:
+	button.button_down.connect(func() -> void:
+		_field_action_long = null
+		_field_action_held = button
+		_field_action_timer.start(0.55))
+	button.button_up.connect(func() -> void:
+		if _field_action_held == button:
+			_field_action_timer.stop()
+			_field_action_held = null)
+	button.pressed.connect(func() -> void:
+		if _field_action_long == button:
+			_field_action_long = null
+		else:
+			activate.call())
+
+
+func _show_field_action_hint() -> void:
+	if not is_instance_valid(_field_action_held) or not _field_action_held.is_visible_in_tree() \
+			or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+		return
+	_field_action_long = _field_action_held
+	_show_toast(_field_action_held.tooltip_text)
 
 
 func _show_toast(message: String) -> void:
@@ -636,6 +649,7 @@ func _restore_field_after_stats() -> void:
 	_refresh_walk_buttons()
 	_field_footer.visible = ready and not _inventory_panel.is_open()
 	_context.visible = ready and not _npc_help_panel.visible and (_door_actions.visible or _npc_join_button.visible)
+	_queue_save()
 
 
 static func _overlay_box(fill: Color, stroke: Color, padding: int) -> StyleBoxFlat:
@@ -650,6 +664,22 @@ static func _overlay_button(caption: String, height: int, font_size: int = 15, a
 	button.add_theme_stylebox_override("normal", _overlay_box(Color("#39281aef") if accent else Color("#10171bed"), Color("#b58d57") if accent else Color("#98764b"), 6))
 	button.add_theme_stylebox_override("hover", _overlay_box(Color("#473221"), DungeonStyle.GOLD, 6))
 	button.add_theme_stylebox_override("pressed", _overlay_box(Color("#573d26"), DungeonStyle.GOLD, 6))
+	return button
+
+
+
+static func _field_action_button(id: String, icon: Texture2D, caption: String, accent := false) -> Button:
+	var button := _overlay_button("", 48, 15, accent)
+	button.name = id
+	button.custom_minimum_size.x = 48
+	button.icon = icon
+	button.expand_icon = true
+	button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	button.add_theme_constant_override("icon_max_width", 29)
+	button.add_theme_color_override("icon_disabled_color", Color("#ffffff61"))
+	button.add_theme_stylebox_override("disabled", _overlay_box(Color("#12171bde"), Color("#665640"), 6))
+	button.tooltip_text = caption
+	button.accessibility_name = caption
 	return button
 
 
@@ -1006,7 +1036,7 @@ func _wait_turn() -> void:
 	if _escape_animating:
 		return
 	if _door_strike_pending or _turns == null or _preview_biome >= 0 or _menu.visible \
-			or (not _wait_button.is_visible_in_tree() and not _stop_button.is_visible_in_tree()):
+			or not _wait_button.is_visible_in_tree() or _stop_pointer_held:
 		return
 	_stop_rest()
 	_cancel_route()
@@ -1038,7 +1068,7 @@ func _open_knowledge_practice(studying: bool) -> void:
 		return
 	if studying and (_object_view.object == null or _object_view.object.kind not in [FieldObject.HOME_BOOKSHELF, FieldObject.HOME_DESK]):
 		return
-	if not studying and (not _meditate_button.is_visible_in_tree() or _stats_panel.visible or _inventory_panel.is_open()):
+	if not studying and (not _meditate_button.is_visible_in_tree() or _meditate_button.disabled or _stats_panel.visible or _inventory_panel.is_open()):
 		return
 	var world := _turns.world
 	if world.meditation_blocked():
@@ -1283,20 +1313,28 @@ func _cancel_route() -> void:
 func _refresh_walk_buttons() -> void:
 	var field_ready := _turns != null and _turns.phase == TurnSystem.Phase.PLAYER \
 		and not _stats_panel.visible and not _door_strike_pending and not _escape_animating
+	var expedition_ready := field_ready and _preview_biome < 0
 	var moving := _route_active or not _path.is_empty()
-	_stop_button.visible = field_ready and moving
-	_wait_button.visible = field_ready and _preview_biome < 0 and not moving
-	_step_slot.visible = _stop_button.visible or _wait_button.visible
-	_rest_button.visible = field_ready and _preview_biome < 0
-	_inventory_button.visible = _rest_button.visible
-	_meditate_button.visible = _rest_button.visible and not _turns.resting
+	_stop_button.disabled = not field_ready or not moving
+	_wait_button.disabled = not expedition_ready or moving or _stop_pointer_held
+	_rest_button.disabled = not expedition_ready
+	_inventory_button.disabled = not expedition_ready
+	_meditate_button.disabled = not expedition_ready or (_turns != null and _turns.resting)
+	var rest_icon := WAKE_ICON if _turns != null and _turns.resting else REST_ICON
+	if _rest_button.icon != rest_icon:
+		_rest_button.icon = rest_icon
+		_rest_button.tooltip_text = "Прервать отдых (R)" if rest_icon == WAKE_ICON else "Отдых · восстановить здоровье (R)"
+		_rest_button.accessibility_name = _rest_button.tooltip_text
 
 
 func _stop_button_pressed() -> void:
-	# The mobile touch also emits a synthetic mouse button. Do not let its
-	# release trigger Wait when that button reappears in the same position.
+	# Keep Wait disabled through release even when touch is mirrored as mouse
+	# input. The Stop slot also stays registered with the map's exclusion list.
 	_stop_pointer_held = true
 	_wait_button.disabled = true
+	_field_action_long = null
+	_field_action_held = _stop_button
+	_field_action_timer.start(0.55)
 	_stop_walking()
 
 
@@ -1310,11 +1348,14 @@ func _input(event: InputEvent) -> void:
 
 func _restore_wait_after_stop() -> void:
 	_stop_pointer_held = false
-	_wait_button.disabled = false
+	if _field_action_held == _stop_button:
+		_field_action_timer.stop()
+		_field_action_held = null
+	_refresh_walk_buttons()
 
 
 func _stop_walking() -> void:
-	if not _stop_button.is_visible_in_tree() or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or (not _route_active and _path.is_empty()):
 		return
 	_cancel_route()
 	if _route_active:
@@ -1877,7 +1918,6 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		_atlas_button.visible = world.global_map != null
 		_room_bar.visible = _preview_biome >= 0
 		_refresh_walk_buttons()
-		_rest_button.text = "Прервать" if _turns.resting else "Отдых"
 		if _preview_biome >= 0:
 			var current_type: int = world.map.room_at.get(player.cell, -1)
 			if current_type >= 0:
@@ -1905,7 +1945,7 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		_npc_join_button.visible = joins_battle and not _npc_help_panel.visible
 		_professor_button.visible = mentor and not crossing and not joins_battle
 		_professor_button.text = "В бой" if world.map.mentor_hostile else "Поговорить"
-		_door_actions.visible = (door != null or adjacent != null or crossing or (mentor and not joins_battle) or kit) and not _turns.resting
+		_door_actions.visible = ((door != null or adjacent != null or crossing or (mentor and not joins_battle) or kit) and not _turns.resting) or _npc_join_button.visible
 		_context.visible = (_door_actions.visible or joins_battle) and not _stats_panel.visible and not _npc_help_panel.visible
 		_field_footer.visible = not _stats_panel.visible and not _inventory_panel.is_open()
 		if crossing:

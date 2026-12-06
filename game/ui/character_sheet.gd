@@ -1,5 +1,5 @@
 extends Control
-## Read-only folio. All numbers come from the expedition's current PlayerState.
+## Expedition folio. All numbers and the quick-cast slot come from PlayerState.
 signal closed
 
 const PORTRAIT = preload("res://assets/ui/inventory/traveler.png")
@@ -7,6 +7,19 @@ const HALO = preload("res://assets/ui/inventory/hero_halo.png")
 const LEATHER = preload("res://assets/ui/inventory/leather-matte.webp")
 const BLUE := Color("#83b8fa")
 const GREEN := Color("#9fc394")
+const SPELL_TAB := 3
+const SPELL_CATEGORIES := [
+	["all", "Все"],
+	["attack", "Атака"],
+	["defense", "Защита"],
+	["support", "Поддержка"],
+]
+const TAB_GLYPHS: Array[Texture2D] = [
+	preload("res://assets/ui/inventory/glyphs/hood.svg"),
+	preload("res://assets/ui/inventory/glyphs/hand.svg"),
+	preload("res://assets/ui/inventory/glyphs/book.svg"),
+	preload("res://assets/ui/inventory/glyphs/relic.svg"),
+]
 const SKILLS := [
 	["strike", "Удар", "Точность физических атак"],
 	["block", "Блок", "Снижение физического урона"],
@@ -25,6 +38,11 @@ var _scroll: ScrollContainer
 var _body: VBoxContainer
 var _tab := 0
 var _expedition := ""
+var _spell_category := "all"
+var _spell_school := ""
+var _spell_category_buttons := {}
+var _spell_open_tiers := {}
+var _spell_results: VBoxContainer
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -88,17 +106,12 @@ func _ready() -> void:
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 4)
 	stack.add_child(_inset(tabs, 5, 12))
-	var glyphs: Array[Texture2D] = [
-		preload("res://assets/ui/inventory/glyphs/hood.svg"),
-		preload("res://assets/ui/inventory/glyphs/hand.svg"),
-		preload("res://assets/ui/inventory/glyphs/book.svg"),
-	]
-	for title: String in ["Путник", "Навыки", "Знания"]:
+	for title: String in ["Путник", "Навыки", "Знания", "Заклинания"]:
 		var button := DungeonStyle.button(title, 44, 15)
-		button.name = ["OverviewTab", "SkillsTab", "KnowledgeTab"][_tab_buttons.size()]
+		button.name = ["OverviewTab", "SkillsTab", "KnowledgeTab", "SpellbookTab"][_tab_buttons.size()]
 		button.size_flags_horizontal = SIZE_EXPAND_FILL
 		button.toggle_mode = true
-		button.icon = glyphs[_tab_buttons.size()]
+		button.tooltip_text = title
 		button.expand_icon = true
 		button.add_theme_constant_override("icon_max_width", 18)
 		button.add_theme_constant_override("h_separation", 6)
@@ -127,12 +140,20 @@ func _fit() -> void:
 	_portrait.visible = size.y >= 470.0
 	frame.offset_top = 10
 	frame.offset_bottom = -10
+	# All four destinations stay on one row in portrait without clipping the longest label.
+	var wide_tabs := size.x >= 490.0
+	for i in range(_tab_buttons.size()):
+		_tab_buttons[i].icon = TAB_GLYPHS[i] if wide_tabs else null
+		_tab_buttons[i].add_theme_font_size_override("font_size", 15 if wide_tabs else (12 if size.x < 370.0 else 13))
 
-func present(player: PlayerState, expedition: String) -> void:
+func present(player: PlayerState, expedition: String, opening_tab := 0) -> void:
 	_player = player
 	_expedition = expedition
+	_spell_category = "all"
+	_spell_school = ""
+	_spell_open_tiers.clear()
 	show()
-	_switch(0)
+	_switch(clampi(opening_tab, 0, SPELL_TAB))
 
 func dismiss() -> void:
 	if not visible:
@@ -161,6 +182,7 @@ func reload() -> void:
 		0: _overview()
 		1: _skills()
 		2: _knowledge()
+		SPELL_TAB: _spellbook()
 
 func _overview() -> void:
 	var p := _player
@@ -219,6 +241,199 @@ func _knowledge() -> void:
 		_note(card, "+1 концентрация через %d ходов на карте." % book.concentration_wait())
 	_note(card, "В безопасном месте ману восстанавливает медитация. Учебный стол снимает блокировку и развивает мастерство.")
 
+func _spellbook() -> void:
+	var specs := Knowledge.spell_specs()
+	var categories := {}
+	var schools := {}
+	for spec in specs:
+		categories[spec["category"]] = true
+		for field: String in ["cost", "requires"]:
+			var values: Dictionary = spec[field]
+			for school: String in values:
+				if Knowledge.SCHOOLS.has(school):
+					schools[school] = true
+	if not categories.has(_spell_category):
+		_spell_category = "all"
+	if not schools.has(_spell_school):
+		_spell_school = ""
+
+	var filter := _card("Книга заклинаний")
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 5)
+	filter.add_child(row)
+	_spell_category_buttons.clear()
+	for category: Array in SPELL_CATEGORIES:
+		var id: String = category[0]
+		if id != "all" and not categories.has(id):
+			continue
+		var button := DungeonStyle.button(category[1], 40, 13)
+		button.name = "SpellFilter_" + id
+		button.size_flags_horizontal = SIZE_EXPAND_FILL
+		button.toggle_mode = true
+		button.set_pressed_no_signal(_spell_category == id)
+		button.pressed.connect(_set_spell_category.bind(id))
+		row.add_child(button)
+		_spell_category_buttons[id] = button
+	var school_filter := OptionButton.new()
+	school_filter.name = "SpellSchoolFilter"
+	school_filter.custom_minimum_size.y = 40
+	school_filter.add_theme_font_size_override("font_size", 14)
+	school_filter.add_item("Все школы")
+	school_filter.set_item_metadata(0, "")
+	for school: String in Knowledge.SCHOOLS:
+		if not schools.has(school):
+			continue
+		var idx := school_filter.item_count
+		school_filter.add_item(Knowledge.SCHOOLS[school][0])
+		school_filter.set_item_metadata(idx, school)
+		if _spell_school == school:
+			school_filter.select(idx)
+	school_filter.item_selected.connect(func(index: int) -> void:
+		_spell_school = str(school_filter.get_item_metadata(index))
+		_rebuild_spell_results()
+	)
+	filter.add_child(school_filter)
+	_note(filter, "Ранг ниже рекомендации усложняет пример, но не закрывает заклинание.")
+
+	_spell_results = DungeonStyle.column(9)
+	_spell_results.name = "SpellbookResults"
+	_body.add_child(_spell_results)
+	_rebuild_spell_results()
+
+func _set_spell_category(id: String) -> void:
+	_spell_category = id
+	for key: String in _spell_category_buttons:
+		(_spell_category_buttons[key] as Button).set_pressed_no_signal(key == id)
+	_rebuild_spell_results()
+
+func _rebuild_spell_results() -> void:
+	for node in _spell_results.get_children():
+		_spell_results.remove_child(node)
+		node.queue_free()
+	var families := {}
+	for spec in Knowledge.spell_specs():
+		var cost: Dictionary = spec["cost"]
+		var required: Dictionary = spec["requires"]
+		if _spell_category != "all" and spec["category"] != _spell_category:
+			continue
+		if not _spell_school.is_empty() and not cost.has(_spell_school) and not required.has(_spell_school):
+			continue
+		var id: String = spec["id"]
+		if not families.has(id):
+			families[id] = []
+		(families[id] as Array).append(spec)
+	for id: String in families:
+		_spell_family(id, families[id])
+	if families.is_empty():
+		_note(_spell_results, "Нет заклинаний с такими фильтрами.")
+
+func _spell_family(id: String, tiers: Array) -> void:
+	tiers.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["tier"]) < int(b["tier"]))
+	var first: Dictionary = tiers[0]
+	var category: String = first["category"]
+	var tint := Color("#83b8fa") if category == "attack" else DungeonStyle.GOLD
+	if category == "defense":
+		tint = GREEN
+	var card := _card(first["name"], tint, _spell_results)
+	card.get_parent().name = "SpellFamily_" + id
+	var category_label := category
+	for entry: Array in SPELL_CATEGORIES:
+		if category == entry[0]:
+			category_label = entry[1]
+			break
+	var target: String = first["target"]
+	var aim := "Одна цель"
+	match target:
+		"any": aim = "Любая живая цель"
+		"enemies": aim = "Урон по площади"
+	_note(card, "%s · %s" % [category_label, aim])
+	_note(card, first["description"])
+	var book := _player.knowledge
+	var current := int(_spell_open_tiers.get(id, book.quick_spell_tier if book.quick_spell_id == id else first["tier"]))
+	var active: Dictionary = first
+	for spec: Dictionary in tiers:
+		if int(spec["tier"]) == current:
+			active = spec
+			break
+	if tiers.size() > 1:
+		var selector := HBoxContainer.new()
+		selector.add_theme_constant_override("separation", 5)
+		card.add_child(selector)
+		for spec: Dictionary in tiers:
+			var step := int(spec["tier"])
+			var token := _tier_label(step)
+			var button := DungeonStyle.button(token, 38, 13)
+			button.name = "SpellTierTab_%s_%d" % [id, step]
+			button.size_flags_horizontal = SIZE_EXPAND_FILL
+			button.tooltip_text = "Ступень %d" % step
+			if book.quick_spell_id == id and book.quick_spell_tier == step:
+				button.text += "  ✓"
+				button.tooltip_text += " (быстрый слот)"
+			button.toggle_mode = true
+			button.set_pressed_no_signal(step == int(active["tier"]))
+			button.pressed.connect(_open_spell_tier.bind(id, step))
+			selector.add_child(button)
+	_spell_tier(card, id, active, tint)
+
+func _open_spell_tier(id: String, tier: int) -> void:
+	_spell_open_tiers[id] = tier
+	_rebuild_spell_results()
+
+static func _tier_label(tier: int) -> String:
+	var roman := ["I", "II", "III", "IV", "V"]
+	return roman[tier - 1] if tier > 0 and tier <= roman.size() else str(tier)
+
+func _spell_tier(card: VBoxContainer, id: String, spec: Dictionary, tint: Color) -> void:
+	var panel := PanelContainer.new()
+	panel.name = "SpellTier_%s_%d" % [id, int(spec["tier"])]
+	panel.add_theme_stylebox_override("panel", DungeonStyle.box(Color("#1a1b24"), Color("#443a36"), 7))
+	card.add_child(panel)
+	var tier := DungeonStyle.column(3)
+	panel.add_child(tier)
+	var bounds: Vector2 = spec["bounds"]
+	var effect := "лечение" if id == "heal" else "урон"
+	var headline := DungeonStyle.label("Ступень %d   ·   %s %d–%d" % [int(spec["tier"]), effect,
+		roundi(bounds.x), roundi(bounds.y)], 14, tint, true)
+	headline.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	tier.add_child(headline)
+	var book := _player.knowledge
+	var cost: Dictionary = spec["cost"]
+	var requirements: Dictionary = spec["requires"]
+	for school: String in Knowledge.SCHOOLS:
+		if cost.has(school):
+			var amount := int(cost[school])
+			var stocked := book.energy(school, _player.intellect)
+			var details := Knowledge.SCHOOLS[school][1] as String
+			_spell_detail(tier, "%s: цена %d · запас %d" % [details, amount, stocked],
+				DungeonStyle.PAPER if stocked >= amount else Color("#ed9c83"))
+		if requirements.has(school):
+			var actual := book.rank(school)
+			var expected := int(requirements[school])
+			var detail := "%s: ранг %d / %d рекомендовано" % [Knowledge.SCHOOLS[school][0], actual, expected]
+			if actual < expected:
+				detail += " · сложнее"
+			_spell_detail(tier, detail, DungeonStyle.MUTED if actual >= expected else DungeonStyle.GOLD)
+	if not book.afford(cost, _player.intellect):
+		_spell_detail(tier, "Не хватает маны для этой ступени.", Color("#ed9c83"))
+	var step := int(spec["tier"])
+	var selected := book.quick_spell_id == id and book.quick_spell_tier == step
+	var quick := DungeonStyle.button("✓ В быстром слоте" if selected else "В быстрый слот", 40, 13)
+	quick.name = "SpellQuick_%s_%d" % [id, step]
+	quick.toggle_mode = true
+	quick.set_pressed_no_signal(selected)
+	quick.tooltip_text = "Выбрать для каста одним нажатием в бою"
+	quick.pressed.connect(_set_quick_spell.bind(id, step))
+	tier.add_child(quick)
+
+func _set_quick_spell(id: String, tier: int) -> void:
+	_player.knowledge.set_quick_spell(id, tier)
+	_rebuild_spell_results()
+
+func _spell_detail(host: VBoxContainer, text: String, tint: Color) -> void:
+	var label := DungeonStyle.label(text, 13, tint)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	host.add_child(label)
+
 func _mana_meter(host: VBoxContainer, node_name: String) -> void:
 	var book := _player.knowledge
 	var school := Knowledge.MATH
@@ -233,12 +448,12 @@ func _mana_meter(host: VBoxContainer, node_name: String) -> void:
 	if total > cap:
 		_note(host, "Заблокировано %d ед. Учёба возвращает доступ к запасу." % (total - cap))
 
-func _card(title: String, tint: Color = DungeonStyle.GOLD) -> VBoxContainer:
+func _card(title: String, tint: Color = DungeonStyle.GOLD, parent: VBoxContainer = null) -> VBoxContainer:
 	var panel := PanelContainer.new()
 	var edge := DungeonStyle.box(Color("#232128"), Color("#624c39"), 9)
 	edge.set_corner_radius_all(6)
 	panel.add_theme_stylebox_override("panel", edge)
-	_body.add_child(panel)
+	(_body if parent == null else parent).add_child(panel)
 	var card := DungeonStyle.column(5)
 	panel.add_child(card)
 	card.add_child(DungeonStyle.label(title, 19, tint, true))

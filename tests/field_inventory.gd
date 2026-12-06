@@ -44,10 +44,27 @@ func _run() -> void:
 		and is_equal_approx(wait_rect.end.y, root.get_visible_rect().end.y - 14),
 		"Wait, Rest and Backpack share one bottom-aligned touch row")
 
+	# A held pictogram explains itself without spending the field action.
+	var pointer := InputEventMouseButton.new()
+	pointer.button_index = MOUSE_BUTTON_LEFT
+	pointer.position = wait_rect.get_center()
+	pointer.pressed = true
+	root.push_input(pointer, true)
+	await create_timer(0.60).timeout
+	pointer.pressed = false
+	root.push_input(pointer, true)
+	_check(game._turns.turn_count == 0 and "пропустить ход (Пробел)" in game._toast_label.text,
+		"A hold explains Wait without passing a turn or leaking input")
+
 	# Stage a real accessible pickup, then use the same controls as the setting.
 	world.map.medkits[location] = true
 	game._refresh()
 	_check(game._kit_pickup_button.is_visible_in_tree(), "Adjacent medkit can be collected even at full health")
+	await process_frame
+	await process_frame
+	_check(wait_rect.is_equal_approx(game._wait_button.get_global_rect())
+		and bag_rect.is_equal_approx(game._inventory_button.get_global_rect()),
+		"Context actions do not move the fixed dock")
 	root.size = Vector2i(320, 700)
 	await process_frame
 	await process_frame
@@ -55,9 +72,9 @@ func _run() -> void:
 	var context_rect: Rect2 = game._door_actions.get_global_rect()
 	var pickup_rect: Rect2 = game._kit_pickup_button.get_global_rect()
 	_check(context_rect.end.x <= root.get_visible_rect().end.x and context_rect.position.x >= 0.0
-		and pickup_rect.size.y >= 48.0 and is_equal_approx(context_rect.end.y, root.get_visible_rect().end.y - 14)
+		and pickup_rect.size.y >= 48.0 and context_rect.end.y < game._inventory_button.get_global_rect().position.y
 		and not context_rect.intersects(game._inventory_button.get_global_rect()),
-		"Narrow HUD keeps both medkit actions reachable without covering the backpack")
+		"Narrow HUD keeps both medkit actions reachable above the dock")
 	root.size = Vector2i(444, 888)
 	await process_frame
 	game._kit_pickup_button.pressed.emit()

@@ -969,6 +969,60 @@ func _damage_slot(slot: int, amount: int) -> int:
 	return applied
 
 
+func healing_targets() -> Array[Dictionary]:
+	var rows: Array[Dictionary] = []
+	if player_hp > 0:
+		rows.append({"slot": PLAYER_SLOT, "title": "Путник (вы)", "hp": player_hp,
+			"cap": maxi(1, player_hp_max - wound_hp), "side": "self"})
+	for index in range(friendly_actors.size()):
+		var ally := friendly_actors[index]
+		if ally.hp > 0:
+			var slot := BattleInitiative.friendly_slot(index)
+			rows.append({"slot": slot, "title": _npc_title(slot), "hp": ally.hp, "cap": ally.max_hp, "side": "ally"})
+	for slot in range(opponents.size()):
+		var hp := hp_at(slot)
+		if hp > 0:
+			rows.append({"slot": slot, "title": "%s %d" % [_npc_title(slot), slot + 1] if is_group() else _npc_title(slot),
+				"hp": hp, "cap": opponents[slot].max_hp, "side": "enemy"})
+	return rows
+
+func _apply_player_healing(slot: int, power: int, notes: Array[String]) -> void:
+	var amount := 0
+	if _can_heal_target(slot):
+		if slot == PLAYER_SLOT:
+			amount = clampi(maxi(1, player_hp_max - wound_hp) - player_hp, 0, power)
+			player_hp += amount
+		elif slot >= 0:
+			amount = clampi(opponents[slot].max_hp - hp_at(slot), 0, power)
+			_set_enemy_hp(slot, hp_at(slot) + amount)
+		else:
+			var ally := friendly_actors[BattleInitiative.friendly_index(slot)]
+			amount = clampi(ally.max_hp - ally.hp, 0, power)
+			ally.hp += amount
+	_emit_player_healing(slot, amount, notes)
+
+func _apply_starfall(power: int, notes: Array[String]) -> void:
+	var impacts: Array[Dictionary] = []
+	var original := _active_slot
+	for slot in range(opponents.size()):
+		if hp_at(slot) <= 0:
+			continue
+		_load_slot(slot)
+		var damage := _damage_slot(slot, power)
+		var heavy := _resolved_impact
+		var interrupted := professor_charged and damage > 0
+		var shatter := heavy and enemy_state.profile.shatters_on_spell()
+		if interrupted:
+			professor_charged = false
+			professor_guarding = false
+		if interrupted or (shatter and not _shield_only_kind(enemy_state)):
+			_reassembling = shatter and professor_hp > 0
+		impacts.append({"slot": slot, "damage": damage, "hp": professor_hp, "powerful": heavy,
+			"shatter": shatter, "target_alive": professor_hp > 0, "interrupted": interrupted})
+	_load_slot(original)
+	_emit_starfall(impacts, notes)
+
+
 func _same_side_target(source: int) -> int:
 	if source >= 0:
 		for slot in range(opponents.size()):

@@ -85,7 +85,16 @@ var _left: Dictionary
 var _right: Dictionary
 var _buttons: Dictionary = {}
 var _action_grid: GridContainer
-var _spell_picker: OptionButton
+var _spell_menu: PopupMenu
+var _heal_menu: PopupMenu
+var _spell_more: Button
+var _spell_rows: Array[Dictionary] = []
+var _heal_rows: Array[Dictionary] = []
+var _knowledge_fx: KnowledgeSpellFX
+var _meteor_queue: Array[Dictionary] = []
+
+const HEAL_TINT := Color("#9df8b0")
+const METEOR_TINT := Color("#ffc18a")
 var _question_box: VBoxContainer
 var _question: Label
 var _answer: LineEdit
@@ -253,18 +262,14 @@ func _ready() -> void:
 	_add_action(ProfessorDuel.Action.CAST, "Исчисление", "Математическое заклинание · задача", Color("#6096bb"))
 	_add_action(ProfessorDuel.Action.REST, "Вдох", "Потратить ход и вернуть выносливость", Color("#a48a56"))
 
-	_spell_picker = OptionButton.new()
-	_spell_picker.add_theme_font_size_override("font_size", 15)
-	_spell_picker.custom_minimum_size.y = 36
-	_spell_picker.tooltip_text = "Уровень заклинания. Каст выше мастерства усложняет задачу."
-	for spec: Dictionary in Knowledge.FORCE:
-		_spell_picker.add_item("Силовой удар %d · −%d маны · школа %d" % [
-			spec["tier"], spec["cost"][Knowledge.MATH], spec["requires"][Knowledge.MATH]])
-	_spell_picker.item_selected.connect(func(index: int) -> void:
-		if _duel != null:
-			_duel.select_spell(index + 1)
-			_update())
-	controls.add_child(_spell_picker)
+	_spell_menu = PopupMenu.new()
+	_spell_menu.name = "QuickSpellMenu"
+	_spell_menu.id_pressed.connect(_select_quick_spell)
+	add_child(_spell_menu)
+	_heal_menu = PopupMenu.new()
+	_heal_menu.name = "HealingTargets"
+	_heal_menu.id_pressed.connect(_confirm_healing_target)
+	add_child(_heal_menu)
 
 	_question_box = DungeonStyle.column(5)
 	controls.add_child(_question_box)
@@ -371,6 +376,12 @@ func _build_stage() -> void:
 		_scene.add_child(marker)
 		marker.hide()
 		_stack_markers.append(marker)
+	_knowledge_fx = KnowledgeSpellFX.new()
+	_knowledge_fx.name = "KnowledgeSpellFX"
+	_knowledge_fx.z_index = 12
+	_scene.add_child(_knowledge_fx)
+	_knowledge_fx.meteor_impact.connect(_on_meteor_impact)
+
 	_combat_fx = ProfessorArenaFX.new()
 	_combat_fx.z_index = 10
 	_scene.add_child(_combat_fx)
@@ -821,8 +832,91 @@ func _add_action(action: int, title: String, hint: String, accent: Color) -> voi
 	button.tooltip_text = hint
 	button.size_flags_horizontal = SIZE_EXPAND_FILL
 	button.pressed.connect(_action.bind(action))
-	_action_grid.add_child(button)
+	if action == ProfessorDuel.Action.CAST:
+		var hand := HBoxContainer.new()
+		hand.size_flags_horizontal = SIZE_EXPAND_FILL
+		hand.add_theme_constant_override("separation", 3)
+		_action_grid.add_child(hand)
+		button.name = "QuickCast"
+		button.clip_text = true
+		hand.add_child(button)
+		_spell_more = _button("▾", accent)
+		_spell_more.name = "ChooseSpell"
+		_spell_more.custom_minimum_size.x = 40
+		_spell_more.tooltip_text = "Выбрать заклинание · текущий ход не останавливается"
+		_spell_more.pressed.connect(_show_quick_spell_menu)
+		hand.add_child(_spell_more)
+	else:
+		_action_grid.add_child(button)
 	_buttons[action] = button
+
+
+func _active_choice() -> bool:
+	return _duel != null and not _playing and _inventory_remaining_ms < 0 and _duel.phase == ProfessorDuel.Phase.CHOOSE
+
+
+func _show_quick_spell_menu() -> void:
+	if not _active_choice():
+		return
+	_spell_menu.clear()
+	_spell_rows.clear()
+	var categories := {"attack": "Атака", "defense": "Защита", "support": "Поддержка"}
+	for category: String in categories:
+		var added := false
+		for spec: Dictionary in Knowledge.spell_specs():
+			if spec["category"] != category:
+				continue
+			if not added:
+				_spell_menu.add_separator(categories[category])
+				added = true
+			var id := _spell_rows.size()
+			_spell_rows.append(spec)
+			var cost := int(spec["cost"].get(Knowledge.MATH, 0))
+			var rank := int(spec["requires"].get(Knowledge.MATH, 1))
+			var selected: bool = _duel.spell_family == spec["id"] and _duel.spell_tier == int(spec["tier"])
+			var title := "%s%s · %d маны" % ["• " if selected else "", Knowledge.spell_title(spec), cost]
+			_spell_menu.add_item(title, id)
+			var index := _spell_menu.item_count - 1
+			_spell_menu.set_item_tooltip(index, "Рекомендуемый ранг Математики: %d. Ваш ранг: %d." % [rank, _duel.player_school_rank(Knowledge.MATH)])
+			_spell_menu.set_item_disabled(index, not _duel.spell_can_prepare(spec["id"], spec["tier"]))
+	_open_combat_popup(_spell_menu, _spell_more, 352)
+
+
+func _select_quick_spell(index: int) -> void:
+	if not _active_choice() or index < 0 or index >= _spell_rows.size():
+		return
+	var spec := _spell_rows[index]
+	_duel.select_spell_family(spec["id"], spec["tier"], true)
+	_update()
+
+
+func _choose_healing_target() -> void:
+	_heal_rows = _duel.healing_targets()
+	_heal_menu.clear()
+	_heal_menu.add_separator("Зелёный виток · выбери цель")
+	var sides := {"self": "Вы", "ally": "Союзник", "enemy": "Враг"}
+	for i in range(_heal_rows.size()):
+		var target := _heal_rows[i]
+		var health := "%d/%d" % [target["hp"], target["cap"]]
+		_heal_menu.add_item("%s · %s · %s" % [sides[target["side"]], target["title"], health], i)
+	_open_combat_popup(_heal_menu, _buttons[ProfessorDuel.Action.CAST] as Control, mini(_heal_rows.size() * 31 + 34, 400))
+
+
+func _open_combat_popup(menu: PopupMenu, button: Control, height: int) -> void:
+	var position := Vector2i(button.get_screen_position())
+	var window_width := get_viewport().get_window().size.x
+	var width := mini(314, maxi(200, window_width - 12))
+	position.x = clampi(position.x, 6, maxi(6, window_width - width - 6))
+	position.y = maxi(4, position.y - height)
+	menu.max_size = Vector2i(width, height)
+	menu.popup(Rect2i(position, Vector2i(width, height)))
+
+
+func _confirm_healing_target(index: int) -> void:
+	if not _active_choice() or index < 0 or index >= _heal_rows.size():
+		return
+	if _duel.select_healing_target(int(_heal_rows[index]["slot"])):
+		_commit_action(ProfessorDuel.Action.CAST)
 
 
 static func _panel(fill: Color, border: Color, padding: int) -> StyleBoxFlat:
@@ -1087,9 +1181,17 @@ func _update() -> void:
 	_combat_backpack.disabled = not choosing or not _duel.can_open_combat_inventory()
 	for action: int in _buttons:
 		_buttons[action].disabled = _playing or not _duel.can_choose(action)
-	(_buttons[ProfessorDuel.Action.CAST] as Button).text = "Без заряда" if _duel.player_calc < ProfessorDuel.FORCE_COST else "Каст · −%d" % _duel.cast_cost()
-	_spell_picker.visible = choosing
-	_spell_picker.select(_duel.spell_tier - 1)
+	var cast := _buttons[ProfessorDuel.Action.CAST] as Button
+	var spec := _duel.selected_spell()
+	cast.text = "%s · %d" % [Knowledge.spell_title(spec), _duel.cast_cost()]
+	cast.tooltip_text = "%s  Ранг школы: %d." % [spec["description"], spec["requires"].get(Knowledge.MATH, 1)]
+	if _duel.spell_family == "force" and _duel.player_calc < ProfessorDuel.FORCE_COST:
+		cast.text = "Без заряда"
+	cast.disabled = not choosing or not _duel.spell_can_prepare(_duel.spell_family, _duel.spell_tier)
+	_spell_more.disabled = not choosing
+	if not choosing:
+		_spell_menu.hide()
+		_heal_menu.hide()
 	_question_box.visible = composing
 	_clock_row.visible = (choosing or composing) and (not _playing or _clock_row.visible)
 	_clock_split.visible = reacting
@@ -1212,7 +1314,7 @@ func _status_text() -> String:
 		ProfessorDuel.Phase.DEFEAT:
 			return "ПУТНИК ПАЛ" if _skeleton_mode or _duel is HostileResidentDuel else "Профессор остановил бой"
 		ProfessorDuel.Phase.REACTION: return "ОТРАЖЕНИЕ"
-		ProfessorDuel.Phase.QUESTION: return "ИСЧИСЛЕНИЕ"
+		ProfessorDuel.Phase.QUESTION: return "ИСЧИСЛЕНИЕ" if _duel.spell_family == "force" else Knowledge.spell_title(_duel.selected_spell()).to_upper()
 	return "ВАШ ХОД"
 
 
@@ -1249,6 +1351,16 @@ func confirm_combat_medkit() -> bool:
 
 
 func _action(action: int) -> void:
+	if action == ProfessorDuel.Action.CAST and _active_choice() and _duel.spell_family == "heal":
+		if _deadline_ms >= 0 and Time.get_ticks_msec() >= _deadline_ms:
+			_expire_turn()
+		elif _duel.spell_can_prepare(_duel.spell_family, _duel.spell_tier):
+			_choose_healing_target()
+		return
+	_commit_action(action)
+
+
+func _commit_action(action: int) -> void:
 	if _duel == null or _playing or _inventory_remaining_ms >= 0:
 		return
 	if _duel.phase == ProfessorDuel.Phase.CHOOSE and _deadline_ms >= 0 and Time.get_ticks_msec() >= _deadline_ms:
@@ -1361,13 +1473,16 @@ func _process(delta: float) -> void:
 	elif not _playing and _duel.phase == ProfessorDuel.Phase.QUESTION and _question_action == ProfessorDuel.Action.CAST:
 		var age := float(now - _cast_camera_started_at) * 0.001
 		var grow := smoothstep(0.0, 0.29, age)
-		_projectile.gather(_hero.palm_origin(), 0.30 + 0.70 * grow)
-		_focus(_hero_contact(), 0.77 * grow)
-		if _skeleton_mode:
-			if not _is_group():
-				_skeleton.modulate.a = 1.0 - grow
+		if _duel.spell_family == "force":
+			_projectile.gather(_hero.palm_origin(), 0.30 + 0.70 * grow)
+			_focus(_hero_contact(), 0.77 * grow)
+			if _skeleton_mode:
+				if not _is_group():
+					_skeleton.modulate.a = 1.0 - grow
+			else:
+				_professor.modulate.a = 1.0 - grow
 		else:
-			_professor.modulate.a = 1.0 - grow
+			_focus(_hero_contact(), 0.26 * grow)
 	if _skeleton_mode and _playing and _enemy_book_event.get("kind") == "ram":
 		var runner := _professor_contact() - Vector2(_skeleton.book_displacement(), 0.0)
 		var defender := BattleInitiative.friendly_index(int(_enemy_book_event.get("target_slot", -1)))
@@ -1455,6 +1570,10 @@ func _present_exchange() -> void:
 					await _play_npc_spell(entry)
 				else:
 					await _play_spell(entry)
+			"green_whorl":
+				await _play_green_whorl(entry)
+			"starfall":
+				await _play_starfall(entry)
 			"fizzle":
 				await _play_fizzle()
 			"medkit":
@@ -2273,6 +2392,113 @@ func _launch(actor: String) -> Vector2:
 	return _professor.release_origin()
 
 
+func _spell_feet(slot: int) -> Vector2:
+	if slot == BattleInitiative.PLAYER:
+		return _hero.position + _hero.size * Vector2(0.5, 0.96)
+	var index := BattleInitiative.friendly_index(slot)
+	if index >= 0 and index < _friendly_rigs.size():
+		var ally := _friendly_rigs[index]
+		return ally.position + ally.size * Vector2(0.5, 0.97)
+	var target: Control = _rigs[slot] if _skeleton_mode else _professor
+	return target.position + target.size * Vector2(0.55, 0.97)
+
+
+func _spell_subtitle(caption: String) -> void:
+	_hud_phase = caption
+	_status.text = caption
+
+
+func _play_green_whorl(entry: Dictionary) -> void:
+	var slot := int(entry.get("target_slot", BattleInitiative.PLAYER))
+	var amount := int(entry.get("amount", 0))
+	var point := _spell_feet(slot)
+	var local_scale := clampf(_stage.size.x / 390.0, 0.80, 1.45)
+	_spell_subtitle("ЗЕЛЁНЫЙ ВИТОК")
+	var title := "Путник" if slot == BattleInitiative.PLAYER else (
+		_foe_name(slot) if slot >= 0 else (_duel as ShieldSkeletonDuel).friendly_actors[BattleInitiative.friendly_index(slot)].title)
+	_result.text = "%s · +%d здоровья" % [title, amount] if amount > 0 else "%s · здоровье полное" % title
+	_projectile.clear()
+	if _is_group():
+		_set_crowd_focus(slot if slot >= 0 else -1, BattleInitiative.friendly_index(slot))
+	_hero.play_pose(&"cast", 0.45)
+	_focus(point - Vector2(0, 45) * local_scale, 0.49)
+	_knowledge_fx.heal(point, local_scale)
+	await get_tree().create_timer(0.27).timeout
+	if not _playing:
+		return
+	_kick(Vector2.UP, 0.23)
+	var floating := point - Vector2(0, 47) * local_scale
+	_float_feedback("+%d здоровья" % amount if amount > 0 else "Здоровье полное", _stage_uv(floating).x, HEAL_TINT, floating)
+	if slot == BattleInitiative.PLAYER:
+		_set_meter(_left["hp"], int(entry["player_hp"]), _duel.player_hp_max, _duel.player_hp_max - _duel.wound_hp)
+	elif slot >= 0:
+		if _is_group():
+			var health: Array = entry.get("enemy_hp", [])
+			if slot < health.size():
+				_slot_hp[slot] = int(health[slot])
+				_show_slot(slot)
+				_refresh_targets()
+		else:
+			_set_meter(_right["hp"], int(entry["professor_hp"]), _duel.professor_hp_max)
+	else:
+		var index := BattleInitiative.friendly_index(slot)
+		var values: Array = entry.get("friendly_hp", [])
+		if index >= 0 and index < values.size():
+			_friendly_hp[index] = int(values[index])
+			_refresh_friendly_badges()
+	await get_tree().create_timer(KnowledgeSpellFX.HEAL_SECONDS - 0.27).timeout
+
+
+func _play_starfall(entry: Dictionary) -> void:
+	_spell_subtitle("ЗВЕЗДОПАД")
+	_projectile.clear()
+	_meteor_queue.clear()
+	var points: Array[Vector2] = []
+	for impact: Dictionary in entry.get("impacts", []):
+		var slot := int(impact["slot"])
+		if slot >= 0 and (not _skeleton_mode or slot < _rigs.size()):
+			_meteor_queue.append(impact)
+			points.append(_spell_feet(slot))
+	if points.is_empty():
+		return
+	_result.text = "Целей: %d. Союзники вне удара." % points.size()
+	_hero.play_pose(&"cast", 0.45)
+	_set_crowd_focus()
+	_focus(_stage.size * 0.5, 0.02)
+	_knowledge_fx.meteor(points, clampf(_stage.size.x / 390.0, 0.76, 1.40))
+	await get_tree().create_timer(KnowledgeSpellFX.METEOR_SECONDS + 0.06).timeout
+	_meteor_queue.clear()
+
+
+func _on_meteor_impact(index: int, point: Vector2) -> void:
+	if not _playing or index < 0 or index >= _meteor_queue.size():
+		return
+	var impact := _meteor_queue[index]
+	var slot := int(impact["slot"])
+	var amount := int(impact["damage"])
+	var alive := bool(impact["target_alive"])
+	var heavy := bool(impact["powerful"])
+	var interrupted := bool(impact["interrupted"])
+	# Staggered impacts update the individual bars and poses, not one shared hit.
+	if _is_group():
+		_slot_hp[slot] = int(impact["hp"])
+		if interrupted:
+			_slot_charge[slot] = false
+			_slot_guard[slot] = false
+		_show_slot(slot)
+		_refresh_targets()
+	else:
+		_set_meter(_right["hp"], int(impact["hp"]), _duel.professor_hp_max)
+	if _skeleton_mode:
+		_foe_reaction(slot, Vector2(1.0, 0.25), impact)
+	else:
+		_professor.play(&"heavy_hurt" if heavy else &"hurt")
+	var floating := point - Vector2(0, 38)
+	_float_feedback("−%d" % amount, _stage_uv(floating).x, METEOR_TINT, floating)
+	if index == 0 or index == _meteor_queue.size() - 1 or index % 4 == 0:
+		_kick(Vector2(0.58, 0.81), 0.93 if heavy or not alive else 0.67)
+
+
 func _play_fizzle() -> void:
 	_hero.play_pose(&"rest", 0.40)
 	_projectile.clear()
@@ -2522,6 +2748,8 @@ func _reset_visuals() -> void:
 	_camera_offset = Vector2.ZERO
 	_vision.hide()
 	_wound_flash.clear()
+	_knowledge_fx.clear()
+	_meteor_queue.clear()
 	_accents.clear()
 	_projectile.clear()
 	_incoming.clear()

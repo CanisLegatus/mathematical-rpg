@@ -108,15 +108,20 @@ func _run() -> void:
 	await process_frame
 	await process_frame
 	var stop: Button = _game._stop_button
-	_check(not stop.is_visible_in_tree() and _game._wait_button.is_visible_in_tree(),
-		"Idle explorer keeps the ordinary Wait control")
+	var idle_stop_rect := stop.get_global_rect()
+	var idle_wait_rect: Rect2 = _game._wait_button.get_global_rect()
+	_check(stop.is_visible_in_tree() and stop.disabled and stop.icon != null
+		and _game._wait_button.is_visible_in_tree() and not _game._wait_button.disabled,
+		"Idle explorer keeps Wait enabled and the independent Stop icon dimmed")
 	_game._route_to(GOAL)
 	_game._advance_route(_game._segment_duration / 2.0)
 	var halfway: Vector2 = _game._dungeon_view.hero_visual_position()
 	var committed: Vector2 = _game._dungeon_view._tile_position(START + Vector2i.RIGHT)
-	_check(stop.is_visible_in_tree() and not _game._wait_button.is_visible_in_tree()
+	_check(stop.is_visible_in_tree() and not stop.disabled and _game._wait_button.is_visible_in_tree()
+		and _game._wait_button.disabled and stop.get_global_rect().is_equal_approx(idle_stop_rect)
+		and _game._wait_button.get_global_rect().is_equal_approx(idle_wait_rect)
 		and stop in _game._dungeon_view.pointer_exclusions and not halfway.is_equal_approx(committed),
-		"Stop replaces Wait during active movement and captures input from the map")
+		"Stop enables in its fixed slot during movement and captures input from the map")
 	_game._pending_manual = Vector2i.LEFT
 	var stop_pos: Vector2 = stop.get_global_transform_with_canvas() * (stop.size * 0.5)
 	_click_stop(stop_pos, true)
@@ -127,7 +132,7 @@ func _run() -> void:
 	_game._advance_route(4.0)
 	_check(_world.player.cell == START + Vector2i.RIGHT and _game._turns.turn_count == 1
 		and _game._turns.phase == TurnSystem.Phase.PLAYER,
-		"Releasing over the restored Wait button neither spends a turn nor sends a map tap")
+		"Releasing over the now disabled Stop icon neither spends a turn nor sends a map tap")
 	_game._route_to(START)
 	_game._advance_route(4.0)
 	_check(_world.player.cell == START and _game._turns.turn_count == 2,

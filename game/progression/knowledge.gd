@@ -13,6 +13,26 @@ const FORCE := [
 	{"tier": 2, "bounds": Vector2(9, 23), "cost": {"math": 4}, "requires": {"math": 6}},
 	{"tier": 3, "bounds": Vector2(14, 33), "cost": {"math": 6}, "requires": {"math": 10}},
 ]
+const SPELLS := {
+	"force": {"name": "Силовой удар", "category": "attack", "target": "enemy",
+		"description": "Снаряд по одной цели. Его можно отразить или поглотить.",
+		"tiers": FORCE},
+	"heal": {"name": "Зелёный виток", "category": "defense", "target": "any",
+		"description": "Лечит одну живую цель: себя, союзника или врага. Не снимает тяжёлые ранения и не воскрешает.",
+		"tiers": [
+			{"tier": 1, "bounds": Vector2(6, 12), "cost": {"math": 3}, "requires": {"math": 1}},
+			{"tier": 2, "bounds": Vector2(10, 19), "cost": {"math": 5}, "requires": {"math": 4}},
+			{"tier": 3, "bounds": Vector2(15, 27), "cost": {"math": 7}, "requires": {"math": 8}},
+		]},
+	"starfall": {"name": "Звездопад", "category": "attack", "target": "enemies",
+		"description": "Кометы бьют по всем живым противникам. Не задевает союзников; наземный удар нельзя отразить.",
+		"tiers": [
+			{"tier": 1, "bounds": Vector2(5, 10), "cost": {"math": 5}, "requires": {"math": 3}},
+			{"tier": 2, "bounds": Vector2(8, 15), "cost": {"math": 7}, "requires": {"math": 6}},
+			{"tier": 3, "bounds": Vector2(12, 21), "cost": {"math": 10}, "requires": {"math": 10}},
+		]},
+}
+const ROMAN := ["I", "II", "III"]
 const MAX_RANK := 50
 const MEDITATION_LENGTH := 3
 const STUDY_LENGTH := 15
@@ -30,6 +50,40 @@ var practice_serial := 0
 var concentration := CONCENTRATION_MAX
 var concentration_turns := 0
 var mana_locks: Dictionary = {}
+var quick_spell_id := "force"
+var quick_spell_tier := 1
+
+static func spell(id: String, tier: int) -> Dictionary:
+	if not SPELLS.has(id) or tier < 1:
+		return {}
+	var family: Dictionary = SPELLS[id]
+	var tiers: Array = family["tiers"]
+	if tier > tiers.size():
+		return {}
+	var info: Dictionary = tiers[tier - 1].duplicate(true)
+	info["id"] = id
+	for key in ["name", "category", "target", "description"]:
+		info[key] = family[key]
+	return info
+
+static func spell_specs() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	for id: String in SPELLS.keys():
+		var tiers: Array = SPELLS[id]["tiers"]
+		for i in range(tiers.size()):
+			result.append(spell(id, i + 1))
+	return result
+
+static func spell_title(spec: Dictionary) -> String:
+	return "%s %s" % [spec.get("name", ""), ROMAN[clampi(int(spec.get("tier", 1)) - 1, 0, ROMAN.size() - 1)]]
+
+func set_quick_spell(id: String, tier: int) -> bool:
+	if spell(id, tier).is_empty():
+		return false
+	quick_spell_id = id
+	quick_spell_tier = tier
+	return true
+
 
 func rank(school: String) -> int:
 	return clampi(1 + floori(sqrt(float(points.get(school, 0)) / 12.0)), 1, MAX_RANK)
@@ -148,7 +202,8 @@ func skill_bonus(skill: String) -> float:
 func encode() -> Dictionary:
 	return {"points": points.duplicate(), "mana": mana.duplicate(), "skills": skills.duplicate(),
 		"library": library_bonuses.duplicate(), "difficulty": difficulty, "practice_serial": practice_serial,
-		"mana_locks": mana_locks.duplicate(), "concentration": concentration, "concentration_turns": concentration_turns}
+		"mana_locks": mana_locks.duplicate(), "concentration": concentration, "concentration_turns": concentration_turns,
+		"quick_spell": quick_spell_id, "quick_tier": quick_spell_tier}
 
 func decode(value: Variant, intellect: int) -> void:
 	if not (value is Dictionary):
@@ -165,6 +220,10 @@ func decode(value: Variant, intellect: int) -> void:
 	var saved_turns: Variant = value.get("concentration_turns", 0)
 	concentration = clampi(saved_concentration if saved_concentration is int else CONCENTRATION_MAX, 0, CONCENTRATION_MAX)
 	concentration_turns = clampi(saved_turns if saved_turns is int else 0, 0, CONCENTRATION_TURNS - 1) if concentration < CONCENTRATION_MAX else 0
+	var saved_spell: Variant = value.get("quick_spell", "force")
+	var saved_tier: Variant = value.get("quick_tier", 1)
+	if saved_spell is String and saved_tier is int and not set_quick_spell(saved_spell, saved_tier):
+		set_quick_spell("force", 1)
 	var legacy: bool = not value.has("mana_locks")
 	for school: String in mana.keys():
 		# A 0.10.7 expedition gets the expanded Math reserve without erasing its existing deficit.

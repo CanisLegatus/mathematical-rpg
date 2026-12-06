@@ -82,6 +82,9 @@ var _heal_charges := 1
 var _learner: PlayerState
 var _real_resources := false
 var spell_tier := 1
+var spell_family := "force"
+var _spell_target := -1
+var _cast_target := -1
 var _cast_paid: Dictionary = {}
 var _projectile_cost := FORCE_COST
 var _resolved_impact := false
@@ -130,7 +133,7 @@ func can_choose(action: int) -> bool:
 		Action.BLOCK, Action.REST:
 			return true
 		Action.CAST:
-			return _can_pay_spell() or (player_calc < FORCE_COST and not weak_cast_used)
+			return spell_can_prepare(spell_family, spell_tier) and (spell_family != "heal" or _can_heal_target(_spell_target))
 	return false
 
 
@@ -143,6 +146,7 @@ func choose(action: int) -> bool:
 	match action:
 		Action.CAST:
 			var weak := not _can_pay_spell()
+			_cast_target = _spell_target
 			_cast_paid.clear()
 			if weak:
 				weak_cast_used = true
@@ -259,7 +263,10 @@ func _resolve_question(correct: bool, timed_out: bool, elapsed_ms: int) -> void:
 				_learner.knowledge.award_cast(_cast_paid, _intellect)
 				player_calc_max = _learner.knowledge.capacity(Knowledge.MATH, _intellect)
 			_train_player("cast")
-			_start_spell("player", power, _pending_weak, notes)
+			match spell_family:
+				"heal": _apply_player_healing(_cast_target, power, notes)
+				"starfall": _apply_starfall(power, notes)
+				_: _start_spell("player", power, _pending_weak, notes)
 		else:
 			_event("player", "fizzle", {"weak": _pending_weak, "timed_out": timed_out})
 			notes.append("Заклинание рассеялось. Мана и ход потрачены." if not _pending_weak else "Заклинание рассеялось.")
@@ -630,23 +637,97 @@ func _record(notes: Array[String]) -> void:
 
 
 func selected_spell() -> Dictionary:
-	return Knowledge.FORCE[spell_tier - 1]
+	return Knowledge.spell(spell_family, spell_tier)
 
 func cast_cost() -> int:
-	return int(selected_spell()["cost"][Knowledge.MATH])
+	return int(selected_spell()["cost"].get(Knowledge.MATH, 0))
 
 func _can_pay_spell() -> bool:
 	return _learner.knowledge.afford(selected_spell()["cost"], _intellect) if _real_resources else player_calc >= cast_cost()
 
+func spell_can_prepare(id: String, tier: int) -> bool:
+	var spec := Knowledge.spell(id, tier)
+	if spec.is_empty():
+		return false
+	return (_learner.knowledge.afford(spec["cost"], _intellect) if _real_resources
+		else player_calc >= int(spec["cost"].get(Knowledge.MATH, 0))) 		or (id == "force" and player_calc < FORCE_COST and not weak_cast_used)
+
 func select_spell(tier: int) -> void:
-	if phase == Phase.CHOOSE:
-		spell_tier = clampi(tier, 1, Knowledge.FORCE.size())
+	select_spell_family(spell_family, clampi(tier, 1, 3))
+
+func select_spell_family(id: String, tier: int, save_preference := false) -> bool:
+	if phase != Phase.CHOOSE or Knowledge.spell(id, tier).is_empty():
+		return false
+	spell_family = id
+	spell_tier = tier
+	_spell_target = -1
+	if save_preference:
+		_learner.knowledge.set_quick_spell(id, tier)
+	return true
+
+func player_school_rank(school: String) -> int:
+	return _player_school() if school == Knowledge.MATH else _learner.knowledge.rank(school)
+
+func select_healing_target(slot: int) -> bool:
+	if phase != Phase.CHOOSE or spell_family != "heal" or not _can_heal_target(slot):
+		return false
+	_spell_target = slot
+	return true
+
+func healing_targets() -> Array[Dictionary]:
+	var rows: Array[Dictionary] = []
+	if player_hp > 0:
+		rows.append({"slot": -1, "title": "Путник (вы)", "hp": player_hp, "cap": maxi(1, player_hp_max - wound_hp), "side": "self"})
+	if professor_hp > 0:
+		rows.append({"slot": 0, "title": "Жульбэн", "hp": professor_hp, "cap": professor_hp_max, "side": "enemy"})
+	return rows
+
+func _can_heal_target(slot: int) -> bool:
+	for target in healing_targets():
+		if int(target["slot"]) == slot:
+			return true
+	return false
+
+func _apply_player_healing(slot: int, power: int, notes: Array[String]) -> void:
+	var amount := 0
+	if slot == -1 and player_hp > 0:
+		amount = clampi(maxi(1, player_hp_max - wound_hp) - player_hp, 0, power)
+		player_hp += amount
+	elif slot == 0 and professor_hp > 0:
+		amount = clampi(professor_hp_max - professor_hp, 0, power)
+		professor_hp += amount
+	_emit_player_healing(slot, amount, notes)
+
+func _emit_player_healing(slot: int, amount: int, notes: Array[String]) -> void:
+	_resolved_impact = false
+	_event("player", "green_whorl", {"target_slot": slot, "amount": amount})
+	notes.append("Зелёный виток: +%d здоровья." % amount if amount > 0 else "Зелёный виток: цель уже здорова.")
+	_enemy_turn(notes)
+
+func _apply_starfall(power: int, notes: Array[String]) -> void:
+	var impacts: Array[Dictionary] = []
+	if professor_hp > 0:
+		var damage := _damage(false, power)
+		var interrupted := professor_charged and damage > 0
+		if interrupted:
+			professor_charged = false
+			professor_guarding = false
+		impacts.append({"slot": 0, "damage": damage, "hp": professor_hp,
+			"powerful": Knowledge.powerful(power, professor_hp_max), "target_alive": professor_hp > 0, "interrupted": interrupted})
+	_emit_starfall(impacts, notes)
+
+func _emit_starfall(impacts: Array[Dictionary], notes: Array[String]) -> void:
+	_resolved_impact = false
+	_event("player", "starfall", {"impacts": impacts})
+	notes.append("Звездопад: целей поражено %d." % impacts.size())
+	_enemy_turn(notes)
 
 func use_expedition_mana() -> void:
 	_real_resources = true
 	_question_rank = _learner.knowledge.difficulty
 	player_calc_max = _learner.knowledge.capacity(Knowledge.MATH, _intellect)
 	player_calc = _learner.knowledge.energy(Knowledge.MATH, _intellect)
+	select_spell_family(_learner.knowledge.quick_spell_id, _learner.knowledge.quick_spell_tier)
 
 func player_calc_total() -> int:
 	return _learner.knowledge.total_capacity(Knowledge.MATH, _intellect) if _real_resources else player_calc_max

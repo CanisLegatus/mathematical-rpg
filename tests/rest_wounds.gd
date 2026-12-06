@@ -206,8 +206,9 @@ func _test_entrypoints() -> void:
 		"The live HUD separates usable cap and wound amount")
 	_check(game._dungeon_view._medkit_sprites.has(HERO + Vector2i.RIGHT) and game._object_button.text == "Аптечка",
 		"The field displays the actual generated kit sprite and offers the right interaction")
+	var rest_icon: Texture2D = game._rest_button.icon
 	game._rest_button.pressed.emit()
-	_check(game._turns.resting and game._rest_button.text == "Прервать" and game._dungeon_view._fog.sees(HERO + Vector2i(2, 0))
+	_check(game._turns.resting and "Прервать" in game._rest_button.tooltip_text and game._rest_button.icon != rest_icon and game._dungeon_view._fog.sees(HERO + Vector2i(2, 0))
 		and not game._dungeon_view._fog.sees(HERO + Vector2i(3, 0)), "Touch rest button uses narrowed field fog")
 	game._rest_button.pressed.emit()
 	_check(not game._turns.resting and game._dungeon_view._fog.sees(HERO + Vector2i(3, 0)), "Stop button restores field fog")
