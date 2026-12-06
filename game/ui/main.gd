@@ -37,6 +37,8 @@ var _stop_button: Button
 var _stop_pointer_held := false
 var _inventory_button: Button
 var _inventory_panel: InventoryPanel
+var _combat_inventory_open := false
+var _inventory_field_index := -1
 var _kit_pickup_button: Button
 var _rest_button: Button
 var _rest_clock := 0.0
@@ -90,6 +92,8 @@ var _object_view: ObjectInteraction
 var _professor_dialogue: ProfessorDialogue
 var _professor_arena: ProfessorArena
 var _professor_button: Button
+var _resident_menu: ResidentActionMenu
+var _resident_menu_cell := ExplorationMap.INVALID
 var _npc_join_button: Button
 var _npc_side_menu: PopupMenu
 var _npc_help_panel: PanelContainer
@@ -116,17 +120,23 @@ func _ready() -> void:
 	shade.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_build_menu()
 	_build_exploration()
+	_resident_menu = ResidentActionMenu.new()
+	add_child(_resident_menu)
+	_resident_menu.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_resident_menu.action_selected.connect(_resident_action)
+	_resident_menu.dismissed.connect(_dismiss_resident_menu)
 	_inventory_panel = InventoryPanel.new()
 	add_child(_inventory_panel)
 	_inventory_panel.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_inventory_panel.closed.connect(_close_inventory)
-	_inventory_panel.world_window_changed.connect(_dungeon_view.frame_inventory_window)
+	_inventory_panel.world_window_changed.connect(_frame_inventory_window)
 	_inventory_panel.item_action_requested.connect(_inventory_action)
 	_battle = BattleView.new()
 	add_child(_battle)
 	_battle.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_battle.action_chosen.connect(_choose)
 	_battle.submitted.connect(_answer)
+	_battle.combat_inventory_requested.connect(_open_combat_inventory)
 	_object_view = ObjectInteraction.new()
 	add_child(_object_view)
 	_object_view.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -145,6 +155,7 @@ func _ready() -> void:
 	add_child(_professor_arena)
 	_professor_arena.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_professor_arena.closed.connect(_professor_return)
+	_professor_arena.combat_inventory_requested.connect(_open_combat_inventory)
 	_professor_arena.hide()
 	_medkit_sound = AudioStreamPlayer.new()
 	_medkit_sound.stream = MEDKIT_SFX
@@ -439,7 +450,7 @@ func _build_exploration() -> void:
 	_door_actions.add_child(_door_break_button)
 	_professor_button = _overlay_button("Поговорить", 48, 14, true)
 	_professor_button.size_flags_horizontal = SIZE_EXPAND_FILL
-	_professor_button.pressed.connect(_open_professor)
+	_professor_button.pressed.connect(_professor_shortcut)
 	_door_actions.add_child(_professor_button)
 	_professor_button.hide()
 	_npc_join_button = _overlay_button("Вступить в бой", 48, 14, true)
@@ -880,14 +891,77 @@ func _open_inventory() -> void:
 	_field_footer.hide()
 
 
+func _frame_inventory_window(top: float) -> void:
+	if not _combat_inventory_open:
+		_dungeon_view.frame_inventory_window(top)
+
+
+func _open_combat_inventory() -> void:
+	if _turns == null or _inventory_panel.is_open() or _door_strike_pending:
+		return
+	if _professor_arena.visible:
+		if not _professor_arena.pause_for_combat_inventory():
+			return
+	elif not _battle.visible or _turns.combat == null or not _turns.combat.can_open_combat_inventory():
+		return
+	_combat_inventory_open = true
+	_inventory_field_index = _inventory_panel.get_index()
+	move_child(_inventory_panel, -1) # Draw above the arena and block battle pointer input.
+	_inventory_panel.present(_combat_inventory_rows(), {}, "bag", true)
+
+
+func _combat_inventory_rows() -> Array:
+	var result := _inventory_rows()
+	var duel := _professor_arena._duel if _professor_arena.visible else null
+	var player := _turns.world.player
+	var restore := duel.player_hp_max - duel.player_hp if duel != null else player.max_hp - player.hp
+	var ready := duel.can_use_combat_medkit() if duel != null else _turns.combat.can_use_combat_medkit()
+	for item: Dictionary in result:
+		if item["id"] == "medkit":
+			item["enabled"] = ready
+			item["description"] = "Лечит %d ОЗ и снимает тяжёлые раны. Тратит ход." % restore \
+				if item["enabled"] else "Здоровье полное. Аптечка сейчас не нужна."
+		else:
+			item["enabled"] = false
+			item.erase("action")
+			item["description"] = "Снаряжение можно менять только вне боя."
+	return result
+
+
 func _close_inventory() -> void:
-	_inventory_panel.dismiss()
+	if _inventory_panel.is_open():
+		_inventory_panel.dismiss() # The closed signal finishes teardown once.
+		return
+	if _combat_inventory_open:
+		_combat_inventory_open = false
+		move_child(_inventory_panel, _inventory_field_index)
+		_professor_arena.resume_from_combat_inventory()
+		return
 	_dungeon_view.frame_inventory_window(0.0)
 	_refresh()
 
 
 func _inventory_action(id: String, action: String) -> void:
-	if not _inventory_panel.is_open() or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+	if not _inventory_panel.is_open() or _turns == null:
+		return
+	if _combat_inventory_open:
+		if id != "medkit" or action != "use":
+			return
+		if _professor_arena.visible:
+			if _professor_arena.confirm_combat_medkit():
+				_medkit_sound.play()
+				_close_inventory()
+		else:
+			var round_result := _turns.use_numeric_combat_medkit()
+			if round_result != null:
+				_medkit_sound.play()
+				_close_inventory()
+				_feedback = _round_description(round_result)
+				if round_result.wound_added > 0:
+					_field_wound.play()
+				_refresh()
+		return
+	if _turns.phase != TurnSystem.Phase.PLAYER:
 		return
 	var changed := false
 	var now := Time.get_ticks_msec()
@@ -1006,8 +1080,67 @@ func _mentor_in_npc_battle() -> bool:
 	return false
 
 
+func _professor_shortcut() -> void:
+	if _turns != null and _turns.world.map.mentor_hostile:
+		_show_resident_menu(_turns.world.map.mentor_cell)
+	else:
+		_open_professor()
+
+
+func _show_resident_menu(cell: Vector2i) -> void:
+	if _turns == null or _door_strike_pending or _escape_animating or _field_impact_playing \
+			or _atlas_view.visible or _object_view.object != null or _inventory_panel.is_open():
+		return
+	var actions := _turns.resident_context(cell)
+	if actions.is_empty():
+		return
+	_stop_rest()
+	_stop_walking()
+	_reset_route_motion()
+	_set_stats(false)
+	_field_footer.hide()
+	_dungeon_view.set_input_enabled(false)
+	_resident_menu_cell = cell
+	_resident_menu.show_context(actions["title"], actions["hostile"], actions["can_swap"])
+
+
+func _dismiss_resident_menu() -> void:
+	_resident_menu_cell = ExplorationMap.INVALID
+	_resident_menu.hide()
+	_refresh()
+
+
+func _resident_action(kind: StringName) -> void:
+	if not _resident_menu.visible or _turns == null:
+		return
+	var cell := _resident_menu_cell
+	_resident_menu_cell = ExplorationMap.INVALID
+	_resident_menu.hide()
+	var context := _turns.resident_context(cell)
+	if context.is_empty():
+		_refresh()
+		return
+	match kind:
+		&"talk":
+			_open_professor()
+		&"swap":
+			if _turns.swap_resident(cell, Time.get_ticks_msec()):
+				_refresh()
+				_queue_save()
+			else:
+				_refresh()
+				_show_toast("Здесь нельзя поменяться местами.")
+		&"attack":
+			if _turns.attack_resident(cell):
+				# Combat resumes from the field if Android closes the app
+				# mid-duel, but a confirmed betrayal is not rolled back.
+				_persist_run(true)
+			_refresh()
+
+
 func _open_professor() -> void:
-	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or not _turns.world.near_mentor() or _mentor_in_npc_battle() \
+	if _turns == null or _turns.world.map.mentor_hostile \
+			or _turns.resident_context(_turns.world.map.mentor_cell).is_empty() \
 			or _door_strike_pending or _atlas_view.visible or _object_view.object != null:
 		return
 	_stop_rest()
@@ -1037,6 +1170,11 @@ func _close_professor_overlay() -> void:
 func _professor_return() -> void:
 	_professor_arena.hide()
 	_professor_dialogue.hide()
+	if _turns != null and _turns.resident_duel != null:
+		_turns.finish_resident_duel(Time.get_ticks_msec())
+		_refresh()
+		_queue_save()
+		return
 	if _turns != null and _turns.skeleton_duel != null:
 		var group := _turns.skeleton_duel.is_group()
 		var gained := _turns.finish_skeleton_duel(Time.get_ticks_msec())
@@ -1082,6 +1220,8 @@ func _return_to_menu() -> void:
 	_toast.hide()
 	_reset_route_motion()
 	_object_view.dismiss()
+	_resident_menu.hide()
+	_resident_menu_cell = ExplorationMap.INVALID
 	_professor_dialogue.hide()
 	_professor_arena.hide()
 	_dungeon_view.set_input_enabled(false)
@@ -1156,7 +1296,7 @@ func _reset_route_motion() -> void:
 
 
 func _route_to(cell: Vector2i) -> void:
-	if _escape_animating:
+	if _escape_animating or _resident_menu.visible:
 		return
 	if _professor_arena.visible or _professor_dialogue.visible or _door_strike_pending or _atlas_view.visible or _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
@@ -1185,8 +1325,10 @@ func _route_to(cell: Vector2i) -> void:
 		return
 	var door: DungeonDoor = world.map.doors.get(cell)
 	if cell == world.map.mentor_cell:
+		if not _route_can_see(world, cell):
+			return
 		if world.near_mentor():
-			_open_professor()
+			_show_resident_menu(cell)
 			return
 		for side: Vector2i in DungeonMap.DIRECTIONS:
 			var candidate := cell + side
@@ -1253,8 +1395,8 @@ func _step_route() -> void:
 	if _turns.phase != TurnSystem.Phase.PLAYER:
 		_cancel_route()
 	elif not _path.is_empty():
-		for enemy: EnemyState in _route_visible_enemies(world, true):
-			if not before.has(enemy):
+		for threat: Variant in _route_visible_enemies(world, true):
+			if not before.has(threat):
 				_cancel_route()
 				_show_toast("Враг впереди. Путник остановился.")
 				break
@@ -1271,6 +1413,10 @@ func _route_can_see(world: WorldState, cell: Vector2i) -> bool:
 
 func _route_visible_enemies(world: WorldState, include_steps := false) -> Dictionary:
 	var spotted := {}
+	if world.map.mentor_hostile and world.map.mentor_battle_hp != 0 and world.map.is_floor(world.map.mentor_cell):
+		if _route_can_see(world, world.map.mentor_cell) or (include_steps and world.map.mentor_step_path.any(
+				func(step: Vector2i) -> bool: return _route_can_see(world, step))):
+			spotted[&"hostile_resident"] = true
 	for enemy: EnemyState in world.enemies:
 		if enemy.hp <= 0:
 			continue
@@ -1396,8 +1542,10 @@ func _queue_save() -> void:
 		_save_timer.start(0.9)
 
 
-func _persist_run() -> void:
-	if _turns == null or _turns.world.global_map == null or _turns.phase != TurnSystem.Phase.PLAYER:
+func _persist_run(confirmed_resident_attack := false) -> void:
+	if _turns == null or _turns.world.global_map == null:
+		return
+	if _turns.phase != TurnSystem.Phase.PLAYER and not (confirmed_resident_attack and _turns.resident_duel != null):
 		return
 	var result := _turns.world.save_expedition(_turns.turn_count, _save_path)
 	if result != OK:
@@ -1416,6 +1564,8 @@ func _notification(what: int) -> void:
 			return
 		if _npc_help_panel.visible and _npc_help_panel.is_visible_in_tree():
 			_decline_npc_help()
+		elif _resident_menu.visible:
+			_resident_menu.go_back()
 		elif _inventory_panel.is_open():
 			_close_inventory()
 		elif _professor_arena.visible or _professor_dialogue.visible:
@@ -1460,6 +1610,8 @@ func _move(direction: Vector2i) -> void:
 
 
 func _choose(action: CombatSystem.Action) -> void:
+	if _combat_inventory_open:
+		return
 	if _turns != null and _turns.phase == TurnSystem.Phase.COMBAT and _turns.combat != null and _turns.combat.choose(action, Time.get_ticks_msec()):
 		if _turns.combat.immediate_action_pending():
 			_answer("")
@@ -1502,7 +1654,9 @@ func _round_description(result: CombatSystem.Round) -> String:
 	var parts := PackedStringArray()
 	match result.answer:
 		MathEngine.Outcome.CORRECT:
-			if result.damage_dealt > 0:
+			if result.medkit_restored > 0 or result.medkit_cured > 0:
+				parts.append("Аптечка: +%d здоровья" % result.medkit_restored)
+			elif result.damage_dealt > 0:
 				parts.append("Урон врагу %d" % result.damage_dealt)
 			elif result.attack_missed:
 				parts.append("Вы промахнулись")
@@ -1617,7 +1771,8 @@ func _animate_field_impacts(impacts: Array[Dictionary], world: WorldState) -> vo
 
 
 func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
-	if _field_impact_playing or _turns == null or _object_view.object != null or _atlas_view.visible or _professor_dialogue.visible or _professor_arena.visible:
+	if _field_impact_playing or _turns == null or _object_view.object != null or _atlas_view.visible \
+			or _professor_dialogue.visible or _professor_arena.visible or _resident_menu.visible:
 		return
 	var world: WorldState = _turns.world
 	var player: PlayerState = world.player
@@ -1641,6 +1796,15 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 			world.floor_number, player.level, _turns.turn_count, world.seed_value
 		]
 		_menu.show()
+		return
+	if _turns.resident_duel != null:
+		_battle.dismiss()
+		if not _door_strike_pending:
+			_reset_route_motion()
+			_dungeon_view.set_input_enabled(false)
+			_game.hide()
+			_professor_arena.present(_turns.resident_duel,
+				ProfessorArena.skeleton_backdrop(world.map, world.map.mentor_cell))
 		return
 	if _turns.skeleton_duel != null:
 		_battle.dismiss()
@@ -1706,6 +1870,7 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		_sync_npc_help()
 		_npc_join_button.visible = joins_battle and not _npc_help_panel.visible
 		_professor_button.visible = mentor and not crossing and not joins_battle
+		_professor_button.text = "В бой" if world.map.mentor_hostile else "Поговорить"
 		_door_actions.visible = (door != null or adjacent != null or crossing or (mentor and not joins_battle) or kit) and not _turns.resting
 		_context.visible = (_door_actions.visible or joins_battle) and not _stats_panel.visible and not _npc_help_panel.visible
 		_field_footer.visible = not _stats_panel.visible and not _inventory_panel.is_open()
@@ -1726,7 +1891,8 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		else:
 			_door_main_button.hide()
 			_door_break_button.hide()
-			_status.text = "Профессор Жульбэн" if mentor else "Полевая аптечка" if kit else adjacent.display_name() if adjacent != null else ""
+			var resident_label := "Жульбэн · враждебен" if world.map.mentor_hostile else "Профессор Жульбэн"
+			_status.text = resident_label if mentor else "Полевая аптечка" if kit else adjacent.display_name() if adjacent != null else ""
 		if joins_battle:
 			_status.text = "Стычка рядом · ход %d" % maxi(1, world.map.npc_battle.elapsed_turns)
 	if _turns.phase == TurnSystem.Phase.COMBAT and not _door_strike_pending:
@@ -1739,6 +1905,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	var key := event as InputEventKey
 	if not key.pressed:
 		return
+	if _resident_menu.visible:
+		if key.keycode == KEY_ESCAPE:
+			_resident_menu.go_back()
+		get_viewport().set_input_as_handled()
+		return
 	if _inventory_panel.is_open():
 		if key.keycode == KEY_ESCAPE or key.physical_keycode == KEY_I:
 			_close_inventory()
@@ -1750,6 +1921,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if _professor_arena.visible or _professor_dialogue.visible:
 		if key.keycode == KEY_ESCAPE:
 			_close_professor_overlay()
+		elif key.physical_keycode == KEY_I and not key.echo:
+			_open_combat_inventory()
 		get_viewport().set_input_as_handled()
 		return
 	if _atlas_view.visible:
@@ -1768,7 +1941,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		return
 	if _turns.phase == TurnSystem.Phase.COMBAT:
-		_combat_key(key)
+		if key.physical_keycode == KEY_I and not key.echo:
+			_open_combat_inventory()
+		else:
+			_combat_key(key)
 	elif key.physical_keycode == KEY_SPACE and not key.echo:
 		_wait_turn()
 		get_viewport().set_input_as_handled()
@@ -1785,7 +1961,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		_open_nearby_object()
 		get_viewport().set_input_as_handled()
 	elif key.physical_keycode == KEY_E and not key.echo and _turns.world.near_mentor():
-		_open_professor()
+		_show_resident_menu(_turns.world.map.mentor_cell)
 		get_viewport().set_input_as_handled()
 	elif key.physical_keycode == KEY_E and not key.echo and (_nearby_door() != null or _turns.can_cross_broken_gateway()):
 		_use_door(false)

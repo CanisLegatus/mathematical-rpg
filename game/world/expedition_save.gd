@@ -110,6 +110,9 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 		"size": map.size, "tiles": map.tiles, "start": map.start,
 		"biome": map.biome, "rooms": map.rooms, "spawns": map.enemy_spawns, "mentor_cell": map.mentor_cell,
 		"mentor_battle_hp": map.mentor_battle_hp, "mentor_battle_stamina": map.mentor_battle_stamina,
+		"mentor_hostile": map.mentor_hostile,
+		"mentor_home": [map.mentor_home_entry, map.mentor_home_foyer, map.mentor_home_floor,
+			map.mentor_home_stage, map.mentor_home_wait, map.mentor_home_activity, map.mentor_home_connector],
 		"mentor_traits": map.mentor_traits, "mentor_step_remainder": map.mentor_step_remainder,
 		"npc_battle": map.npc_battle.encode(enemies) if map.npc_battle != null else {},
 		"npc_battle_cooldown": map.npc_battle_cooldown,
@@ -166,11 +169,14 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 		if not prop.get("footprint") is Rect2i or not prop.get("kind") is int or not prop.get("index") is int:
 			return {}
 		var rect: Rect2i = prop["footprint"]
-		if rect.size != Vector2i(2, 2) or not map.contains(rect.position) or not map.contains(rect.end - Vector2i.ONE):
-			return {}
 		var kind: int = prop["kind"]
 		var index: int = prop["index"]
-		if kind < 0 or kind >= RoomCatalog.get_rooms(map.biome).size() or index < 0 or index >= map.rooms.size():
+		var furnishing := map.biome == RoomCatalog.Biome.STARTER and FieldObject.is_home_kind(kind)
+		if rect.size != (Vector2i.ONE if furnishing else Vector2i(2, 2)) \
+				or not map.contains(rect.position) or not map.contains(rect.end - Vector2i.ONE):
+			return {}
+		if (furnishing and index != -1) or (not furnishing and (kind < 0 \
+				or kind >= RoomCatalog.get_rooms(map.biome).size() or index < 0 or index >= map.rooms.size())):
 			return {}
 		for y in range(rect.position.y, rect.end.y):
 			for x in range(rect.position.x, rect.end.x):
@@ -200,6 +206,7 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 		door.swing_direction = swing
 		if not map.add_door(door):
 			return {}
+	map.mentor_hostile = data.get("mentor_hostile", false) == true
 	var mentor: Variant = data.get("mentor_cell", Vector2i(-1, -1))
 	if mentor is Vector2i and map.is_floor(mentor) and not map.portals.has(mentor) and map.door_at(mentor) == null:
 		map.mentor_cell = mentor
@@ -216,6 +223,27 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 		var mentor_energy: Variant = data.get("mentor_battle_stamina", -1)
 		if mentor_energy is int:
 			map.mentor_battle_stamina = clampi(mentor_energy, -1, base_mentor.stamina_max)
+	var home: Variant = data.get("mentor_home")
+	if home is Array and home.size() == 7 and home[0] is Vector2i and home[1] is Vector2i \
+			and _array_of(home[6], TYPE_VECTOR2I) and home[6].size() <= 150 \
+			and _dictionary_of(home[2], TYPE_VECTOR2I, TYPE_INT) and home[2].size() <= 150 \
+			and home[3] is int and home[4] is int and home[5] is int \
+			and map.is_surface(home[0]) and map.is_surface(home[1]):
+		var valid := true
+		for tile: Vector2i in home[2]:
+			if not map.is_surface(tile) or home[2][tile] < MentorHome.Room.HALL or home[2][tile] > MentorHome.Room.LOUNGE:
+				valid = false
+				break
+		if valid and home[2].get(home[1], -1) == MentorHome.Room.HALL:
+			map.mentor_home_entry = home[0]
+			map.mentor_home_foyer = home[1]
+			map.mentor_home_floor.assign(home[2])
+			for link: Vector2i in home[6]:
+				if map.is_surface(link):
+					map.mentor_home_connector.append(link)
+			map.mentor_home_stage = clampi(home[3], 0, MentorHome.ROUTINE.size() - 1)
+			map.mentor_home_wait = clampi(home[4], 0, 20)
+			map.mentor_home_activity = home[5] if FieldObject.HOME_ACTIVITIES.has(home[5]) else -1
 	# Old saves retained a defeated mentor's coordinates. New saves retain
 	# only the zero-health marker so activation cannot recreate him.
 	var saved_mentor_hp: Variant = data.get("mentor_battle_hp")

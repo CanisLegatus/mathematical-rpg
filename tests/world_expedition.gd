@@ -265,14 +265,33 @@ func _assert_doors_in_sector(layout: DungeonMap, original: DungeonMap, sector: V
 		_check(not layout.portals.has(gate - outward) and gate - outward not in layout.enemy_spawns,
 			"The inward step is neither another automatic gateway nor an enemy spawn")
 	var changed := 0
-	for i in range(layout.tiles.size()):
-		changed += int(layout.tiles[i] != original.tiles[i])
-	_check(changed == carved, "Only the horizontal gateways carve; there are no unrelated feeder tiles")
+	var housing: Dictionary[Vector2i, bool] = {}
+	if sector == WorldAtlas.ORIGIN:
+		for cell: Vector2i in layout.mentor_home_connector:
+			housing[cell] = true
+		for cell: Vector2i in layout.mentor_home_floor:
+			housing[cell] = true
+		_check(not housing.is_empty(), "Only the starting sector reserves a mentor house and its access path")
+	for y in range(layout.size.y):
+		for x in range(layout.size.x):
+			var cell := Vector2i(x, y)
+			if layout.is_surface(cell) != original.is_surface(cell):
+				changed += 1
+				_check(layout.is_surface(cell) and (layout.portals.has(cell) or housing.has(cell)),
+					"Existing terrain is preserved; only horizontal gates and the reserved annex carve")
+	_check(changed == carved + housing.size(), "No undeclared feeder tiles and no overlap with the original rooms")
 	for cell: Vector2i in layout.doors:
 		if layout.portals.has(cell):
 			continue
-		regular += 1
 		var door := layout.door_at(cell)
+		if cell == layout.mentor_home_entry:
+			var normal := Vector2i(-door.axis.y, door.axis.x)
+			_check(sector == WorldAtlas.ORIGIN and cell + door.axis == layout.mentor_home_foyer
+				and cell in layout.mentor_home_connector and layout.is_floor(cell - door.axis)
+				and not layout.is_surface(cell + normal) and not layout.is_surface(cell - normal),
+				"The house has one navigable front door through its own outer wall")
+			continue
+		regular += 1
 		for other in interior_cells:
 			var gap := (cell - other).abs()
 			_check(gap.x + gap.y >= 4, "Interior doors are not bunched together")

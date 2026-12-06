@@ -150,6 +150,10 @@ func shatter(direction: Vector2, survives: bool) -> void:
 	_begin_shatter(direction, survives, 1.0)
 
 
+func _fracture_part_count() -> int:
+	return HOME.size()
+
+
 func _begin_shatter(direction: Vector2, survives: bool, impulse: float) -> void:
 	if not _alive or _breaking:
 		return
@@ -161,7 +165,7 @@ func _begin_shatter(direction: Vector2, survives: bool, impulse: float) -> void:
 	_reported_wall = false
 	_rebuilding = false
 	_scatter_sign = -1.0 if direction.x < 0.0 else 1.0
-	for i in range(HOME.size()):
+	for i in range(_fracture_part_count()):
 		var p := _part_pose(i)
 		var f := Fragment.new()
 		f.pos = Vector2(p.x, p.y)

@@ -40,6 +40,8 @@ var _fog := FieldFog.new()
 var _reveal_at_impact: WorldState
 var _tiles := TileMapLayer.new()
 var _motifs := TileMapLayer.new()
+var _home_floor := MentorHomeFloor.new()
+var _home_text := Label.new()
 var _room_markings := RoomMarkings.new()
 var _has_wall_caps := false
 var _accent: Texture2D
@@ -127,6 +129,7 @@ func _ready() -> void:
 	_objects.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	_actors.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	_viewport.add_child(_tiles)
+	_viewport.add_child(_home_floor)
 	_viewport.add_child(_motifs)
 	_viewport.add_child(_room_markings)
 	_viewport.add_child(_edges)
@@ -135,6 +138,12 @@ func _ready() -> void:
 	_viewport.add_child(_medkit_layer)
 	_viewport.add_child(_ambient_objects)
 	_viewport.add_child(_residents)
+	_home_text.hide()
+	_home_text.add_theme_font_size_override("font_size", 9)
+	_home_text.add_theme_color_override("font_color", Color("#f9e3b2"))
+	_home_text.add_theme_color_override("font_outline_color", Color("#20150f"))
+	_home_text.add_theme_constant_override("outline_size", 4)
+	_viewport.add_child(_home_text)
 	_viewport.add_child(_mist)
 	_viewport.add_child(_door_layer)
 	_viewport.add_child(_combat_routes)
@@ -260,6 +269,7 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 				_move_sprite(sprite, target, true)
 			sprite.visible = spotted
 	_sync_mentor_step(world.map, rebuilt)
+	_update_mentor_activity(world.map)
 	for resident in _residents.get_children():
 		if not _npc_stride_targets.has(resident) and resident.name != &"ProfessorZhulben":
 			resident.visible = _fog.sees(resident.get_meta(&"cell"))
@@ -278,6 +288,7 @@ func _sync_mentor_step(map: DungeonMap, rebuilt: bool) -> void:
 	var mentor := _residents.get_node_or_null("ProfessorZhulben") as Sprite2D
 	if mentor == null:
 		return
+	mentor.modulate = Color("#ffc9bf") if map.mentor_hostile else Color.WHITE
 	if map.mentor_battle_hp == 0:
 		_stop_npc_stride(mentor, false)
 		_move_sprite(mentor, mentor.position, true)
@@ -296,6 +307,19 @@ func _sync_mentor_step(map: DungeonMap, rebuilt: bool) -> void:
 	elif moved or rebuilt or not _motions.has(mentor):
 		_move_sprite(mentor, _tile_position(current), rebuilt or in_clash or not mentor.visible)
 		mentor.visible = _fog.sees(current)
+
+
+func _update_mentor_activity(map: DungeonMap) -> void:
+	var mentor := _residents.get_node_or_null("ProfessorZhulben") as Sprite2D
+	var ready := mentor != null and mentor.visible and not _mentor_approaching \
+		and map.mentor_battle_hp != 0 and not _motions.has(mentor) \
+		and (map.npc_battle == null or not map.npc_battle.locks_mentor(map.mentor_cell)) \
+		and FieldObject.HOME_ACTIVITIES.has(map.mentor_home_activity)
+	_home_text.visible = ready
+	if ready:
+		_home_text.text = FieldObject.HOME_ACTIVITIES[map.mentor_home_activity]
+		_home_text.reset_size()
+		_home_text.position = mentor.position - Vector2(_home_text.size.x * 0.5, 28)
 
 
 func _refresh_npc_battle(world: WorldState, rebuilt: bool) -> void:
@@ -513,6 +537,7 @@ func _animate_friendly_approach(encounter: FieldEncounter) -> void:
 	if route.is_empty():
 		return
 	_mentor_approaching = true
+	_home_text.hide()
 	var cells: Array[Vector2i] = [encounter.friendly_origins[0]]
 	cells.append_array(route)
 	_field_approach.tween_method(func(p: float) -> void:
@@ -916,6 +941,7 @@ func _rebuild(world: WorldState) -> void:
 	_motions.clear()
 	var map := world.map
 	_edges.setup(map, CELL, Color("#12101b"))
+	_home_floor.setup(map, CELL)
 	var glow := _make_glow(LIGHT_COLORS[_biome])
 	_room_markings.setup(map)
 	_mist.setup(map, CELL)
@@ -1258,6 +1284,8 @@ func _place_furnishing(cell: Vector2i, variant: int, glow: GradientTexture2D) ->
 
 
 func object_texture(object: FieldObject) -> Texture2D:
+	if object.is_household():
+		return _load_art("res://assets/woodcut/home/%s.png" % FieldObject.HOME_ART[object.kind - FieldObject.HOME_BED])
 	if _features == null:
 		return null
 	@warning_ignore("integer_division")
@@ -1270,18 +1298,20 @@ func _place_object(object: FieldObject, glow: GradientTexture2D) -> void:
 		return
 	var footprint := object.footprint.size
 	var center := _tile_position(object.footprint.position) + (Vector2(footprint) - Vector2.ONE) * (CELL * 0.5)
-	var light := Sprite2D.new()
-	light.texture = glow
-	light.position = center
-	light.scale = Vector2.ONE * 1.35
-	_objects.add_child(light)
+	if not object.is_household() or object.kind == FieldObject.HOME_STOVE:
+		var light := Sprite2D.new()
+		light.texture = glow
+		light.position = center
+		light.scale = Vector2.ONE * (0.73 if object.is_household() else 1.35)
+		_objects.add_child(light)
 	var prop := Sprite2D.new()
 	prop.texture = art
 	prop.position = center
-	prop.scale = Vector2(footprint) * (ART_SCALE * 0.5)
+	prop.scale = Vector2(footprint) * (ART_SCALE if object.is_household() else ART_SCALE * 0.5)
 	_objects.add_child(prop)
 
-	var effect := AmbientAnimations.object_effect(object.biome, object.kind, Vector2(footprint) * CELL, Color.WHITE, art)
+	var effect: Node2D = null if object.is_household() else AmbientAnimations.object_effect(
+		object.biome, object.kind, Vector2(footprint) * CELL, Color.WHITE, art)
 	if effect != null:
 		effect.position = center
 		effect.set_meta(&"footprint", object.footprint)

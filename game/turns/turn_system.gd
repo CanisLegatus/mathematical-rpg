@@ -10,6 +10,8 @@ var phase: Phase = Phase.PLAYER
 var turn_count: int = 0
 var combat: CombatSystem
 var skeleton_duel: ShieldSkeletonDuel
+var resident_duel: HostileResidentDuel
+var _resident_swap_turn := -1
 var _cinematic_encounters := false
 var _field_encounters := false
 var field_encounter: FieldEncounter
@@ -67,6 +69,86 @@ func move(direction: Vector2i, now_ms: int) -> bool:
 			return true
 		_using_stairs = world.global_map == null and target == world.map.exit
 		_advance_enemies(now_ms)
+	return true
+
+
+## Field interactions share this adjacent target query. The current roster
+## has one authored resident, without baking his cell into the menu state.
+func resident_context(cell: Vector2i) -> Dictionary:
+	var sector := world.map
+	if phase != Phase.PLAYER or cell != sector.mentor_cell or not world.near_mentor() \
+			or (sector.npc_battle != null and sector.npc_battle.locks_mentor(cell)):
+		return {}
+	return {"title": "Профессор Жульбэн", "hostile": sector.mentor_hostile,
+		"can_swap": not sector.mentor_hostile and _resident_swap_is_clear(cell)}
+
+
+func _resident_swap_is_clear(cell: Vector2i) -> bool:
+	var start := world.player.cell
+	var sector := world.map
+	if sector.portals.has(start) or sector.portals.has(cell) or start == sector.exit or cell == sector.exit:
+		return false
+	var occupied := world.enemy_occupancy()
+	return sector.can_step(start, cell, occupied) and sector.can_step(cell, start, occupied)
+
+
+func swap_resident(cell: Vector2i, now_ms: int) -> bool:
+	if not resident_context(cell).get("can_swap", false):
+		return false
+	stop_rest()
+	var previous := world.player.cell
+	# Both occupants change in one action before occupancy or the next NPC
+	# turn can observe the two actors on the same tile.
+	world.player.cell = cell
+	world.map.mentor_cell = previous
+	_resident_swap_turn = turn_count + 1
+	world.reveal_from_player()
+	_spend_action_turn(now_ms)
+	return true
+
+
+func attack_resident(cell: Vector2i) -> bool:
+	if resident_context(cell).is_empty():
+		return false
+	stop_rest()
+	turn_count += 1
+	_enemy_cursor = 0
+	_using_stairs = false
+	_attacked_by_player = null
+	_begin_resident_duel(true)
+	return true
+
+
+func _begin_resident_duel(player_initiated: bool) -> void:
+	stop_rest()
+	var sector := world.map
+	sector.mentor_hostile = true
+	sector.mentor_focus = 0
+	var resident := FieldEncounter.mentor_snapshot(sector)
+	var seed := world.seed_value ^ (turn_count * 0x31a72) ^ sector.index(resident.cell) ^ 0x4ab6081
+	resident_duel = HostileResidentDuel.new(world.player, seed, resident, player_initiated)
+	phase = Phase.COMBAT
+
+
+func finish_resident_duel(now_ms: int) -> bool:
+	if phase != Phase.COMBAT or resident_duel == null \
+			or resident_duel.phase not in [ProfessorDuel.Phase.VICTORY, ProfessorDuel.Phase.DEFEAT]:
+		return false
+	var duel := resident_duel
+	resident_duel = null
+	world.player.wound_hp = duel.wound_hp
+	world.player.hp = clampi(duel.player_hp, 0, world.player.recoverable_hp())
+	world.player.stamina_spent = maxi(0, duel.player_stamina_max - duel.player_stamina)
+	world.map.mentor_battle_hp = duel.professor_hp
+	world.map.mentor_battle_stamina = duel.professor_stamina
+	if world.map.mentor_battle_hp <= 0:
+		world.map.remove_defeated_mentor()
+	if duel.phase == ProfessorDuel.Phase.DEFEAT:
+		phase = Phase.FINISHED
+		return true
+	if _patrol_round != null:
+		_patrol_round.refresh_after_combat()
+	_advance_enemies(now_ms)
 	return true
 
 
@@ -235,6 +317,15 @@ func answer(input: String, now_ms: int) -> CombatSystem.Round:
 			combat = null
 			_advance_enemies(now_ms)
 	return round_result
+
+
+func use_numeric_combat_medkit() -> CombatSystem.Round:
+	if phase != Phase.COMBAT or combat == null:
+		return null
+	var result := combat.use_combat_medkit()
+	if result != null and combat.status == CombatSystem.Status.DEFEAT:
+		phase = Phase.FINISHED
+	return result
 
 
 func _begin_combat(enemy: EnemyState, now_ms: int) -> void:
@@ -411,6 +502,7 @@ func _advance_enemies(now_ms: int) -> void:
 		_tick_npc_battle()
 		if _patrol_round == null:
 			_patrol_round = SkeletonPatrols.new(world)
+			_patrol_round.resident_already_acted = _resident_swap_turn == turn_count
 		var ambusher := _patrol_round.advance(_attacked_by_player)
 		if not _patrol_round.field_impacts.is_empty():
 			field_impacts.append_array(_patrol_round.field_impacts)
@@ -426,6 +518,10 @@ func _advance_enemies(now_ms: int) -> void:
 			_catch_up_npc_battle()
 		if ambusher != null:
 			_begin_combat(ambusher, now_ms)
+			return
+		if _patrol_round.resident_ambush:
+			_patrol_round.resident_ambush = false
+			_begin_resident_duel(false)
 			return
 		_patrol_round = null
 		_attacked_by_player = null
@@ -627,6 +723,8 @@ func _start_npc_battle(contacts: Array[EnemyState]) -> void:
 			foe.field_battle_stamina = foe.field_stamina_max()
 	var mentor := FieldEncounter.mentor_snapshot(sector)
 	var battle := NpcBattle.new([mentor], foes)
+	if sector.mentor_hostile:
+		battle.side_relations[0] = NpcBattle.Relation.HOSTILE
 	var hostile_faction := foes[0].profile.field_faction
 	var pool := world.enemies.filter(func(foe: EnemyState) -> bool:
 		return foe.profile.field_faction == hostile_faction and foe != _attacked_by_player)

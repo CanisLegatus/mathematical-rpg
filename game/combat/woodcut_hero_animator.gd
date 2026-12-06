@@ -19,13 +19,14 @@ const MOTION := {
 	&"reflect": [[0.0, 12], [0.67, 10]],
 	&"absorb": [[0.0, 13], [0.73, 14]],
 	&"hit": [[0.0, 6], [0.58, 14]],
+	&"heavy_hit": [[0.0, 6], [0.24, 7], [0.67, 14], [0.88, 15]],
 	&"rest": [[0.0, 14], [0.72, 15]],
 	&"down": [[0.0, 6], [0.35, 7]],
 }
 const LENGTH := {
 	&"idle": 3.4, &"strike": 0.46, &"block": 0.22, &"dodge": 0.30,
 	&"cast": 0.30, &"release": 0.44, &"reflect": 0.32, &"absorb": 0.39,
-	&"hit": 0.36, &"rest": 0.42, &"down": 0.40,
+	&"hit": 0.36, &"heavy_hit": 0.57, &"rest": 0.42, &"down": 0.40,
 }
 
 var pose: StringName = &"idle"

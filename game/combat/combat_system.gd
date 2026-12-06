@@ -11,6 +11,8 @@ class Round:
 	var attack_missed := false
 	var enemy_missed := false
 	var wound_added: int = 0
+	var medkit_restored: int = 0
+	var medkit_cured: int = 0
 	var experience: int = 0
 	var levels: int = 0
 
@@ -100,7 +102,36 @@ func resolve(input: String, now_ms: int) -> Round:
 			round_result.experience = enemy.experience
 			round_result.levels = ProgressionSystem.award(_player, enemy.experience, _balance)
 			return round_result
-	var guarding := success and last_action == Action.GUARD
+	_receive_enemy_turn(round_result, success and last_action == Action.GUARD, immediate, fast, player_energy)
+	return round_result
+
+
+func can_open_combat_inventory() -> bool:
+	return status == Status.OPEN and not quick and trial == null and not _pending_physical and _player.hp > 0
+
+
+func can_use_combat_medkit() -> bool:
+	return can_open_combat_inventory() and (_player.hp < _player.max_hp or _player.wound_hp > 0) \
+		and int(_player.inventory.bag.get("medkit", 0)) > 0
+
+
+func use_combat_medkit() -> Round:
+	if not can_use_combat_medkit() or not _player.inventory.consume("medkit"):
+		return null
+	var round_result := Round.new()
+	round_result.answer = MathEngine.Outcome.CORRECT
+	round_result.medkit_restored = _player.max_hp - _player.hp
+	round_result.medkit_cured = _player.wound_hp
+	_player.use_medkit()
+	var player_energy := PhysicalAttack.freshness(_player.field_stamina(), _player.field_stamina_max())
+	_receive_enemy_turn(round_result, false, false, 0, player_energy)
+	return round_result
+
+
+func _receive_enemy_turn(round_result: Round, guarding: bool, immediate: bool, fast: int, player_energy: float) -> void:
+	var enemy_stamina_max := enemy.field_stamina_max()
+	var enemy_stamina := enemy_stamina_max if enemy.field_battle_stamina < 0 else enemy.field_battle_stamina
+	var enemy_energy := PhysicalAttack.freshness(enemy_stamina, enemy_stamina_max)
 	enemy.field_battle_stamina = maxi(0, enemy_stamina - 1)
 	if _physical_rng.randf() < PhysicalAttack.hit_chance(enemy.agility, _player.agility,
 			enemy_energy, player_energy, guarding):
@@ -123,7 +154,6 @@ func resolve(input: String, now_ms: int) -> Round:
 	elif quick:
 		status = Status.REPELLED
 		enemy.behavior = EnemyState.Behavior.CHASE
-	return round_result
 
 
 @warning_ignore("integer_division")

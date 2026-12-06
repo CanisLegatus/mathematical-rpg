@@ -51,7 +51,7 @@ func _ready() -> void:
 
 
 func play(state: StringName, hold_at_windup: bool = false) -> void:
-	if state not in [&"idle", &"book", &"cast", &"weak_cast", &"guard", &"hurt", &"dodge",
+	if state not in [&"idle", &"book", &"cast", &"weak_cast", &"guard", &"hurt", &"heavy_hurt", &"dodge",
 			&"absorb", &"reflect", &"charge", &"heal", &"rest", &"down"]:
 		state = &"idle"
 	# Don't re-wind a held pose if a refreshed HUD repeats the same request.
@@ -85,6 +85,7 @@ func _dwell() -> Array:
 		&"weak_cast": return WEAK_DWELL
 		&"guard": return [0.09, 0.35, 0.14]
 		&"hurt": return [0.08, 0.14, 0.16]
+		&"heavy_hurt": return [0.085, 0.12, 0.26, 0.17]
 		&"dodge": return [0.05, 0.20, 0.12]
 		&"absorb": return [0.05, 0.24, 0.15]
 		&"reflect": return [0.10, 0.16, 0.15]
@@ -193,6 +194,12 @@ func _draw() -> void:
 			pose = [1, 5, 1][_frame]
 		&"hurt":
 			pose = [6, 6, 1][_frame]
+		&"heavy_hurt":
+			if _frame == 1 or _frame == 2:
+				sheet = _cast
+				pose = 6 if _frame == 1 else 5
+			else:
+				pose = 6 if _frame == 0 else 1
 		&"dodge", &"absorb", &"reflect", &"charge", &"heal", &"rest":
 			if _frame == 2:
 				pose = 1

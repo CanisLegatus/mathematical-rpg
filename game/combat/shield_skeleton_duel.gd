@@ -27,7 +27,6 @@ var _slots: Array[Dictionary] = []
 var initiative_enabled := false
 var opening_player_hp := 0
 var opening_wound_hp := 0
-var wound_hp := 0
 var _wound_rng := RandomNumberGenerator.new()
 var opening_player_stamina := 0
 var _initiative: BattleInitiative
@@ -48,6 +47,7 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 		friendlies: Array[BattleAlly] = []) -> void:
 	super(player, seed, school_rank, question_rank, stamina_stat)
 	enemy_state = enemy
+	enable_combat_medkits(player.inventory)
 	wound_hp = player.wound_hp
 	player_hp = clampi(player.hp, 0, player.recoverable_hp())
 	_wound_rng.seed = seed ^ 0x71ac599
@@ -1128,6 +1128,13 @@ func choose(action: int) -> bool:
 			_record(notes)
 			return true
 	return super(action)
+
+
+func use_combat_medkit() -> bool:
+	if can_use_combat_medkit():
+		# This still spends the next action after confusion, not a second move.
+		_confused.erase(PLAYER_SLOT)
+	return super()
 
 
 func expire_choice() -> bool:

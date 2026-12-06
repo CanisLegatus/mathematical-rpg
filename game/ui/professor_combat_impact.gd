@@ -18,6 +18,7 @@ const BLOOD_EDGE := Color("#491321")
 const DUST := Color("#c2a789")
 const SOUNDS := {
 	&"launch": preload("res://assets/sfx/force-release.wav"),
+	&"wall_hit": preload("res://assets/sfx/door-impact.wav"),
 	&"palm": preload("res://assets/sfx/professor-book.wav"),
 	&"book": preload("res://assets/sfx/professor-book.wav"),
 	&"blade": preload("res://assets/sfx/professor-blade.wav"),
@@ -75,7 +76,7 @@ func strike(point: Vector2, incoming: Vector2, kind: StringName, strength: float
 	_contacts.append(contact)
 	if _sound != null and SOUNDS.has(kind):
 		_sound.stream = SOUNDS[kind]
-		_sound.volume_db = linear_to_db(clampf(contact.strength, 0.4, 1.0)) - 3.0
+		_sound.volume_db = linear_to_db(clampf(contact.strength, 0.4, 1.0)) - (8.0 if kind == &"wall_hit" else 3.0)
 		_sound.pitch_scale = (1.09 if contact.forward.x > 0 else 0.92) if kind == &"launch" else _rng.randf_range(0.97, 1.04)
 		_sound.play()
 	set_process(true)
@@ -128,6 +129,7 @@ func _lifetime(kind: StringName) -> float:
 		&"reflect": return 0.35
 		&"blood": return 0.56
 		&"dust": return 0.42
+		&"wall_hit": return 0.43
 		&"cast", &"breath": return 0.42
 		&"fizzle": return 0.33
 	return 0.32
@@ -152,6 +154,7 @@ func _spawn_motes(c: Contact) -> void:
 		&"reflect": count = 13
 		&"blood": count = 6 if c.strength > 1.1 else 4
 		&"dust": count = 8
+		&"wall_hit": count = 14
 		&"darkness": count = 26
 		&"mud": count = 20
 		&"counter": count = 17
@@ -218,6 +221,10 @@ func _spawn_motes(c: Contact) -> void:
 			&"steel_bash":
 				m.tint = SILVER if i % 3 == 0 else AMBER
 				fast *= 1.25
+			&"wall_hit":
+				fast = _rng.randf_range(70.0, 270.0)
+				m.tint = DUST if i % 2 == 0 else Color("#8e7765")
+				m.shard = true
 			&"dust":
 				heading = -c.forward
 				angle = _rng.randf_range(-0.2, 0.2)
@@ -281,6 +288,9 @@ func _draw_contact(c: Contact) -> void:
 		&"blade":
 			_bloom(p, (10.0 + speed * 10.0) * u, IVORY, alpha * 0.52)
 			_ribbon(p, f, u * (1.0 + speed * 0.30), alpha, IVORY, true)
+		&"wall_hit":
+			_bloom(p, (12.0 + speed * 22.0) * u, DUST, alpha * 0.62)
+			_burst_rays(p + f * 3.0 * u, f, 5, (8.0 + speed * 25.0) * u, alpha * 0.61, DUST)
 		&"block":
 			_bloom(p, (10.0 + speed * 10.0) * u, AMBER, alpha * 0.60)
 			_guard(p, -f, u * (1.0 + speed * 0.20), alpha)

@@ -24,6 +24,8 @@ var pack_sight: Dictionary[int, bool] = {}
 var budgets: Dictionary[EnemyState, int] = {}
 var _budgeted := false
 var npc_contacts: Array[EnemyState] = []
+var resident_ambush := false
+var resident_already_acted := false
 var field_impacts: Array[Dictionary] = []
 var _field_pursuers: Array[FieldAggro.Target] = []
 var occupied: Dictionary = {}
@@ -138,7 +140,8 @@ func advance(attacked_by_player: EnemyState) -> EnemyState:
 					return actor
 			budgets[actor] -= 1
 			_step(actor, _chase(actor) if chasing else _wander(actor))
-	if npc_contacts.is_empty():
+	if npc_contacts.is_empty() and not resident_already_acted:
+		resident_already_acted = true
 		_advance_resident(attacked_by_player)
 	return null
 
@@ -154,7 +157,7 @@ func _advance_drowned(actor: EnemyState) -> bool:
 			FieldAggro.Target.new(HERO_ID, world.player.cell, FieldAggro.EXPLORERS),
 		]
 		if _resident_available() and not _in_disengagement(actor):
-			targets.append(FieldAggro.Target.new(RESIDENT_ID, world.map.mentor_cell, FieldAggro.EXPLORERS))
+			targets.append(FieldAggro.Target.new(RESIDENT_ID, world.map.mentor_cell, world.map.mentor_field_faction()))
 		var choice := FieldAggro.pick(world, actor.cell, actor.profile.field_faction, actor.detection,
 			targets, occupied, actor.field_focus, actor.field_footprint())
 		if choice == null:
@@ -270,11 +273,11 @@ func _resident_challenge(actor: EnemyState) -> FieldAggro.Choice:
 	var sector := world.map
 	var delta := (actor.cell - sector.mentor_cell).abs()
 	if maxi(delta.x, delta.y) > actor.detection or not world._visible_from(actor.cell, sector.mentor_cell) \
-			or not FieldAggro.hostile(sector.field_hostilities, actor.profile.field_faction, FieldAggro.EXPLORERS):
+			or not FieldAggro.hostile(sector.field_hostilities, actor.profile.field_faction, sector.mentor_field_faction()):
 		return null
 	var candidates: Array[FieldAggro.Target] = [
 		FieldAggro.Target.new(HERO_ID, world.player.cell, FieldAggro.EXPLORERS),
-		FieldAggro.Target.new(RESIDENT_ID, sector.mentor_cell, FieldAggro.EXPLORERS),
+		FieldAggro.Target.new(RESIDENT_ID, sector.mentor_cell, sector.mentor_field_faction()),
 	]
 	var preferred := actor.field_focus
 	if preferred == 0 and (actor.behavior == EnemyState.Behavior.CHASE or actor.patrol_memory > 0):
@@ -318,6 +321,8 @@ func _advance_resident(attacked_by_player: EnemyState) -> void:
 	if not _resident_available():
 		return
 	_field_pursuers.clear()
+	if sector.mentor_hostile:
+		_field_pursuers.append(FieldAggro.Target.new(HERO_ID, world.player.cell, FieldAggro.EXPLORERS))
 	for enemy in cohort:
 		if enemy != attacked_by_player and enemy.hp > 0 and not _locked(enemy) and not _in_disengagement(enemy):
 			_field_pursuers.append(FieldAggro.Target.new(enemy.get_instance_id(), enemy.cell, enemy.profile.field_faction, enemy))
@@ -328,14 +333,33 @@ func _advance_resident(attacked_by_player: EnemyState) -> void:
 	var steps: int = credit / EnemyState.FIELD_STEP_UNIT
 	for i in range(steps + 1):
 		var origin := sector.mentor_cell
-		var choice := FieldAggro.pick(world, origin, FieldAggro.EXPLORERS, RESIDENT_SIGHT,
+		var choice := FieldAggro.pick(world, origin, sector.mentor_field_faction(), RESIDENT_SIGHT,
 			_field_pursuers, occupied, sector.mentor_focus)
 		if choice == null:
 			sector.mentor_focus = 0
+			if sector.mentor_hostile:
+				sector.mentor_home_activity = -1
+				break
+			var wander := MentorHome.idle_step(sector, occupied, i < steps)
+			if wander != NONE:
+				var entry := sector.door_at(wander)
+				if wander == sector.mentor_home_entry and entry != null and entry.allows(DungeonDoor.Action.OPEN):
+					entry.state = DungeonDoor.State.OPEN
+					world.reveal_from_player()
+					break
+				occupied.erase(origin)
+				sector.mentor_cell = wander
+				occupied[wander] = true
+				sector.mentor_step_path.append(wander)
+				fields.clear()
 			break
+		sector.mentor_home_activity = -1
 		sector.mentor_focus = choice.target.id
 		if choice.distance == 0:
-			_register_contact(choice.target.body)
+			if choice.target.id == HERO_ID:
+				resident_ambush = true
+			else:
+				_register_contact(choice.target.body)
 			break
 		if i >= steps:
 			break
@@ -673,6 +697,8 @@ func _drowned_site(anchor: Vector2i, taken: Dictionary) -> bool:
 func _safe_spawn(cell: Vector2i, taken: Dictionary) -> bool:
 	var sector := world.map
 	if not sector.is_floor(cell) or taken.has(cell) or world.visible_cells().has(cell) 			or sector.doors.has(cell) or cell == sector.exit:
+		return false
+	if sector.mentor_home_floor.has(cell):
 		return false
 	var minimum := SPAWN_CLEARANCE * SPAWN_CLEARANCE
 	if (cell - world.player.cell).length_squared() < minimum or (cell - sector.start).length_squared() < minimum:

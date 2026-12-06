@@ -107,7 +107,7 @@ func _find_reinforcements() -> void:
 
 func _find_friendlies() -> void:
 	var sector := _world.map
-	if player_initiated or not sector.is_floor(sector.mentor_cell) or sector.mentor_battle_hp == 0:
+	if player_initiated or sector.mentor_hostile or not sector.is_floor(sector.mentor_cell) or sector.mentor_battle_hp == 0:
 		return
 	if sector.npc_battle != null and sector.npc_battle.locks_mentor(sector.mentor_cell):
 		return

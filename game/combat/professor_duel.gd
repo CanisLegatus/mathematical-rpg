@@ -30,6 +30,8 @@ var phase: Phase = Phase.CHOOSE
 var round_number := 1
 var player_hp: int
 var player_hp_max: int
+var wound_hp := 0
+var _combat_inventory: FieldInventory
 var player_stamina: int
 var player_stamina_max: int
 var player_calc: int
@@ -145,6 +147,42 @@ func choose(action: int) -> bool:
 			player_stamina += restored
 			_event("player", "rest", {"amount": restored})
 			notes.append("Вы переводите дух: +%d выносливости." % restored)
+	_enemy_turn(notes)
+	_record(notes)
+	return true
+
+
+func enable_combat_medkits(inventory: FieldInventory) -> void:
+	_combat_inventory = inventory
+
+
+func combat_inventory_available() -> bool:
+	# A live expedition match opts in; sparring never consumes field items.
+	return _combat_inventory != null
+
+
+func can_open_combat_inventory() -> bool:
+	return combat_inventory_available() and phase == Phase.CHOOSE and player_hp > 0
+
+
+func can_use_combat_medkit() -> bool:
+	return can_open_combat_inventory() and (player_hp < player_hp_max or wound_hp > 0) \
+		and int(_combat_inventory.bag.get("medkit", 0)) > 0
+
+
+func use_combat_medkit() -> bool:
+	if not can_use_combat_medkit() or not _combat_inventory.consume("medkit"):
+		return false
+	last_exchange.clear()
+	player_guarding = false
+	var restored := player_hp_max - player_hp
+	var cured := wound_hp
+	player_hp = player_hp_max
+	wound_hp = 0
+	_event("player", "medkit", {"amount": restored, "wounds_cured": cured, "wound_total": 0})
+	var notes: Array[String] = ["Вы использовали полевую аптечку: +%d здоровья." % restored]
+	if cured > 0:
+		notes.append("Тяжёлые ранения сняты.")
 	_enemy_turn(notes)
 	_record(notes)
 	return true

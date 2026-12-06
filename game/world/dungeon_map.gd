@@ -16,6 +16,7 @@ var enemy_spawns: Array[Vector2i] = []
 var start: Vector2i
 var exit: Vector2i
 var mentor_cell := Vector2i(-1, -1)
+var mentor_hostile := false
 # -1 grants default combat health; 0 marks a defeated resident who must not respawn.
 var mentor_battle_hp := -1
 var mentor_battle_stamina := -1
@@ -25,10 +26,19 @@ var mentor_step_remainder := 0
 var mentor_focus := 0
 var mentor_step_origin := Vector2i(-1, -1)
 var mentor_step_path: Array[Vector2i] = []
+var mentor_home_connector: Array[Vector2i] = []
+var mentor_home_entry := Vector2i(-1, -1)
+var mentor_home_foyer := Vector2i(-1, -1)
+var mentor_home_floor: Dictionary[Vector2i, int] = {}
+var mentor_home_stage := 0
+# Leave time to greet the hero before starting the first household task.
+var mentor_home_wait := 8
+var mentor_home_activity := -1
 var field_hostilities: Dictionary = {
-	&"explorers": [&"marauders", &"vermin"],
-	&"marauders": [&"explorers"],
-	&"vermin": [&"explorers"],
+	&"explorers": [&"marauders", &"vermin", &"renegade"],
+	&"marauders": [&"explorers", &"renegade"],
+	&"vermin": [&"explorers", &"renegade"],
+	&"renegade": [&"explorers", &"marauders", &"vermin"],
 }
 
 var npc_battle: NpcBattle
@@ -207,3 +217,7 @@ func remove_defeated_mentor() -> void:
 	mentor_step_path = []
 	mentor_step_remainder = 0
 	mentor_focus = 0
+
+
+func mentor_field_faction() -> StringName:
+	return &"renegade" if mentor_hostile else &"explorers"

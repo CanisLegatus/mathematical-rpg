@@ -73,6 +73,7 @@ var _next: Button
 var _page_count: Label
 var _contents: Label
 var _visible_items: Array = []
+var _combat_bag := false
 
 
 func _ready() -> void:
@@ -84,8 +85,9 @@ func _ready() -> void:
 	hide()
 
 
-func present(items: Array, equipped: Dictionary = {}, view: String = "bag") -> void:
-	_view = "equipment" if view == "equipment" else "bag"
+func present(items: Array, equipped: Dictionary = {}, view: String = "bag", combat_bag := false) -> void:
+	_combat_bag = combat_bag
+	_view = "equipment" if view == "equipment" and not combat_bag else "bag"
 	_category = "all"
 	_page = 0
 	_selected_id = ""
@@ -263,12 +265,14 @@ func _layout() -> void:
 	var head_icon := 40.0 if bag else 37.0
 	var title_size := 27 if width >= 365.0 else 20
 	var close_x := width - 49.0
-	var switch_width := (82.0 if bag else 72.0) if width >= 365.0 else 49.0
+	var switch_width := 0.0 if _combat_bag else ((82.0 if bag else 72.0) if width >= 365.0 else 49.0)
 	if not bag:
 		title_size = 24 if width >= 365.0 else 17
+	elif _combat_bag:
+		title_size = 25 if width >= 365.0 else 19
 	_rect(_header, 14, 14, head_icon, 41)
 	_title.add_theme_font_size_override("font_size", title_size)
-	var headline_width := minf(224.0, close_x - switch_width - head_icon - 25.0)
+	var headline_width := minf(306.0 if _combat_bag else 224.0, close_x - switch_width - head_icon - 25.0)
 	var headline_left := minf((width - headline_width) * 0.5, close_x - switch_width - headline_width - 4.0)
 	_rect(_title_plate, headline_left - 8.0, 15, headline_width + 16.0, 39)
 	_rect(_title, headline_left, 12, headline_width, 44)
@@ -393,7 +397,8 @@ func _refresh() -> void:
 	_material.modulate = Color.WHITE
 	_header.texture = _glyph_texture("backpack" if bag else "armor")
 	_header.modulate = INK if bag else PALE
-	_title.text = "РЮКЗАК" if bag else "СНАРЯЖЕНИЕ"
+	_title.text = ("БОЕВОЙ РЮКЗАК" if _combat_bag else "РЮКЗАК") if bag else "СНАРЯЖЕНИЕ"
+	_switch.visible = not _combat_bag
 	_title_plate.visible = not bag and _title_plate.texture != null
 	_title.add_theme_color_override("font_color", INK if bag or _title_plate.visible else PALE)
 	var control_ink := Color("#4c3922") if bag else PALE
@@ -496,6 +501,8 @@ func _selection() -> Dictionary:
 
 
 func _switch_view() -> void:
+	if _combat_bag:
+		return
 	_view = "equipment" if _view == "bag" else "bag"
 	_page = 0
 	_selected_slot = ""

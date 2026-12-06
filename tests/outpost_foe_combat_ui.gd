@@ -39,6 +39,7 @@ func _run() -> void:
 	await _test_ritual()
 	await _test_grab()
 	await _test_slam_particles()
+	await _test_powerful_reactions()
 	_arena.queue_free()
 	await process_frame
 	print("OUTPOST_FOE_COMBAT_UI_OK: %d checks, %d failures (%s)" % [
@@ -50,11 +51,15 @@ func _spawn(profile: EnemyProfile) -> EnemyState:
 	return EnemyState.new(profile, Vector2i.RIGHT, 1, false, RULES)
 
 
-func _new_fight(profile: EnemyProfile, seed_value: int, others: Array[EnemyState] = []) -> ShieldSkeletonDuel:
+func _new_fight(profile: EnemyProfile, seed_value: int, others: Array[EnemyState] = [], target_hp := 0) -> ShieldSkeletonDuel:
 	var player := PlayerState.new(RULES)
 	player.max_hp = 180
 	player.hp = 180
-	var duel := ShieldSkeletonDuel.new(player, _spawn(profile), seed_value, 1, 2, 1, others)
+	var target := _spawn(profile)
+	if target_hp > 0:
+		target.hp = target_hp
+		target.max_hp = target_hp
+	var duel := ShieldSkeletonDuel.new(player, target, seed_value, 1, 2, 1, others)
 	duel.begin_initiative(&"player")
 	_arena.present(duel, ProfessorArena.SkeletonBackdrop.HALL)
 	return duel
@@ -223,3 +228,62 @@ func _test_slam_particles() -> void:
 			break
 	_check(&"slam" in impacts and body_moved and blood_seen and dust_seen and impact_seen and duel.wound_hp > 0,
 		"Living slam traverses the floor, hits by drawn clip callback and emits blood, dust and camera kick")
+
+func _test_powerful_reactions() -> void:
+	var duel := _new_fight(RAT, 70, [], 90)
+	await process_frame
+	var rig := _arena._rigs[0] as OutpostFoeAnimator
+	var light := false
+	var airborne := false
+	for i in range(3):
+		if not _press(ProfessorDuel.Action.STRIKE):
+			break
+		var deadline := Time.get_ticks_msec() + 4500
+		while _arena._playing and Time.get_ticks_msec() < deadline:
+			light = light or rig._state == &"hurt"
+			airborne = airborne or rig._reaction_lift > 0.0
+			await process_frame
+		if light:
+			break
+	_check(light and not airborne, "Ordinary strike uses a light pose without launching the rat")
+	_check(_press(ProfessorDuel.Action.CAST), "Rat's real arena makes a force spell available")
+	if duel.phase != ProfessorDuel.Phase.QUESTION:
+		return
+	_arena._answer.text = str(duel._answer_value)
+	_arena._send.pressed.emit()
+	var reach := 0.0
+	var max_height := 0.0
+	var wall_hit := false
+	var max_tilt := 0.0
+	var end := Time.get_ticks_msec() + 6000
+	while _arena._playing and Time.get_ticks_msec() < end:
+		reach = maxf(reach, absf(rig.position.x - _arena._rig_homes[0].x))
+		max_height = maxf(max_height, rig._reaction_lift)
+		max_tilt = maxf(max_tilt, absf(rig._reaction_angle))
+		for item in _arena._accents._contacts:
+			if item.kind == &"wall_hit":
+				wall_hit = absf(item.point.x - _arena._stage.size.x * 0.945) < 1.0 and item.motes.size() > 0
+		await process_frame
+	_check(not _arena._playing and reach > 20.0 and max_height > 19.0 and max_tilt > 1.3 and wall_hit,
+		"Force sends this rat spinning into the bounded wall, with a second particle impact and recovery")
+
+	duel = _new_fight(DROWNED, 70)
+	await process_frame
+	rig = _arena._rigs[0] as OutpostFoeAnimator
+	_check(_press(ProfessorDuel.Action.CAST), "Drowned can take the same real force cast as the rat")
+	if duel.phase != ProfessorDuel.Phase.QUESTION:
+		return
+	_arena._answer.text = str(duel._answer_value)
+	_arena._send.pressed.emit()
+	var planted := true
+	var grip := false
+	var skid := 0.0
+	end = Time.get_ticks_msec() + 10000
+	while _arena._playing and Time.get_ticks_msec() < end:
+		if rig._state == &"heavy_hurt":
+			skid = maxf(skid, absf(rig.position.x - _arena._rig_homes[0].x))
+			grip = grip or rig._visible_frame == "heavy_hit"
+			planted = planted and absf(rig.position.y - _arena._rig_homes[0].y) < 0.01 and is_zero_approx(rig._reaction_lift)
+		await process_frame
+	_check(not _arena._playing and skid > 25.0 and planted and grip,
+		"The Drowned clutches its abdomen in a new drawn frame and skids back without lifting its feet")

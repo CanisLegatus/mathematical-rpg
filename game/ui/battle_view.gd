@@ -3,6 +3,7 @@ extends Control
 
 signal action_chosen(action: CombatSystem.Action)
 signal submitted(answer: String)
+signal combat_inventory_requested
 
 const PORTRAIT: Texture2D = preload("res://assets/portrait.png")
 const ELITE_PORTRAIT: Texture2D = preload("res://assets/portrait_elite.png")
@@ -28,6 +29,7 @@ var _player_bar: HealthMeter
 var _enemy_bar: ProgressBar
 var _keypad: GridContainer
 var _confirm: Button
+var _combat_backpack: Button
 
 
 func _ready() -> void:
@@ -51,8 +53,23 @@ func _ready() -> void:
 
 	_header = DungeonStyle.column(6)
 	content.add_child(_header)
+	var title := HBoxContainer.new()
+	_header.add_child(title)
 	_enemy_name = DungeonStyle.label("", 28, DungeonStyle.PAPER, true)
-	_header.add_child(_enemy_name)
+	_enemy_name.size_flags_horizontal = SIZE_EXPAND_FILL
+	_enemy_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	title.add_child(_enemy_name)
+	_combat_backpack = DungeonStyle.button("", 46, 15)
+	_combat_backpack.name = "CombatBackpack"
+	_combat_backpack.custom_minimum_size.x = 48
+	_combat_backpack.icon = preload("res://assets/ui/inventory/backpack.png")
+	_combat_backpack.expand_icon = true
+	_combat_backpack.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_combat_backpack.add_theme_constant_override("icon_max_width", 26)
+	_combat_backpack.tooltip_text = "Боевой рюкзак (I)"
+	_combat_backpack.focus_mode = Control.FOCUS_NONE
+	_combat_backpack.pressed.connect(func() -> void: combat_inventory_requested.emit())
+	title.add_child(_combat_backpack)
 	var fighters := HBoxContainer.new()
 	fighters.add_theme_constant_override("separation", 12)
 	_header.add_child(fighters)
@@ -174,6 +191,7 @@ func _process(_delta: float) -> void:
 
 func _refresh_trial() -> void:
 	var active: bool = _combat.trial != null
+	_combat_backpack.visible = _combat.can_open_combat_inventory()
 	_keypad.visible = active
 	_timer.visible = active
 	for child in _actions.get_children():

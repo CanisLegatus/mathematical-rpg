@@ -90,7 +90,9 @@ func inspect() -> void:
 			details = "Корень раздвинул плиты. Свободный проход остался вокруг него."
 		"Алтарь", "Кристальный алтарь":
 			details = "На краях плиты видны углубления для подношений."
-	if object.biome == RoomCatalog.Biome.SPACEX:
+	if object.is_household():
+		details = FieldObject.HOME_DETAILS[object.kind - FieldObject.HOME_BED]
+	elif object.biome == RoomCatalog.Biome.SPACEX:
 		details = FieldObject.SPACE_INSPECTIONS[object.kind]
 	elif object.biome == RoomCatalog.Biome.BEAVER:
 		details = FieldObject.BEAVER_INSPECTIONS[object.kind]
@@ -120,7 +122,8 @@ func _refresh_ambient() -> void:
 	var unit := minf(_art.size.x / texture_size.x, _art.size.y / texture_size.y)
 	if unit <= 0.0:
 		return
-	_ambient = AmbientAnimations.object_effect(object.biome, object.kind, texture_size * unit, Color.WHITE, _art.texture)
+	_ambient = null if object.is_household() else AmbientAnimations.object_effect(
+		object.biome, object.kind, texture_size * unit, Color.WHITE, _art.texture)
 	if _ambient != null:
 		_ambient.position = _art.size * 0.5
 		_art.add_child(_ambient)

@@ -3,6 +3,32 @@ extends RefCounted
 ## Physical room prop independent of terrain and wall decoration.
 ## Object state belongs here when individual actions gain game effects later.
 
+const HOME_BED := 16
+const HOME_STOVE := 17
+const HOME_PREP_TABLE := 18
+const HOME_LATRINE := 19
+const HOME_BOOKSHELF := 20
+const HOME_DESK := 21
+const HOME_CHAIR := 22
+const HOME_BENCH := 23
+const HOME_ART := ["bed", "stove", "prep_table", "latrine", "bookshelf", "desk", "chair", "lounge_bench"]
+const HOME_NAMES := ["Кровать Жульбэна", "Дровяная печь", "Кухонный стол", "Уборная",
+	"Книжный шкаф", "Письменный стол", "Стул", "Скамья"]
+const HOME_DETAILS := [
+	"Под шерстяным одеялом лежит пухлая тетрадь. Видимо, Жульбэн считает овец с выкладками.",
+	"Пахнет дровами и хлебом. У печи висит перечёркнутый рецепт алхимической каши.",
+	"На доске остались следы ножа. Рядом ступка, щепотка соли и пометка: «На глаз не мерить».",
+	"Аккуратная деревянная уборная с каменным сливом. Профессор предусмотрел всё.",
+	"Книги расставлены от «нужно срочно» до «выдам только под честное слово».",
+	"На полях формул Жульбэн записал три дела: поесть, выспаться, разобраться с бесконечностью.",
+	"Спинка отполирована локтями. На сиденье аккуратно оставили кусок мела.",
+	"Скамья рассчитана на двух спорщиков. Между ними как раз влезает раскрытая книга.",
+]
+const HOME_ACTIVITIES := {
+	HOME_BED: "Отдыхает", HOME_STOVE: "Готовит", HOME_LATRINE: "В уборной",
+	HOME_BOOKSHELF: "Разбирает книги", HOME_DESK: "Работает",
+}
+
 const NAMES = [
 	["Дозорный стол", "Стойка с оружием", "Ящики с провиантом", "Койка",
 	 "Каменный стол", "Камерная решётка", "Наковальня", "Кухонная печь",
@@ -128,8 +154,16 @@ func _init(biome_id: int, index: int, type_id: int, bounds: Rect2i) -> void:
 	footprint = bounds
 
 
+static func is_home_kind(type_id: int) -> bool:
+	return type_id >= HOME_BED and type_id <= HOME_BENCH
+
+
+func is_household() -> bool:
+	return biome == RoomCatalog.Biome.STARTER and is_home_kind(kind)
+
+
 func display_name() -> String:
-	return NAMES[biome][kind]
+	return HOME_NAMES[kind - HOME_BED] if is_household() else NAMES[biome][kind]
 
 
 func is_adjacent(cell: Vector2i) -> bool:

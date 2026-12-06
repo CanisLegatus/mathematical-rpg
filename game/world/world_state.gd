@@ -75,7 +75,8 @@ func traversal_occupancy() -> Dictionary:
 
 
 func near_mentor() -> bool:
-	return map.mentor_cell != NO_EXIT and DungeonMap.DIRECTIONS.has(map.mentor_cell - player.cell)
+	return map.mentor_battle_hp != 0 and map.is_floor(map.mentor_cell) \
+		and DungeonMap.DIRECTIONS.has(map.mentor_cell - player.cell)
 
 
 func descend() -> void:
@@ -397,7 +398,10 @@ func _get_sector(at: Vector3i) -> Dictionary:
 		var local_seed := global_map.local_seed(at)
 		var layout := SectorLayouts.generate(biome, 1 + at.z * 2, local_seed, at == WorldAtlas.ORIGIN)
 		_install_portals(layout, at)
-		_install_internal_doors(layout, local_seed)
+		var home_approach: Dictionary[Vector2i, bool] = {}
+		if at == WorldAtlas.ORIGIN and biome == RoomCatalog.Biome.STARTER:
+			home_approach = MentorHome.install(layout, local_seed)
+		_install_internal_doors(layout, local_seed, home_approach)
 		local = {"map": layout, "enemies": _new_enemies(layout, at.z + 1, local_seed)}
 	_seed_medkit(local["map"], local["enemies"], global_map.local_seed(at))
 	_residents[at] = local
@@ -567,7 +571,8 @@ func _choose_stairs(layout: DungeonMap, depth_delta: int, distances: PackedInt32
 	return NO_EXIT
 
 
-func _install_internal_doors(layout: DungeonMap, local_seed: int) -> void:
+func _install_internal_doors(layout: DungeonMap, local_seed: int,
+		home_approach: Dictionary[Vector2i, bool] = {}) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = local_seed ^ 0x37514677
 	var density := 0.59
@@ -605,7 +610,10 @@ func _install_internal_doors(layout: DungeonMap, local_seed: int) -> void:
 			continue
 		@warning_ignore("integer_division")
 		var cell := Vector2i(i % layout.size.x, i / layout.size.x)
-		if excluded.has(cell) or layout.room_index_at.has(cell):
+		var door_gap := (cell - layout.mentor_home_entry).abs()
+		if excluded.has(cell) or layout.room_index_at.has(cell) or layout.mentor_home_floor.has(cell) \
+				or cell in layout.mentor_home_connector \
+				or (layout.mentor_home_entry != NO_EXIT and door_gap.x + door_gap.y < 4):
 			continue
 		for axis: Vector2i in DungeonMap.DIRECTIONS:
 			var side := Vector2i(-axis.y, axis.x)
@@ -616,6 +624,7 @@ func _install_internal_doors(layout: DungeonMap, local_seed: int) -> void:
 			if not layout.room_index_at.has(inside) or layout.room_index_at.has(outside) \
 					or not layout.is_floor(inside) or not layout.is_floor(outside) \
 					or layout.portals.has(inside) or layout.portals.has(outside) \
+					or outside in layout.mentor_home_connector or layout.mentor_home_floor.has(outside) \
 					or layout.is_surface(cell + side) or layout.is_surface(cell - side):
 				continue
 			candidates.append({"cell": cell, "axis": axis,
@@ -646,6 +655,8 @@ func _install_internal_doors(layout: DungeonMap, local_seed: int) -> void:
 			# No keys yet: a rare lock can be forced, never a hard gate.
 			if rng.randf() < 0.095:
 				state = DungeonDoor.State.LOCKED
+		if home_approach.has(cell):
+			state = DungeonDoor.State.OPEN
 		if layout.add_door(DungeonDoor.new(cell, candidate["axis"], state)):
 			placed.append(cell)
 			if state != DungeonDoor.State.OPEN and corridor >= 0:
