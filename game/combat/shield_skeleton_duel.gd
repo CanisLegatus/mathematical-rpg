@@ -143,6 +143,11 @@ func upcoming_turns(limit: int = 7) -> Array[int]:
 	return turns
 
 
+func guard_returned_without_attack() -> bool:
+	return initiative_enabled and phase == Phase.CHOOSE and last_exchange.size() == 1 \
+		and last_exchange[0].get("kind") == "guard" and last_exchange[0].get("actor") == "player"
+
+
 func current_turn_slot() -> int:
 	return _turn_actor_slot
 

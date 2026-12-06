@@ -793,19 +793,19 @@ func _fighter(parent: HBoxContainer, title: String, accent: Color) -> Dictionary
 		"name": display_name,
 		"hp": _meter(stack, "Здоровье", accent, true),
 		"stamina": _meter(stack, "Выносл.", STAMINA_COLOR),
-		"calc": _meter(stack, "÷ Матем.", MAGIC_COLOR),
+		"calc": _meter(stack, "÷ Матем.", MAGIC_COLOR, false, true),
 		"stance": stance,
 	}
 
 
-func _meter(parent: VBoxContainer, title: String, tint: Color, health := false) -> Dictionary:
+func _meter(parent: VBoxContainer, title: String, tint: Color, health := false, arcane := false) -> Dictionary:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 4)
 	parent.add_child(row)
 	var caption := DungeonStyle.label(title, 10, tint)
 	caption.custom_minimum_size.x = 46.0
 	row.add_child(caption)
-	var bar: ProgressBar = HealthMeter.make(tint, 8) if health else DungeonStyle.bar(tint, 8)
+	var bar: ProgressBar = HealthMeter.make(tint, 8, arcane) if health or arcane else DungeonStyle.bar(tint, 8)
 	bar.size_flags_horizontal = SIZE_EXPAND_FILL
 	bar.size_flags_vertical = SIZE_SHRINK_CENTER
 	row.add_child(bar)
@@ -813,7 +813,7 @@ func _meter(parent: VBoxContainer, title: String, tint: Color, health := false) 
 	amount.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	amount.custom_minimum_size.x = 30.0
 	row.add_child(amount)
-	return {"row": row, "bar": bar, "amount": amount}
+	return {"row": row, "bar": bar, "amount": amount, "arcane": arcane}
 
 
 func _add_action(action: int, title: String, hint: String, accent: Color) -> void:
@@ -1057,7 +1057,7 @@ func present(duel: ProfessorDuel, backdrop := SkeletonBackdrop.CRYPT) -> void:
 		var resident_duel := duel as HostileResidentDuel
 		_set_meter(_left["hp"], resident_duel.opening_player_hp, duel.player_hp_max)
 		_set_meter(_left["stamina"], resident_duel.opening_player_stamina, duel.player_stamina_max)
-		_set_meter(_left["calc"], resident_duel.opening_player_calc, duel.player_calc_max)
+		_set_meter(_left["calc"], resident_duel.opening_player_calc, duel.player_calc_total(), duel.player_calc_max)
 		_present_exchange()
 	elif _duel.phase == ProfessorDuel.Phase.CHOOSE:
 		_begin_deadline(ProfessorDuel.CHOICE_MS)
@@ -1141,6 +1141,9 @@ func _update() -> void:
 		elif _duel.professor_guarding:
 			_result.text = "Жульбэн под щитом. " + _upper_result
 
+	if choosing and _skeleton_mode and (_duel as ShieldSkeletonDuel).guard_returned_without_attack():
+		_result.text = "Защита принята. По инициативе у тебя ещё ход; противник пока не атаковал."
+
 
 func _set_stance(player_guarding: bool, professor_guarding: bool, professor_charged: bool) -> void:
 	var left: Label = _left["stance"]
@@ -1154,7 +1157,7 @@ func _set_stance(player_guarding: bool, professor_guarding: bool, professor_char
 func _event_hud(entry: Dictionary) -> void:
 	_set_stance(bool(entry.get("player_guarding", false)), bool(entry.get("professor_guarding", false)), bool(entry.get("professor_charged", false)))
 	_set_meter(_left["stamina"], int(entry.get("player_stamina", _duel.player_stamina)), _duel.player_stamina_max)
-	_set_meter(_left["calc"], int(entry.get("player_calc", _duel.player_calc)), _duel.player_calc_max)
+	_set_meter(_left["calc"], int(entry.get("player_calc", _duel.player_calc)), _duel.player_calc_total(), _duel.player_calc_max)
 	_set_meter(_right["stamina"], int(entry.get("professor_stamina", _duel.professor_stamina)), int(entry.get("professor_stamina_max", _duel.professor_stamina_max)))
 	_set_meter(_right["calc"], int(entry.get("professor_calc", _duel.professor_calc)), _duel.professor_calc_max)
 
@@ -1163,7 +1166,7 @@ func _sync_meters() -> void:
 	var cap := _duel.player_hp_max - _duel.wound_hp
 	_set_meter(_left["hp"], _duel.player_hp, _duel.player_hp_max, cap)
 	_set_meter(_left["stamina"], _duel.player_stamina, _duel.player_stamina_max)
-	_set_meter(_left["calc"], _duel.player_calc, _duel.player_calc_max)
+	_set_meter(_left["calc"], _duel.player_calc, _duel.player_calc_total(), _duel.player_calc_max)
 	_set_meter(_right["hp"], _duel.professor_hp, _duel.professor_hp_max)
 	_set_meter(_right["stamina"], _duel.professor_stamina, _duel.professor_stamina_max)
 	_set_meter(_right["calc"], _duel.professor_calc, _duel.professor_calc_max)
@@ -1179,7 +1182,10 @@ func _set_meter(meter: Dictionary, amount: int, maximum: int, cap := -1) -> void
 		bar.value = amount
 	var detail: Label = meter["amount"]
 	detail.text = HealthMeter.amount_text(amount, maximum, limit)
-	detail.tooltip_text = "Тяжёлые ранения: −%d к максимуму" % (maximum - limit) if limit < maximum else ""
+	detail.tooltip_text = ""
+	if limit < maximum:
+		var reason := "Исчисление заблокировано" if meter.get("arcane", false) else "Тяжёлые ранения"
+		detail.tooltip_text = "%s: −%d к максимуму" % [reason, maximum - limit]
 
 
 func _change_visible_hp(actor: String, amount: int) -> void:

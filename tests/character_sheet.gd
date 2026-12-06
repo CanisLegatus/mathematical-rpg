@@ -23,6 +23,8 @@ func _run() -> void:
 	p.stamina_spent = 2
 	p.knowledge.learn(Knowledge.MATH, 18, p.intellect)
 	p.knowledge.set_energy(Knowledge.MATH, 4, p.intellect)
+	p.knowledge.lock_mana(Knowledge.MATH, p.intellect)
+	p.knowledge.spend_concentration()
 	for i in range(5):
 		p.knowledge.train_skill("strike")
 	var saved := p.knowledge.encode()
@@ -40,7 +42,10 @@ func _run() -> void:
 	var stamina := _bar(sheet, "CharacterStamina")
 	_check(stamina != null and stamina.value == p.field_stamina() and stamina.max_value == p.field_stamina_max(), "live stamina")
 	var mana := _bar(sheet, "CharacterMana")
-	_check(mana != null and mana.value == 4 and mana.max_value == p.knowledge.capacity(Knowledge.MATH, p.intellect), "live math mana")
+	_check(mana != null and mana.value == 4 and mana.max_value == p.knowledge.total_capacity(Knowledge.MATH, p.intellect)
+		and mana.get("_effective") == p.knowledge.capacity(Knowledge.MATH, p.intellect), "live math mana with a locked section")	
+	var focus := _bar(sheet, "CharacterFocus")
+	_check(focus != null and int(focus.value) == 1 and int(focus.max_value) == 2, "focus shown as its own resource")
 	_click(sheet.find_child("SkillsTab", true, false))
 	await _frames()
 	_check(_label(sheet, "Skill_strike") == "5" and _label(sheet, "Skill_block") == "0", "trained and unused skill counts")

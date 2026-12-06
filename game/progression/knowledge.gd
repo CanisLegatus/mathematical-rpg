@@ -16,6 +16,10 @@ const FORCE := [
 const MAX_RANK := 50
 const MEDITATION_LENGTH := 3
 const STUDY_LENGTH := 15
+const MANA_BASE := 16
+const LEGACY_MANA_BASE := 8
+const CONCENTRATION_MAX := 2
+const CONCENTRATION_TURNS := 12
 
 var points: Dictionary = {}
 var mana: Dictionary = {}
@@ -23,6 +27,9 @@ var skills: Dictionary = {}
 var library_bonuses: Dictionary = {}
 var difficulty := 2
 var practice_serial := 0
+var concentration := CONCENTRATION_MAX
+var concentration_turns := 0
+var mana_locks: Dictionary = {}
 
 func rank(school: String) -> int:
 	return clampi(1 + floori(sqrt(float(points.get(school, 0)) / 12.0)), 1, MAX_RANK)
@@ -31,8 +38,57 @@ static func points_for_rank(level: int) -> int:
 	var steps := clampi(level, 1, MAX_RANK) - 1
 	return 12 * steps * steps
 
+func total_capacity(school: String, intellect: int) -> int:
+	return MANA_BASE + 2 * maxi(intellect, 1) + 2 * (rank(school) - 1) + int(library_bonuses.get(school, 0))
+
+func locked(school: String, intellect: int) -> int:
+	@warning_ignore("integer_division")
+	return clampi(int(mana_locks.get(school, 0)), 0, total_capacity(school, intellect) / 2)
+
 func capacity(school: String, intellect: int) -> int:
-	return 8 + 2 * maxi(intellect, 1) + 2 * (rank(school) - 1) + int(library_bonuses.get(school, 0))
+	return total_capacity(school, intellect) - locked(school, intellect)
+
+func lock_mana(school: String, intellect: int) -> int:
+	if not SCHOOLS.has(school):
+		return 0
+	var old_lock := locked(school, intellect)
+	var old_energy := energy(school, intellect)
+	mana_locks[school] = old_lock + 1
+	var amount := locked(school, intellect)
+	mana_locks[school] = amount
+	set_energy(school, old_energy, intellect)
+	return amount - old_lock
+
+func unlock_study(school: String, correct: int, intellect: int) -> int:
+	if not SCHOOLS.has(school):
+		return 0
+	var before := locked(school, intellect)
+	@warning_ignore("integer_division")
+	var removed := mini(before, clampi(correct, 0, STUDY_LENGTH) / 3)
+	var old_energy := energy(school, intellect)
+	mana_locks[school] = before - removed
+	set_energy(school, old_energy, intellect)
+	return removed
+
+func spend_concentration() -> bool:
+	if concentration <= 0:
+		return false
+	concentration -= 1
+	return true
+
+func advance_concentration() -> void:
+	if concentration >= CONCENTRATION_MAX:
+		return
+	concentration_turns += 1
+	if concentration_turns >= CONCENTRATION_TURNS:
+		concentration += 1
+		concentration_turns = 0
+
+func concentration_wait() -> int:
+	return 0 if concentration >= CONCENTRATION_MAX else CONCENTRATION_TURNS - concentration_turns
+
+static func meditation_seconds(education: int) -> int:
+	return 20 - 2 * clampi(education - 1, 0, 4)
 
 func energy(school: String, intellect: int) -> int:
 	return clampi(int(mana.get(school, capacity(school, intellect) if school == MATH else 0)), 0, capacity(school, intellect))
@@ -91,18 +147,29 @@ func skill_bonus(skill: String) -> float:
 
 func encode() -> Dictionary:
 	return {"points": points.duplicate(), "mana": mana.duplicate(), "skills": skills.duplicate(),
-		"library": library_bonuses.duplicate(), "difficulty": difficulty, "practice_serial": practice_serial}
+		"library": library_bonuses.duplicate(), "difficulty": difficulty, "practice_serial": practice_serial,
+		"mana_locks": mana_locks.duplicate(), "concentration": concentration, "concentration_turns": concentration_turns}
 
 func decode(value: Variant, intellect: int) -> void:
 	if not (value is Dictionary):
 		return
-	points.clear(); mana.clear(); skills.clear(); library_bonuses.clear()
+	points.clear(); mana.clear(); skills.clear(); library_bonuses.clear(); mana_locks.clear()
 	_decode_counts(value.get("points", {}), points, 30000, SCHOOLS.keys())
 	_decode_counts(value.get("skills", {}), skills, 9999, ["strike", "block", "dodge", "cast", "reflect", "absorb"])
 	_decode_counts(value.get("library", {}), library_bonuses, 10, SCHOOLS.keys())
 	_decode_counts(value.get("mana", {}), mana, 256, SCHOOLS.keys())
+	_decode_counts(value.get("mana_locks", {}), mana_locks, 256, SCHOOLS.keys())
+	for school: String in mana_locks.keys():
+		mana_locks[school] = locked(school, intellect)
+	var saved_concentration: Variant = value.get("concentration", CONCENTRATION_MAX)
+	var saved_turns: Variant = value.get("concentration_turns", 0)
+	concentration = clampi(saved_concentration if saved_concentration is int else CONCENTRATION_MAX, 0, CONCENTRATION_MAX)
+	concentration_turns = clampi(saved_turns if saved_turns is int else 0, 0, CONCENTRATION_TURNS - 1) if concentration < CONCENTRATION_MAX else 0
+	var legacy: bool = not value.has("mana_locks")
 	for school: String in mana.keys():
-		set_energy(school, int(mana[school]), intellect)
+		# A 0.10.7 expedition gets the expanded Math reserve without erasing its existing deficit.
+		var extra := MANA_BASE - LEGACY_MANA_BASE if legacy and school == MATH else 0
+		set_energy(school, int(mana[school]) + extra, intellect)
 	if value.get("difficulty") is int: difficulty = clampi(value["difficulty"], 1, 5)
 	if value.get("practice_serial") is int: practice_serial = clampi(value["practice_serial"], 0, 0x7ffffff0)
 

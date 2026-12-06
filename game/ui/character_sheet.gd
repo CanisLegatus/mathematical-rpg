@@ -175,7 +175,8 @@ func _overview() -> void:
 	if p.wound_hp > 0:
 		_note(vitals, "Тяжёлые ранения: −%d к максимуму до лечения." % p.wound_hp)
 	_meter(vitals, "Выносливость", p.field_stamina(), p.field_stamina_max(), GREEN, "CharacterStamina")
-	_meter(vitals, "Исчисление", p.knowledge.energy(Knowledge.MATH, p.intellect), p.knowledge.capacity(Knowledge.MATH, p.intellect), BLUE, "CharacterMana")
+	_mana_meter(vitals, "CharacterMana")
+	_meter(vitals, "Концентрация", p.knowledge.concentration, Knowledge.CONCENTRATION_MAX, Color("#b09af0"), "CharacterFocus")
 	var attrs := _card("Характеристики")
 	_row(attrs, "Сила", str(p.strength))
 	_row(attrs, "Ловкость", str(p.agility))
@@ -213,8 +214,24 @@ func _knowledge() -> void:
 		_note(card, "Достигнут максимальный ранг.")
 	_row(card, "Всего мастерства", str(points))
 	_row(card, "Бонус к урону школы", "+%d%%" % roundi((Knowledge.scale(rank) - 1.0) * 100.0))
-	_meter(card, "Исчисление", book.energy(school, _player.intellect), book.capacity(school, _player.intellect), BLUE, "MathMana")
-	_note(card, "В безопасном месте ману восстанавливает медитация. Учебный стол даёт больше мастерства за правильные ответы.")
+	_mana_meter(card, "MathMana")
+	if book.concentration_wait() > 0:
+		_note(card, "+1 концентрация через %d ходов на карте." % book.concentration_wait())
+	_note(card, "В безопасном месте ману восстанавливает медитация. Учебный стол снимает блокировку и развивает мастерство.")
+
+func _mana_meter(host: VBoxContainer, node_name: String) -> void:
+	var book := _player.knowledge
+	var school := Knowledge.MATH
+	var amount := book.energy(school, _player.intellect)
+	var total := book.total_capacity(school, _player.intellect)
+	var cap := book.capacity(school, _player.intellect)
+	_row(host, "Исчисление", HealthMeter.amount_text(amount, total, cap))
+	var bar := HealthMeter.make(BLUE, 8, true)
+	bar.name = node_name
+	bar.set_health(amount, total, cap)
+	host.add_child(bar)
+	if total > cap:
+		_note(host, "Заблокировано %d ед. Учёба возвращает доступ к запасу." % (total - cap))
 
 func _card(title: String, tint: Color = DungeonStyle.GOLD) -> VBoxContainer:
 	var panel := PanelContainer.new()

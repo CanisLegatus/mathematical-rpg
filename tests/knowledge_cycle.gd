@@ -31,11 +31,22 @@ func run() -> void:
 		"roles switch after reflection, and a stronger caster shortens the window")
 	verify(Knowledge.test_rank(6, 1, 2) > Knowledge.test_rank(2, 1, 2),
 		"advanced spell offers harder questions to a novice")
+	var legacy_book := Knowledge.new()
+	legacy_book.decode({"mana": {"math": 4}}, 1)
+	verify(legacy_book.total_capacity("math", 1) == 18 and legacy_book.energy("math", 1) == 12,
+		"0.10.7 mana expands from 10 to 18 while preserving six spent mana")
+	var lock_book := Knowledge.new()
+	for i in range(20):
+		lock_book.lock_mana("math", 1)
+	verify(lock_book.capacity("math", 1) == 9 and lock_book.energy("math", 1) == 9,
+		"magic exhaustion stacks, clamps the current amount and cannot lock more than half")
+	verify(lock_book.unlock_study("math", 3, 1) == 1 and lock_book.capacity("math", 1) == 10
+		and lock_book.energy("math", 1) == 9, "study unlocks capacity without creating mana")
 	var k := Knowledge.new()
 	k.set_energy("math", 2, 2)
-	verify(k.recover("math", 2, 2) == 6 and k.energy("math", 2) == 8, "2/3 restores six of ten missing mana")
+	verify(k.recover("math", 2, 2) == 12 and k.energy("math", 2) == 14, "2/3 restores twelve of eighteen missing mana")
 	k.set_energy("physics", 3, 2)
-	verify(not k.spend({"math": 2, "physics": 4}, 2) and k.energy("math", 2) == 8, "failed multi-school payment is atomic")
+	verify(not k.spend({"math": 2, "physics": 4}, 2) and k.energy("math", 2) == 14, "failed multi-school payment is atomic")
 	verify(k.spend({"math": 2, "physics": 3}, 2), "multi-school costs can be paid together")
 	k.award_cast({"math": 2, "physics": 3}, 2)
 	verify(k.points.get("physics") == 3 and k.points.get("math") == 2, "successful practice is proportional to cost")
@@ -99,44 +110,73 @@ func run() -> void:
 		for task in panel._questions:
 			prompts[task.prompt] = true
 		verify(prompts.size() == 3, "three different tasks in this session")
+		var book := world.player.knowledge
+		var intellect := world.player.intellect
+		verify(book.concentration == 1 and panel._question_ms == 18000 and panel._deadline_ms > 0,
+			"committing a session spends concentration and starts the default real timer")
 		for i in range(3):
-			panel.submit(panel._questions[i].answer() if i < 2 else "99999")
+			if i == 2:
+				panel._deadline_ms = maxi(1, Time.get_ticks_msec() - 1)
+			panel.submit(panel._questions[i].answer())
 			panel._advance()
-		verify(panel._correct == 2 and world.player.knowledge.energy("math", world.player.intellect) == 6,
-			"complete 2/3 session restores two thirds of missing mana")
+		verify(panel._correct == 2 and book.energy("math", intellect) == 11 and book.locked("math", intellect) == 1,
+			"a late correct answer counts as a timeout, locks mana and leaves two thirds of the accessible deficit restored")
 		var copy := WorldState.load_expedition(game.BALANCE, game.DUNGEON, game.SKELETON, game.ELITE, game._save_path)
-		verify(not copy.is_empty() and copy["world"].player.knowledge.energy("math", world.player.intellect) == 6,
-			"actual save/load keeps restored mana")
+		verify(not copy.is_empty() and copy["world"].player.knowledge.energy("math", intellect) == 11
+			and copy["world"].player.knowledge.locked("math", intellect) == 1 and copy["world"].player.knowledge.concentration == 1,
+			"actual save/load keeps mana, exhaustion and concentration")
 		panel.close()
 		verify(game._game.visible and WorldState.has_saved_expedition(game._save_path), "close returns to the saved expedition")
 		game._meditate_button.pressed.emit()
 		panel._advance()
-		panel.submit(panel._questions[0].answer())
+		panel.submit("99999")
+		panel._advance()
+		panel._deadline_ms = maxi(1, Time.get_ticks_msec() - 1)
+		panel._process(0)
+		verify(panel._revealed and "Время вышло" in panel._feedback.text, "timer expires without a tap")
 		panel.close()
-		verify(world.player.knowledge.energy("math", world.player.intellect) == 6, "abandoning a session grants no mana")
+		verify(book.energy("math", intellect) == 11 and book.concentration == 0 and book.locked("math", intellect) == 3,
+			"abandoning a session grants no mana and doesn't erase the already applied mistake")
+		game._meditate_button.pressed.emit()
+		panel._advance()
+		verify(panel._action.disabled and panel._questions.is_empty(), "cannot start with no concentration")
+		panel.close()
+		for i in range(Knowledge.CONCENTRATION_TURNS - 1):
+			game._turns.wait_turn(10000 * (i + 1))
+			world.enemies.clear()
+		verify(book.concentration == 0 and book.concentration_wait() == 1, "concentration is still spent one world turn early")
+		var track_copy := Knowledge.new()
+		track_copy.decode(book.encode(), intellect)
+		verify(track_copy.concentration == 0 and track_copy.concentration_wait() == 1, "recharge progress survives save and load")
+		game._turns.wait_turn(10000 * Knowledge.CONCENTRATION_TURNS)
+		world.enemies.clear()
+		verify(book.concentration == 1, "twelfth world turn returns one concentration")
+		game._refresh()
 		game._meditate_button.pressed.emit()
 		panel._advance()
 		for i in range(3):
 			panel.submit(panel._questions[i].answer())
 			panel._advance()
-		var capacity := world.player.knowledge.capacity("math", world.player.intellect)
-		verify(world.player.knowledge.energy("math", world.player.intellect) == capacity, "3/3 replenishes the reserve")
+		verify(book.energy("math", intellect) == book.capacity("math", intellect) and book.locked("math", intellect) == 3,
+			"3/3 replenishes only the accessible reserve, and doesn't clear locks")
 		panel.close()
+
 		var old_save := ExpeditionSave.encode_player(world.player)
 		old_save.erase("knowledge")
 		var legacy := PlayerState.new(BALANCE)
-		verify(ExpeditionSave.decode_player(legacy, old_save, world.map) and legacy.knowledge.energy("math", legacy.intellect) == 10,
+		verify(ExpeditionSave.decode_player(legacy, old_save, world.map) and legacy.knowledge.energy("math", legacy.intellect) == 18,
 			"0.10.6-shaped player record migrates without wiping the expedition")
 		var before := world.player.knowledge.energy("math", world.player.intellect)
 		var before_rank := world.player.knowledge.rank("math")
 		panel.present(world.player, true, world.seed_value)
 		panel._advance()
-		verify(panel._questions.size() == 15, "books retain the complete study session")
+		verify(panel._questions.size() == 15 and panel._deadline_ms == 0, "book study stays untimed")
 		for i in range(15):
 			panel.submit(panel._questions[i].answer())
 			panel._advance()
-		verify(world.player.knowledge.rank("math") > before_rank and world.player.knowledge.energy("math", world.player.intellect) == before,
-			"books improve mastery and capacity without refilling mana")
+		verify(world.player.knowledge.rank("math") > before_rank and world.player.knowledge.energy("math", world.player.intellect) == before
+			and book.locked("math", intellect) == 0 and book.concentration == 0,
+			"books unlock mana and improve mastery without refilling mana or concentration")
 		panel.close()
 	WorldState.clear_saved_expedition(game._save_path)
 	game.queue_free()

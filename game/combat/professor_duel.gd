@@ -648,6 +648,9 @@ func use_expedition_mana() -> void:
 	player_calc_max = _learner.knowledge.capacity(Knowledge.MATH, _intellect)
 	player_calc = _learner.knowledge.energy(Knowledge.MATH, _intellect)
 
+func player_calc_total() -> int:
+	return _learner.knowledge.total_capacity(Knowledge.MATH, _intellect) if _real_resources else player_calc_max
+
 func _sync_player_mana() -> void:
 	if _real_resources:
 		_learner.knowledge.set_energy(Knowledge.MATH, player_calc, _intellect)

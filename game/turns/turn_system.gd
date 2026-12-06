@@ -34,6 +34,11 @@ func _init(state: WorldState, arithmetic: MathSettings, cinematic_encounters := 
 	_math = MathEngine.new(world.seed_value ^ 0x34d2f619, arithmetic)
 
 
+func _count_world_turn() -> void:
+	turn_count += 1
+	world.player.knowledge.advance_concentration()
+
+
 func take_field_impacts() -> Array[Dictionary]:
 	var result := field_impacts
 	field_impacts = []
@@ -54,7 +59,7 @@ func move(direction: Vector2i, now_ms: int) -> bool:
 	if target_foe != null and world.map.npc_battle != null and world.map.npc_battle.locks(target_foe):
 		return false
 	stop_rest()
-	turn_count += 1
+	_count_world_turn()
 	_enemy_cursor = 0
 	_using_stairs = false
 	_attacked_by_player = target_foe
@@ -111,7 +116,7 @@ func attack_resident(cell: Vector2i) -> bool:
 	if resident_context(cell).is_empty():
 		return false
 	stop_rest()
-	turn_count += 1
+	_count_world_turn()
 	_enemy_cursor = 0
 	_using_stairs = false
 	_attacked_by_player = null
@@ -197,7 +202,7 @@ func cross_broken_gateway() -> bool:
 	stop_rest()
 	if not world.transition_via(world.player.cell, true):
 		return false
-	turn_count += 1
+	_count_world_turn()
 	_enemy_cursor = 0
 	_using_stairs = false
 	_attacked_by_player = null
@@ -299,7 +304,7 @@ func change_equipment(id: String, put_on: bool, now_ms: int) -> bool:
 
 func _spend_action_turn(now_ms: int) -> void:
 	_recover_on_field()
-	turn_count += 1
+	_count_world_turn()
 	_enemy_cursor = 0
 	_using_stairs = false
 	_attacked_by_player = null
@@ -662,7 +667,7 @@ func join_npc_battle(_now_ms: int, side: int = 0) -> bool:
 	var foes := battle.living_foes()
 	var friendlies := battle.living_friends()
 	stop_rest()
-	turn_count += 1
+	_count_world_turn()
 	_enemy_cursor = 0
 	_using_stairs = false
 	_attacked_by_player = null

@@ -11,7 +11,13 @@ var _correct := 0
 var _revealed := false
 var _body: VBoxContainer
 var _masthead: Label
-var _energy: ProgressBar
+var _energy: HealthMeter
+var _focus: Label
+var _clock_line: HBoxContainer
+var _clock_text: Label
+var _clock: ProgressBar
+var _deadline_ms := 0
+var _question_ms := 0
 var _scroll: ScrollContainer
 var _title: Label
 var _mode: Label
@@ -63,8 +69,11 @@ func _ready() -> void:
 			saved.emit())
 	_track = DungeonStyle.label("", 15, DungeonStyle.GOLD)
 	_body.add_child(_track)
-	_energy = DungeonStyle.bar(Color("#79b7f4"), 7)
+	_energy = HealthMeter.make(Color("#79b7f4"), 7, true)
 	_body.add_child(_energy)
+	_focus = DungeonStyle.label("", 13, DungeonStyle.MUTED)
+	_focus.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_body.add_child(_focus)
 	var slate := PanelContainer.new()
 	var slate_edge := DungeonStyle.box(Color("#241f2b"), Color("#946b43"), 13)
 	slate_edge.set_corner_radius_all(8)
@@ -72,6 +81,19 @@ func _ready() -> void:
 	_body.add_child(slate)
 	var exercise := DungeonStyle.column(8)
 	slate.add_child(exercise)
+	_clock_line = HBoxContainer.new()
+	_clock_line.add_theme_constant_override("separation", 10)
+	exercise.add_child(_clock_line)
+	_clock = DungeonStyle.bar(DungeonStyle.GOLD, 7)
+	_clock.size_flags_horizontal = SIZE_EXPAND_FILL
+	_clock.size_flags_vertical = SIZE_SHRINK_CENTER
+	_clock_line.add_child(_clock)
+	_clock_text = DungeonStyle.label("", 14, DungeonStyle.GOLD, true)
+	_clock_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_clock_text.custom_minimum_size.x = 53
+	_clock_line.add_child(_clock_text)
+	_clock_line.hide()
+	set_process(false)
 	_prompt = DungeonStyle.label("", 30, DungeonStyle.PAPER, true)
 	_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_prompt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -117,10 +139,11 @@ func present(player: PlayerState, studying: bool, seed_value: int) -> void:
 	_index = 0
 	_correct = 0
 	_revealed = false
+	_stop_clock()
 	set_meta("run_seed", seed_value)
 	_scroll.scroll_vertical = 0
-	_mode.text = ("За верные решения вы получите больше мастерства, но не восстановите ману." if studying else
-		"Три примера без таймера. Каждый верный ответ возвращает треть недостающего Исчисления.")
+	_mode.text = ("Книги развивают мастерство и снимают блокировку запаса. Мана не пополняется." if studying else
+		"Три примера на время за 1 концентрацию. Ошибка блокирует 1 ед. Исчисления.")
 	_title.text = "Учебный стол" if studying else "Медитация"
 	_difficulty.select(player.knowledge.difficulty - 1)
 	_difficulty.disabled = false
@@ -130,20 +153,28 @@ func present(player: PlayerState, studying: bool, seed_value: int) -> void:
 	_action.show()
 	_action.text = "Начать практику" if studying else "Начать медитацию"
 	_update_track()
+	_action.disabled = not studying and player.knowledge.concentration <= 0
+	if _action.disabled:
+		_prompt.text = "Нужно сосредоточиться"
+		_feedback.text = "Ещё %d ходов на карте до следующей медитации." % player.knowledge.concentration_wait()
 	show()
 
 func _update_track() -> void:
 	var book := _player.knowledge
-	_track.text = "Математика %d · Исчисление %d/%d" % [book.rank(Knowledge.MATH),
-		book.energy(Knowledge.MATH, _player.intellect), book.capacity(Knowledge.MATH, _player.intellect)]
-	_energy.max_value = book.capacity(Knowledge.MATH, _player.intellect)
-	_energy.value = book.energy(Knowledge.MATH, _player.intellect)
+	var amount := book.energy(Knowledge.MATH, _player.intellect)
+	var cap := book.capacity(Knowledge.MATH, _player.intellect)
+	var total := book.total_capacity(Knowledge.MATH, _player.intellect)
+	_track.text = "Математика %d · Исчисление %s" % [book.rank(Knowledge.MATH), HealthMeter.amount_text(amount, total, cap)]
+	_energy.set_health(amount, total, cap)
+	_focus.text = "Концентрация %d/%d" % [book.concentration, Knowledge.CONCENTRATION_MAX]
+	if book.concentration_wait() > 0:
+		_focus.text += " · +1 через %d ходов" % book.concentration_wait()
 
 func _session_size() -> int:
 	return Knowledge.STUDY_LENGTH if _studying else Knowledge.MEDITATION_LENGTH
 
 func _advance() -> void:
-	if _player == null:
+	if _player == null or _action.disabled or (not _questions.is_empty() and _index >= _questions.size()):
 		return
 	if _questions.is_empty():
 		_build_session()
@@ -158,6 +189,8 @@ func _advance() -> void:
 
 func _build_session() -> void:
 	var book := _player.knowledge
+	if not _studying and not book.spend_concentration():
+		return
 	book.practice_serial += 1
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([get_meta("run_seed"), book.practice_serial, _studying])
@@ -167,6 +200,7 @@ func _build_session() -> void:
 		if not known.has(task.prompt):
 			known[task.prompt] = true
 			_questions.append(task)
+	_update_track()
 	saved.emit()
 	_difficulty.disabled = true
 	_show_question()
@@ -179,22 +213,65 @@ func _show_question() -> void:
 	_answers.show()
 	_action.text = "Ответить"
 
+	if not _studying:
+		_question_ms = Knowledge.meditation_seconds(_player.knowledge.difficulty) * 1000
+		_deadline_ms = Time.get_ticks_msec() + _question_ms
+		_clock.max_value = _question_ms
+		_clock_line.show()
+		_draw_clock(_question_ms)
+		set_process(true)
+
+func _process(_delta: float) -> void:
+	var remaining := maxi(0, _deadline_ms - Time.get_ticks_msec())
+	if remaining == 0:
+		_resolve(false, true)
+	else:
+		_draw_clock(remaining)
+
+func _draw_clock(ms: int) -> void:
+	_clock.value = ms
+	_clock_text.text = "%d с" % ceili(ms / 1000.0)
+	_clock_text.add_theme_color_override("font_color", DungeonStyle.RED if ms < 5000 else DungeonStyle.GOLD)
+
+func _stop_clock() -> void:
+	_deadline_ms = 0
+	set_process(false)
+	_clock_line.hide()
+
 func submit(value: String) -> void:
-	if _index >= _questions.size() or _revealed or value.strip_edges().is_empty():
+	if _index >= _questions.size() or _revealed:
+		return
+	if _deadline_ms > 0 and Time.get_ticks_msec() >= _deadline_ms:
+		_resolve(false, true)
+	elif not value.strip_edges().is_empty():
+		_resolve(_questions[_index].accepts(value), false)
+
+func _resolve(accepted: bool, timed_out: bool) -> void:
+	if _player == null or _revealed or _index >= _questions.size():
 		return
 	var task := _questions[_index]
 	_revealed = true
-	var accepted := task.accepts(value)
+	_stop_clock()
+	var result := "Верно."
 	if accepted:
 		_correct += 1
-	_feedback.text = "%s  %s" % ["Верно." if accepted else "Ответ: %s." % task.answer(), task.explanation]
+	else:
+		result = "%s Ответ: %s." % ["Время вышло." if timed_out else "Неверно.", task.answer()]
+		if not _studying:
+			var loss := _player.knowledge.lock_mana(Knowledge.MATH, _player.intellect)
+			result += " Заблокировано Исчисления: +%d." % loss if loss > 0 else " Блокировка уже на пределе."
+			_update_track()
+			saved.emit()
+	_feedback.text = "%s %s" % [result, task.explanation]
 	_answers.hide()
 	_action.text = "Итог" if _index + 1 == _questions.size() else "Следующая задача"
 
 func _finish() -> void:
 	var book := _player.knowledge
 	var restored := 0
+	var unlocked := 0
 	if _studying:
+		unlocked = book.unlock_study(Knowledge.MATH, _correct, _player.intellect)
 		book.learn(Knowledge.MATH, _correct * 2, _player.intellect)
 		if _correct >= 12 and not book.library_bonuses.has(Knowledge.MATH):
 			var old := book.energy(Knowledge.MATH, _player.intellect)
@@ -204,7 +281,7 @@ func _finish() -> void:
 		restored = book.recover(Knowledge.MATH, _correct, _player.intellect)
 		book.learn(Knowledge.MATH, floori(_correct / 3.0), _player.intellect)
 	_prompt.text = "%d / %d" % [_correct, _session_size()]
-	_feedback.text = ("Мастерство +%d. Запас не пополнялся." % (_correct * 2) if _studying else
+	_feedback.text = ("Мастерство +%d. Разблокировано Исчисления: %d. Мана не пополнялась." % [_correct * 2, unlocked] if _studying else
 		"Восстановлено Исчисления: +%d." % restored)
 	_answers.hide()
 	_action.hide()
@@ -220,6 +297,9 @@ func _key(mark: String) -> void:
 
 func close() -> void:
 	if visible:
+		if _deadline_ms > 0 and Time.get_ticks_msec() >= _deadline_ms:
+			_resolve(false, true)
+		_stop_clock()
 		hide()
 		_player = null
 		closed.emit()

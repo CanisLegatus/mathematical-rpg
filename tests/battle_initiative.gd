@@ -7,6 +7,7 @@ var _failed := 0
 func _initialize() -> void:
 	_calendar()
 	_battle_openings()
+	_guard_double_turn()
 	_crowd()
 	_friendly_combat()
 	if _failed == 0:
@@ -87,6 +88,19 @@ func _battle_openings() -> void:
 	var old := failed.last_exchange.duplicate(true)
 	failed.begin_initiative(&"failed_flee", 5)
 	_check(failed.last_exchange == old, "Repeated entry cannot double-apply enemy damage")
+
+
+func _guard_double_turn() -> void:
+	var duel := _fixture(1)
+	duel.enemy_state.speed = 60
+	duel.enemy_state.profile.kind = EnemyProfile.Kind.SHIELD
+	duel.begin_initiative(&"player")
+	duel.professor_charged = true
+	_check(duel.choose(ProfessorDuel.Action.BLOCK) and duel.guard_returned_without_attack() and duel.professor_charged,
+		"The first guard is spent and the second player turn is recognized before any enemy action")
+	_check(duel.choose(ProfessorDuel.Action.BLOCK) and not duel.guard_returned_without_attack()
+		and duel.last_exchange.any(func(event: Dictionary) -> bool: return event["kind"] == "ram"),
+		"The second guard precedes the ram and must not show the consecutive-turn hint")
 
 
 func _crowd() -> void:
