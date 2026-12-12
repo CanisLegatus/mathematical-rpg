@@ -109,8 +109,8 @@ func _test_friendly_admission() -> void:
 	_fixture(foes)
 	_world.map.mentor_cell = stand
 	_turns.move(Vector2i.RIGHT, 120)
-	_check(_turns.field_encounter != null and _turns.field_encounter.friendlies.is_empty(),
-		"An available mentor will not join a player-initiated attack")
+	_check(_turns.field_encounter != null and _turns.field_encounter.friendlies.size() == 1,
+		"An available mentor will answer a call against an existing enemy even if the hero strikes first")
 
 	_fixture(foes)
 	_world.map.mentor_cell = Vector2i(15, 8)

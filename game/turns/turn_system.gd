@@ -152,7 +152,7 @@ func attack_resident(cell: Vector2i) -> bool:
 	_attacked_by_player = actor
 	if actor != null:
 		OutpostPopulation.provoke(world, actor)
-		_begin_combat(actor, Time.get_ticks_msec())
+		_begin_combat(actor, Time.get_ticks_msec(), true)
 	else:
 		_begin_resident_duel(true)
 	return true
@@ -367,7 +367,7 @@ func use_numeric_combat_medkit() -> CombatSystem.Round:
 	return result
 
 
-func _begin_combat(enemy: EnemyState, now_ms: int) -> void:
+func _begin_combat(enemy: EnemyState, now_ms: int, provocation := false) -> void:
 	stop_rest()
 	phase = Phase.COMBAT
 	# Other biomes retain their existing opponents; the first cinematic enemy
@@ -377,7 +377,7 @@ func _begin_combat(enemy: EnemyState, now_ms: int) -> void:
 				or enemy.profile in [world.regular_profile, world.elite_profile]):
 		combat = null
 		if _field_encounters:
-			field_encounter = FieldEncounter.new(world, enemy, enemy == _attacked_by_player)
+			field_encounter = FieldEncounter.new(world, enemy, enemy == _attacked_by_player, provocation)
 			phase = Phase.STANDOFF
 			return
 		var allies := _skeleton_allies(enemy)
@@ -783,30 +783,46 @@ func _start_watch_clash(guard: EnemyState, foe: EnemyState) -> void:
 	if sector.npc_battle != null and sector.npc_battle.is_active():
 		return
 	var anchor := OutpostCombat.as_ally(guard)
+	var battle := NpcBattle.new([anchor], [foe])
+	battle.side_relations[0] = NpcBattle.Relation.NEUTRAL
+	battle.side_names[0] = "Стража заставы"
+	_rally_npc_battle(battle, guard.profile.field_faction, guard)
+	sector.npc_battle = battle
+	_catch_up_npc_battle()
+
+
+func _rally_npc_battle(battle: NpcBattle, friendly_faction: StringName, guard: EnemyState = null) -> void:
+	var sector := world.map
+	var foe := battle.opponents[0]
 	var allies: Array[BattleAlly] = []
-	var sources: Dictionary[BattleAlly, EnemyState] = {anchor: guard}
-	var squads := {anchor: guard.outpost_squad}
+	var sources: Dictionary[BattleAlly, EnemyState] = {}
+	var squads := {}
+	if guard != null:
+		sources[battle.allies[0]] = guard
+		squads[battle.allies[0]] = guard.outpost_squad
 	for member in world.enemies:
+		var faction := member.profile.field_faction
 		if member == guard or member.hp <= 0 or not member.neutral or not OutpostPopulation.is_watch(member) \
-				or not OutpostPopulation.hostile_to(world, member, foe):
+				or not OutpostPopulation.hostile_to(world, member, foe) \
+				or FieldAggro.hostile(sector.field_hostilities, faction, friendly_faction) \
+				or FieldAggro.hostile(sector.field_hostilities, friendly_faction, faction):
 			continue
 		var ally := OutpostCombat.as_ally(member)
 		allies.append(ally)
 		sources[ally] = member
 		squads[ally] = member.outpost_squad
-	var battle := NpcBattle.new([anchor], [foe])
-	battle.side_relations[0] = NpcBattle.Relation.NEUTRAL
-	battle.side_names[0] = "Стража заставы"
+	var contacts := battle.opponents.duplicate()
 	var hostile_pool := world.enemies.filter(func(candidate: EnemyState) -> bool:
 		return candidate != _attacked_by_player and candidate.profile.field_faction == foe.profile.field_faction)
 	battle.gather_reinforcements(world, allies, squads, hostile_pool)
 	for ally in battle.allies:
-		battle.field_allies[ally] = sources[ally]
+		if sources.has(ally):
+			battle.field_allies[ally] = sources[ally]
 	battle.sync_field_allies()
 	for opponent in battle.opponents:
+		if guard != null or not contacts.has(opponent):
+			FieldAggro.forget(opponent)
 		_prepare_shield_skeleton(opponent)
-	sector.npc_battle = battle
-	_catch_up_npc_battle()
 
 
 func _start_npc_battle(contacts: Array[EnemyState]) -> void:
@@ -834,12 +850,7 @@ func _start_npc_battle(contacts: Array[EnemyState]) -> void:
 	var battle := NpcBattle.new([mentor], foes)
 	if sector.mentor_hostile:
 		battle.side_relations[0] = NpcBattle.Relation.HOSTILE
-	var hostile_faction := foes[0].profile.field_faction
-	var pool := world.enemies.filter(func(foe: EnemyState) -> bool:
-		return foe.profile.field_faction == hostile_faction and foe != _attacked_by_player)
-	battle.gather_reinforcements(world, [], {}, pool)
-	for foe in battle.opponents:
-		_prepare_shield_skeleton(foe)
+	_rally_npc_battle(battle, sector.mentor_field_faction())
 	sector.npc_battle = battle
 
 

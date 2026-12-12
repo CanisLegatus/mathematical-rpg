@@ -83,6 +83,30 @@ func _test_reinforcement_stride(view: DungeonView, world: WorldState, map: Dunge
 	_check(layer.tracks.is_empty(), "Brief route pulses clear themselves without another world turn")
 
 
+func _test_opening_exchange_waits(view: DungeonView, world: WorldState, map: DungeonMap) -> void:
+	map.npc_battle = null
+	var contact := EnemyState.new(REGULAR, FOE, 1, false, RULES)
+	var origin := Vector2i(11, 10)
+	var reserve := EnemyState.new(REGULAR, origin, 1, false, RULES)
+	world.enemies.assign([contact, reserve])
+	view.draw_state(world, map.biome)
+	await process_frame
+	var mentor := BattleAlly.new("Профессор Жульбэн", MENTOR)
+	var clash := NpcBattle.new([mentor], [contact])
+	clash.gather_reinforcements(world)
+	var destination := reserve.cell
+	clash.last_exchange = [{"source": mentor, "target": reserve, "from": MENTOR, "to": destination,
+		"damage": 2, "magic": false, "kind": "hit"}]
+	map.npc_battle = clash
+	view.draw_state(world, map.biome)
+	var sprite: Sprite2D = view._sprite_by_foe[reserve]
+	_check(view._npc_stride_targets.has(sprite) and sprite.position.is_equal_approx(view._tile_position(origin))
+		and not view._npc_battle_fx._target.visible, "Even a new clash with an opening hit shows the approach first")
+	await create_timer(0.58).timeout
+	_check(not view._npc_stride_targets.has(sprite) and sprite.position.is_equal_approx(view._tile_position(destination)),
+		"The reserve reaches its reserved endpoint without snapping early")
+
+
 func _run() -> void:
 	root.size = Vector2i(444, 888)
 	var view := DungeonView.new()
@@ -150,6 +174,7 @@ func _run() -> void:
 	view.draw_state(world, map.biome)
 	_check(layer.markers.is_empty(), "Finished fights remove the live swords marker immediately")
 	await _test_reinforcement_stride(view, world, map)
+	await _test_opening_exchange_waits(view, world, map)
 	view.queue_free()
 	await process_frame
 	if failures == 0:

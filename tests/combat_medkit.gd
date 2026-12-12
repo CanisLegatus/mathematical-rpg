@@ -56,6 +56,9 @@ func _run() -> void:
 		and inventory.bag.get("medkit") == 2, "Sparring does not see or consume real field items")
 	var target := Vector2i(-1, -1)
 	world.enemies.clear()
+	# Keep the medkit timing scenario strictly one-on-one; in expeditions
+	# the mentor would now reinforce this opening strike on an enemy.
+	world.map.remove_defeated_mentor()
 	for delta in DungeonMap.DIRECTIONS:
 		var candidate: Vector2i = player.cell + delta
 		if world.map.can_step(player.cell, candidate, world.traversal_occupancy()) and not world.map.portals.has(candidate) \

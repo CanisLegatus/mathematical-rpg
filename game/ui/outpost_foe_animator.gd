@@ -87,6 +87,15 @@ func reset() -> void:
 
 
 func play(state: StringName, hold_at_windup: bool = false) -> void:
+	if neutral_art != null:
+		_state = state if OutpostCombatArt.CLIPS.has(state) or state == &"brace" else &"idle"
+		_time = 0.0
+		_sent = false
+		_pause = 0.0
+		_blocked = hold_at_windup
+		_striding = false
+		queue_redraw()
+		return
 	if kind == 0:
 		super.play(state, hold_at_windup)
 		return
@@ -185,7 +194,39 @@ func shatter(direction: Vector2, survives: bool) -> void:
 	shatter_finished.emit.call_deferred()
 
 
+func _process_neutral(delta: float) -> void:
+	if not is_visible_in_tree() or not _alive:
+		return
+	_clock = fposmod(_clock + delta, 40.0)
+	if OutpostCombatArt.CLIPS.has(_state) and not _defeated:
+		var clip: Array = OutpostCombatArt.CLIPS[_state]
+		var step := maxf(0.0, delta - _pause)
+		_pause = maxf(0.0, _pause - delta)
+		if not (_blocked and _time >= 0.17):
+			_time += step
+		var contact: float = clip[1]
+		if not _sent and contact >= 0.0 and _time >= contact:
+			_sent = true
+			if _state in [&"cast", &"weak_cast"]:
+				force_released.emit(_state)
+			impact.emit(_state)
+			if _pause > 0.0:
+				queue_redraw()
+				return
+		if _time >= float(clip[0]):
+			var completed := _state
+			_defeated = completed == &"down"
+			if not _defeated:
+				_state = &"brace" if completed == &"blockade" else &"idle"
+				_time = 0.0
+			finished.emit(completed)
+	queue_redraw()
+
+
 func _process(delta: float) -> void:
+	if neutral_art != null:
+		_process_neutral(delta)
+		return
 	if kind == EnemyProfile.Kind.SHIELD or _breaking:
 		super._process(delta)
 		return
@@ -244,14 +285,24 @@ func _choose_frame() -> String:
 	return "recover"
 
 
-var neutral_art: Texture2D
+var _neutral_motion: Texture2D
+var _striding := false
+var visible_neutral_cel := 0
+var neutral_art: Texture2D:
+	set(value):
+		neutral_art = value
+		_neutral_motion = OutpostCombatArt.motion_for(value)
+
+
+func set_neutral_stride(stride: bool) -> void:
+	_striding = stride and neutral_art != null
 
 
 func _draw() -> void:
 	if neutral_art != null:
-		var pose := _root_pose()
-		var at := pose_origin() + Vector2(pose.x, pose.y) * pose_unit()
-		OutpostCombatArt.draw_actor(self, neutral_art, at, pose.z, _state == &"down")
+		visible_neutral_cel = OutpostCombatArt.frame_at(_state, _time, _clock, _striding)
+		var feet := pose_origin() + Vector2.RIGHT * _root_pose().x * pose_unit()
+		OutpostCombatArt.draw_actor(self, neutral_art, _neutral_motion, feet, visible_neutral_cel)
 		return
 	if kind == 0:
 		super._draw()

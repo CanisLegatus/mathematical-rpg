@@ -52,7 +52,7 @@ func _ready() -> void:
 
 func play(state: StringName, hold_at_windup: bool = false) -> void:
 	if state not in [&"idle", &"book", &"cast", &"weak_cast", &"guard", &"hurt", &"heavy_hurt", &"dodge",
-			&"absorb", &"reflect", &"charge", &"heal", &"rest", &"down"]:
+			&"absorb", &"reflect", &"charge", &"heal", &"rest", &"down", &"ward", &"sweep"]:
 		state = &"idle"
 	# Don't re-wind a held pose if a refreshed HUD repeats the same request.
 	if state == _state and hold_at_windup and _hold:
@@ -60,6 +60,7 @@ func play(state: StringName, hold_at_windup: bool = false) -> void:
 	if state == &"idle" and _state != &"idle":
 		_idle_clock = 0.0
 	_state = state
+	_striding = false
 	_contact_hold = 0.0
 	_frame = 0
 	_frame_time = 0.0
@@ -80,6 +81,8 @@ func hold_contact(seconds: float) -> void:
 
 func _dwell() -> Array:
 	match _state:
+		&"ward": return [0.08, 0.14, 0.21, 0.12]
+		&"sweep": return BOOK_DWELL
 		&"book": return BOOK_DWELL
 		&"cast": return CAST_DWELL
 		&"weak_cast": return WEAK_DWELL
@@ -92,7 +95,7 @@ func _dwell() -> Array:
 		&"charge": return [0.11, 0.38, 0.13]
 		&"heal": return [0.08, 0.22, 0.10]
 		&"rest": return [0.08, 0.25, 0.13]
-		&"down": return [0.11]
+		&"down": return [0.08, 0.11, 0.14, 0.09] if neutral_art != null else [0.11]
 	return []
 
 
@@ -105,7 +108,7 @@ func _process(delta: float) -> void:
 	_effect_age += delta
 	if not manual_force_impact and _state in [&"cast", &"weak_cast"] and _frame >= 4 and _effect_age >= FORCE_FLIGHT:
 		_send_impact()
-	if _state != &"idle" and not (_state == &"down" and _frame >= 1):
+	if _state != &"idle" and not (_state == &"down" and _frame >= _dwell().size()):
 		var dwell := _dwell()
 		var frame_delta := maxf(0.0, delta - _contact_hold)
 		_contact_hold = maxf(0.0, _contact_hold - delta)
@@ -163,6 +166,8 @@ func pose_origin() -> Vector2:
 
 
 func release_origin() -> Vector2:
+	if neutral_art != null:
+		return position + pose_origin() + OutpostCombatArt.spell_socket(self, neutral_art)
 	return position + pose_origin() + RELEASE_SOCKET * pose_unit()
 
 
@@ -181,14 +186,47 @@ func book_displacement() -> float:
 	return book_advance * (1.0 - smoothstep(0.0, BOOK_DWELL[5] + BOOK_DWELL[6] + BOOK_DWELL[7], elapsed))
 
 
-var neutral_art: Texture2D
+var _neutral_motion: Texture2D
+var _striding := false
+var visible_neutral_cel := 0
+var neutral_art: Texture2D:
+	set(value):
+		neutral_art = value
+		_neutral_motion = OutpostCombatArt.motion_for(value)
+
+
+func set_neutral_stride(stride: bool) -> void:
+	_striding = stride and neutral_art != null
+
+
+func _neutral_frame() -> int:
+	if _state == &"idle" or _striding:
+		return OutpostCombatArt.frame_at(&"idle", 0.0, _clock, _striding)
+	if _state == &"down":
+		return [15, 16, 25, 26][mini(_frame, 3)]
+	# Opposing rigs play by contact time; allies are driven by Professor's
+	# exposure clock. The impact event is emitted on entry to frame four.
+	var clip: Array = OutpostCombatArt.CLIPS.get(_state, [])
+	if clip.is_empty():
+		return 0
+	if _state in [&"book", &"sweep", &"cast", &"weak_cast"]:
+		return [0, 3, 4, 5, 6, 7, 8, 28][_frame] if _state == &"book" else (
+			[0, 3, 4, 5, 29, 7, 8, 28][_frame] if _state == &"sweep" else [0, 18, 19, 19, 20, 20, 18, 28][_frame])
+	var actual := _dwell()
+	var elapsed := _frame_time
+	var total := 0.0
+	for i in actual.size():
+		total += actual[i]
+		if i < _frame:
+			elapsed += actual[i]
+	return OutpostCombatArt.frame_at(_state, elapsed / total * float(clip[0]), _clock)
 
 
 func _draw() -> void:
 	if neutral_art != null:
+		visible_neutral_cel = _neutral_frame()
 		var at := pose_origin() - Vector2(book_displacement(), 0)
-		var lean := -0.15 if _state == &"book" and _frame in [3,4,5] else (0.17 if _state in [&"hurt", &"heavy_hurt"] else 0.0)
-		OutpostCombatArt.draw_actor(self, neutral_art, at, lean, _state == &"down")
+		OutpostCombatArt.draw_actor(self, neutral_art, _neutral_motion, at, visible_neutral_cel)
 		return
 	var pose := 0
 	var sheet := _book

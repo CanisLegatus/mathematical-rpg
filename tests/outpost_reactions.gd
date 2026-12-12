@@ -64,6 +64,75 @@ func skeleton(tile: Vector2i) -> EnemyState:
 	return foe
 
 
+func test_reserve_rally() -> void:
+	fixture(Vector2i(12, 8))
+	var guard := actor("guard", Vector2i(7, 9))
+	var captain := actor("captain", Vector2i(6, 12), 0)
+	var other_watch := actor("guard", Vector2i(7, 13), 0)
+	other_watch.outpost_squad = 99
+	var citizen := actor("citizen", Vector2i(7, 10), 0)
+	var leader := skeleton(Vector2i(8, 9))
+	var first := skeleton(Vector2i(12, 9))
+	var rear := skeleton(Vector2i(13, 10))
+	var committed := skeleton(Vector2i(5, 9))
+	committed.behavior = EnemyState.Behavior.FIGHT
+	guard.outpost_pause = false
+	for foe in [leader, first, rear]:
+		foe.patrol_id = 41
+		FieldAggro.observe(foe, SkeletonPatrols.HERO_ID, world.player.cell)
+	leader.patrol_leader = true
+	var hero_hp := world.player.hp
+	reveal()
+	turns.wait_turn(0)
+	var clash := room.npc_battle
+	check(clash != null and clash.is_active(), "Staging the three-skeleton pursuit starts a real Watch encounter")
+	if clash != null:
+		check(clash.opponents == [leader, first, rear] and clash.locks(first) and clash.locks(rear)
+			and first.field_focus == 0 and rear.field_focus == 0,
+			"All three pursuing skeletons commit to the same clash and drop the hero trail")
+		check(clash.field_allies.values().has(captain) and clash.field_allies.values().has(other_watch)
+			and not clash.locks(citizen), "Both same and nearby other squads rally; unarmed citizens aren't conscripted")
+		check(not clash.locks(committed) and turns.phase == TurnSystem.Phase.PLAYER and world.player.hp == hero_hp,
+			"A committed fighter is not borrowed; an adjacent reserve does not open a second fight with the hero")
+		check(clash.approaches.size() >= 3 and clash.elapsed_turns == 1, "Real reinforcement routes are queued for the field presentation")
+		var saved := NpcBattle.decode(clash.encode(world.enemies), world.enemies, room)
+		check(saved != null and saved.opponents == clash.opponents and saved.locks(captain),
+			"The committed roster remains intact through a save round-trip")
+		if clash.is_active():
+			world.player.cell = Vector2i(7, 8)
+			world.reveal_from_player()
+			check(turns.join_npc_battle(1) and turns.skeleton_duel.opponents.size() == 3
+				and turns.skeleton_duel.friendly_actors.size() >= 2,
+				"Player can join the same live roster, with damage carried into the arena")
+
+	fixture(Vector2i(19, 8), false)
+	for x in range(2, 22):
+		room.carve(Vector2i(x, 8))
+	for x in range(17, 22):
+		room.carve(Vector2i(x, 7))
+	guard = actor("guard", Vector2i(5, 8), 0)
+	captain = actor("captain", Vector2i(3, 8), 0)
+	leader = skeleton(Vector2i(6, 8))
+	first = skeleton(Vector2i(8, 8))
+	rear = skeleton(Vector2i(11, 8))
+	var door := DungeonDoor.new(Vector2i(12, 8), Vector2i.RIGHT, DungeonDoor.State.LOCKED)
+	room.add_door(door)
+	var cut_off := skeleton(Vector2i(13, 8))
+	for foe in [leader, first, rear, cut_off]:
+		foe.patrol_id = 56
+	leader.patrol_leader = true
+	reveal()
+	turns.wait_turn(0)
+	clash = room.npc_battle
+	check(clash != null and clash.opponents == [leader, first, rear] and clash.locks(captain),
+		"Both sides queue behind their own front rank in a one-tile corridor")
+	if clash != null:
+		check(rear.cell == Vector2i(11, 8) and captain.cell in [Vector2i(3, 8), Vector2i(4, 8)] and not clash.locks(cut_off) \
+			and not door.passable(), "Back ranks remain on their legal cells and cannot rally through a locked door")
+		check(clash.living_foes().all(func(foe: EnemyState) -> bool: return world.enemy_at(foe.cell) == foe),
+			"Every recruited actor retains an exclusive footprint")
+
+
 func run() -> void:
 	root.size = Vector2i(444, 888)
 	game = (load("res://game/ui/main.tscn") as PackedScene).instantiate()
@@ -181,6 +250,8 @@ func run() -> void:
 	bystander.cell = Vector2i(16, 8)
 	game._advance_route(4.0)
 	check(turns.turn_count == 1 and not game._tracking_resident(), "A lost target is not tracked through fog")
+
+	test_reserve_rally()
 
 	var save_path: String = game._save_path
 	game.queue_free()

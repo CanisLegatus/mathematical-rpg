@@ -73,31 +73,23 @@ func gather_reinforcements(world: WorldState, friendly_candidates: Array[BattleA
 		if id > 0:
 			allied_ids[id] = true
 
-	# The encounter caller can pass a faction's eligible roster, independent
-	# of creature art or profile. With no roster supplied, fall back to the
-	# profiles already fighting (regular and elite defaults on current patrols).
-	var hostile_candidates: Array[Dictionary] = []
-	var allowed_profiles := {}
+	# Recruitment follows each side's faction, not the animation/profile.
+	var factions := {}
 	for member in opponents:
-		allowed_profiles[member.profile] = true
-	if allowed_profiles.has(world.regular_profile) or allowed_profiles.has(world.elite_profile):
-		allowed_profiles[world.regular_profile] = true
-		allowed_profiles[world.elite_profile] = true
+		factions[member.profile.field_faction] = true
 	var pool: Array = world.enemies if eligible_hostiles == null else eligible_hostiles
+	var hostile_candidates: Array[Dictionary] = []
 	var seen_foes := {}
 	for item in pool:
 		var foe := item as EnemyState
 		if foe == null or seen_foes.has(foe) or foe.hp <= 0 or opponents.has(foe) or not world.enemies.has(foe):
 			continue
 		seen_foes[foe] = true
-		if not world.map.is_floor(foe.cell):
+		if not world.map.is_floor(foe.cell) or not factions.has(foe.profile.field_faction):
 			continue
-		if eligible_hostiles == null and not allowed_profiles.has(foe.profile):
-			continue
-		# Don't pull away a patrol already attacking or actively chasing the hero.
-		if foe.behavior in [EnemyState.Behavior.ALERT, EnemyState.Behavior.CHASE, EnemyState.Behavior.FIGHT]:
-			continue
-		if EnemyFieldGeometry.contact_direction(world.map, foe.cell, foe.field_footprint(), world.player.cell, occupied) != Vector2i.ZERO:
+		# A chase is not a committed fight. Once a clash begins, nearby
+		# patrolmates peel off the pursuit and join its roster this turn.
+		if foe.behavior == EnemyState.Behavior.FIGHT or (world.map.npc_battle != null and world.map.npc_battle.locks(foe)):
 			continue
 		_add_candidate(hostile_candidates, foe, allied_anchor, hostile_ids.has(foe.patrol_id), world.map)
 	var ally_candidates: Array[Dictionary] = []
@@ -111,15 +103,25 @@ func gather_reinforcements(world: WorldState, friendly_candidates: Array[BattleA
 
 	hostile_candidates.sort_custom(_nearest_candidate)
 	ally_candidates.sort_custom(_nearest_candidate)
+	var hostile_formation := {}
+	var allied_formation := {}
+	for foe in opponents:
+		_mark_formation(hostile_formation, foe)
+	for candidate in hostile_candidates:
+		_mark_formation(hostile_formation, candidate["actor"])
+	for ally in allies:
+		allied_formation[ally.cell] = true
+	for candidate in ally_candidates:
+		allied_formation[candidate["actor"].cell] = true
 	# Plan with one shared reservation set even when both sides call at once.
 	for i in range(maxi(hostile_candidates.size(), ally_candidates.size())):
 		if i < hostile_candidates.size() and opponents.size() < MAX_SIZE:
 			var candidate := hostile_candidates[i]
-			if _reserve_reinforcement(world, candidate, allied_anchor, occupied, 1):
+			if _reserve_reinforcement(world, candidate, allied_anchor, occupied, hostile_formation, 1):
 				opponents.append(candidate["actor"])
 		if i < ally_candidates.size() and allies.size() < MAX_SIZE:
 			var candidate := ally_candidates[i]
-			if _reserve_reinforcement(world, candidate, foe_anchor, occupied, 0):
+			if _reserve_reinforcement(world, candidate, foe_anchor, occupied, allied_formation, 0):
 				allies.append(candidate["actor"])
 
 	# Commit only after every route shares the same occupied starts and
@@ -152,16 +154,22 @@ static func _nearest_candidate(a: Dictionary, b: Dictionary) -> bool:
 	return a["tile"] < b["tile"]
 
 
-func _reserve_reinforcement(world: WorldState, candidate: Dictionary, focus: Vector2i, occupied: Dictionary, side: int) -> bool:
+static func _mark_formation(formation: Dictionary, actor: EnemyState) -> void:
+	for tile in actor.occupied_cells():
+		formation[tile] = true
+
+
+func _reserve_reinforcement(world: WorldState, candidate: Dictionary, focus: Vector2i, occupied: Dictionary, formation: Dictionary, side: int) -> bool:
 	var actor: Variant = candidate["actor"]
 	var extent := (actor as EnemyState).field_footprint() if actor is EnemyState else 1
-	var route_info := FieldEncounter.plan_approach(world, actor.cell, focus, occupied, candidate["reach"], extent)
+	var route_info := FieldEncounter.reserve_route(world, actor.cell, focus, occupied, candidate["reach"], extent, formation)
 	if not route_info["joined"]:
 		return false
 	var route: Array[Vector2i] = route_info["path"]
 	if not route.is_empty():
 		for tile in EnemyFieldGeometry.cells(route[-1], extent):
 			occupied[tile] = true
+			formation[tile] = true
 		approaches.append({"actor": actor, "origin": actor.cell, "route": route, "side": side})
 	return true
 
@@ -252,8 +260,7 @@ func release() -> void:
 	for foe in opponents:
 		if foe.hp > 0:
 			foe.behavior = EnemyState.Behavior.IDLE
-			foe.patrol_memory = 0
-			foe.patrol_target = Vector2i(-1, -1)
+			FieldAggro.forget(foe)
 
 func _loss(max_hp_sum: int, relative_power: float) -> int:
 	# Round variation is deterministic on save/load. Clamp extreme parties

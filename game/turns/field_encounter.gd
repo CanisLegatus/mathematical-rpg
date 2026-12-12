@@ -27,7 +27,7 @@ var flee_difficulty := 1
 var _world: WorldState
 
 
-func _init(world: WorldState, attacker: EnemyState, initiated_by_player: bool) -> void:
+func _init(world: WorldState, attacker: EnemyState, initiated_by_player: bool, provocation := false) -> void:
 	_world = world
 	leader = attacker
 	hero_cell = world.player.cell
@@ -36,7 +36,8 @@ func _init(world: WorldState, attacker: EnemyState, initiated_by_player: bool) -
 	var still: Array[Vector2i] = []
 	routes.append(still)
 	_find_reinforcements()
-	_find_friendlies()
+	if not provocation:
+		_find_friendlies()
 
 
 func stamina_left() -> int:
@@ -77,7 +78,8 @@ func _find_reinforcements() -> void:
 		occupied[gate] = true
 	var candidates: Array[EnemyState] = []
 	for enemy: EnemyState in _world.enemies:
-		if enemy == leader or enemy.hp <= 0 or enemy.neutral or enemy.profile.field_faction != leader.profile.field_faction:
+		if enemy == leader or enemy.hp <= 0 or enemy.neutral or enemy.behavior == EnemyState.Behavior.FIGHT \
+				or enemy.profile.field_faction != leader.profile.field_faction:
 			continue
 		if sector.npc_battle != null and sector.npc_battle.locks(enemy):
 			continue
@@ -92,36 +94,64 @@ func _find_reinforcements() -> void:
 		var da := (a.cell - hero_cell).length_squared()
 		var db := (b.cell - hero_cell).length_squared()
 		return da < db or (da == db and sector.index(a.cell) < sector.index(b.cell)))
+	var formation := {}
+	for enemy in roster + candidates:
+		for tile in enemy.occupied_cells():
+			formation[tile] = true
 	for enemy: EnemyState in candidates:
 		if roster.size() >= CAPACITY:
 			break
-		var approach := _approach(enemy.cell, occupied, _approach_limit(enemy), enemy.field_footprint())
+		var approach := reserve_route(_world, enemy.cell, hero_cell, occupied, _approach_limit(enemy), enemy.field_footprint(), formation)
 		if not approach["joined"]:
 			continue
 		var path: Array[Vector2i] = approach["path"]
 		if not path.is_empty():
 			for tile in enemy.occupied_cells(path[-1]):
 				occupied[tile] = true
+				formation[tile] = true
 		roster.append(enemy)
 		routes.append(path)
 
 
 func _find_friendlies() -> void:
-	if player_initiated:
-		return
 	var sector := _world.map
 	var battle := sector.npc_battle
 	if not sector.mentor_hostile and sector.is_floor(sector.mentor_cell) and sector.mentor_battle_hp != 0 \
+			and FieldAggro.hostile(sector.field_hostilities, sector.mentor_field_faction(), leader.profile.field_faction) \
 			and not (battle != null and battle.locks_mentor(sector.mentor_cell)):
 		_admit_friendly(mentor_snapshot(sector))
+	var watch: Array[EnemyState] = []
 	for actor: EnemyState in _world.enemies:
-		if actor.hp <= 0 or not actor.neutral or not OutpostPopulation.is_watch(actor) \
-				or not OutpostPopulation.hostile_to(_world, actor, leader) \
-				or (battle != null and battle.locks(actor)):
-			continue
+		if actor.hp > 0 and actor.neutral and OutpostPopulation.is_watch(actor) \
+				and OutpostPopulation.hostile_to(_world, actor, leader) \
+				and (battle == null or not battle.locks(actor)):
+			watch.append(actor)
+	watch.sort_custom(func(a: EnemyState, b: EnemyState) -> bool:
+		var da := a.cell.distance_squared_to(hero_cell)
+		var db := b.cell.distance_squared_to(hero_cell)
+		return da < db or (da == db and sector.index(a.cell) < sector.index(b.cell)))
+	var rallied := {}
+	for actor in watch:
 		var ally := OutpostCombat.as_ally(actor)
 		ally.use_fatigue = true
 		if _admit_friendly(ally):
+			field_friends[ally] = actor
+			rallied[actor] = true
+	# A witness can call the rest of the squad around a corner. An unalerted
+	# guard across the map does not read the player's location from the HUD.
+	for actor in watch:
+		if rallied.has(actor) or actor.outpost_squad == 0:
+			continue
+		var witness := false
+		for member: EnemyState in rallied:
+			if actor.outpost_squad == member.outpost_squad:
+				witness = true
+				break
+		if not witness:
+			continue
+		var ally := OutpostCombat.as_ally(actor)
+		ally.use_fatigue = true
+		if _admit_friendly(ally, true):
 			field_friends[ally] = actor
 
 
@@ -148,18 +178,16 @@ static func mentor_snapshot(sector: DungeonMap, for_training := false) -> Battle
 	return mentor
 
 
-func _admit_friendly(candidate: BattleAlly) -> bool:
-	# The sender of a solo attack cannot enlist anyone. An allied observer
-	# must see both people from their own tile, not borrow the HUD's fog mask.
+func _admit_friendly(candidate: BattleAlly, alerted := false) -> bool:
 	var start := candidate.cell
-	if player_initiated or not _world.map.is_floor(start) or candidate.hp <= 0:
+	if friendlies.size() >= CAPACITY or not _world.map.is_floor(start) or candidate.hp <= 0:
 		return false
-	var radius_squared := FRIENDLY_VIEW * FRIENDLY_VIEW
-	if (start - hero_cell).length_squared() > radius_squared:
-		return false
-	var threat := FieldAggro.Target.new(leader.get_instance_id(), leader.cell, leader.profile.field_faction, leader)
-	if not _world._visible_from(start, hero_cell) or not FieldAggro.can_see(_world, start, 1, threat, FRIENDLY_VIEW):
-		return false
+	if not alerted:
+		if (start - hero_cell).length_squared() > FRIENDLY_VIEW * FRIENDLY_VIEW:
+			return false
+		var threat := FieldAggro.Target.new(leader.get_instance_id(), leader.cell, leader.profile.field_faction, leader)
+		if not _world._visible_from(start, hero_cell) or not FieldAggro.can_see(_world, start, 1, threat, FRIENDLY_VIEW):
+			return false
 	var occupied := _world.traversal_occupancy()
 	for gate: Vector2i in _world.map.portals:
 		occupied[gate] = true
@@ -175,15 +203,25 @@ func _admit_friendly(candidate: BattleAlly) -> bool:
 			occupied[route[-1]] = true
 	occupied.erase(start)
 	var path: Array[Vector2i] = []
-	if not _friendly_approach(start, occupied, path):
-		return false
+	if not _friendly_approach(start, occupied, path, PATROL_APPROACH_LIMIT if alerted else FRIENDLY_APPROACH_LIMIT):
+		var formation := {}
+		for i in range(friendly_origins.size()):
+			formation[friendly_origins[i]] = true
+			var route: Array[Vector2i] = friendly_routes[i]
+			if not route.is_empty():
+				formation[route[-1]] = true
+		var reserve := reserve_route(_world, start, hero_cell, occupied,
+			PATROL_APPROACH_LIMIT if alerted else FRIENDLY_APPROACH_LIMIT, 1, formation, true)
+		if not reserve["joined"]:
+			return false
+		path = reserve["path"]
 	friendlies.append(candidate)
 	friendly_origins.append(start)
 	friendly_routes.append(path)
 	return true
 
 
-func _friendly_approach(start: Vector2i, occupied: Dictionary, path: Array[Vector2i]) -> bool:
+func _friendly_approach(start: Vector2i, occupied: Dictionary, path: Array[Vector2i], reach: int) -> bool:
 	var sector := _world.map
 	var pending: Array[Vector2i] = [start]
 	var previous := {start: start}
@@ -198,7 +236,7 @@ func _friendly_approach(start: Vector2i, occupied: Dictionary, path: Array[Vecto
 				tile = previous[tile]
 			return true
 		var distance: int = depth[tile]
-		if distance >= FRIENDLY_APPROACH_LIMIT:
+		if distance >= reach:
 			continue
 		for delta: Vector2i in DungeonMap.MOVE_DIRECTIONS:
 			var next := tile + delta
@@ -218,11 +256,25 @@ func _approach_limit(actor: EnemyState) -> int:
 	return PATROL_APPROACH_LIMIT if _same_patrol(actor) else APPROACH_LIMIT
 
 
-func _approach(start: Vector2i, occupied: Dictionary, reach: int, extent := 1) -> Dictionary:
-	return plan_approach(_world, start, hero_cell, occupied, reach, extent)
+## A reserve blocked only by its own line can queue at its legal current
+## tile. Ghosting teammates is used for eligibility, never for a move.
+## Terrain, closed doors, hostile bodies and portals still block the call.
+static func reserve_route(world: WorldState, start: Vector2i, focus: Vector2i,
+		occupied: Dictionary, reach: int, extent: int, formation: Dictionary, exact_contact := false) -> Dictionary:
+	var route := plan_approach(world, start, focus, occupied, reach, extent, exact_contact)
+	if route["joined"] or formation.is_empty():
+		return route
+	var visit := occupied.duplicate()
+	for tile: Vector2i in formation:
+		if tile != focus and tile != world.player.cell and not world.map.portals.has(tile) and tile != world.map.exit:
+			visit.erase(tile)
+	var queued := plan_approach(world, start, focus, visit, reach, extent, true)
+	if queued["joined"]:
+		route["joined"] = true
+	return route
 
 
-static func plan_approach(world: WorldState, start: Vector2i, focus: Vector2i, occupied: Dictionary, reach: int, extent := 1) -> Dictionary:
+static func plan_approach(world: WorldState, start: Vector2i, focus: Vector2i, occupied: Dictionary, reach: int, extent := 1, exact_contact := false) -> Dictionary:
 	var sector := world.map
 	var path: Array[Vector2i] = []
 	var visited := {start: start}
@@ -256,7 +308,7 @@ static func plan_approach(world: WorldState, start: Vector2i, focus: Vector2i, o
 			if range_squared < best_distance and range_squared <= 13:
 				best_distance = range_squared
 				best = to
-	if not connected:
+	if not connected and not exact_contact:
 		# A third row may queue outside the ring, but can only reinforce
 		# when it really shares a walkable approach to the engagement.
 		for tile: Vector2i in visited:

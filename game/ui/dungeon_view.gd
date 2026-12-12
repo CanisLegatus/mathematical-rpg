@@ -85,6 +85,7 @@ var _medkit_sprites: Dictionary[Vector2i, Sprite2D] = {}
 var _ambient_objects := Node2D.new()
 var _residents := Node2D.new()
 var _mentor_approaching := false
+var _field_friendly_sprites: Dictionary[EnemyState, Sprite2D] = {}
 var _mist := OutcastMist.new()
 var _camera := ExplorationCamera.new()
 var _inventory_camera := false
@@ -361,7 +362,19 @@ func _refresh_npc_battle(world: WorldState, rebuilt: bool) -> void:
 	if rebuilt:
 		return
 	if new_clash and not _mentor_approaching:
-		_start_npc_approaches(battle)
+		var arrival_time := _start_npc_approaches(battle)
+		if arrival_time > 0.0 and not battle.last_exchange.is_empty():
+			# The model already committed the positions, but the first
+			# visible blow must not snap a newly recruited runner to the end.
+			var exchange := battle.last_exchange
+			get_tree().create_timer(arrival_time + 0.015).timeout.connect(func() -> void:
+				if battle == _last_npc_battle and is_same(exchange, _last_npc_exchange) and is_visible_in_tree():
+					_play_npc_exchange(battle))
+			return
+	_play_npc_exchange(battle)
+
+
+func _play_npc_exchange(battle: NpcBattle) -> void:
 	var effects: Array[Dictionary] = []
 	for entry: Dictionary in battle.last_exchange:
 		var source_cell: Vector2i = entry.get("source_cell", entry["from"])
@@ -391,7 +404,8 @@ func _npc_route_cell_visible(cell: Vector2i, point: Vector2) -> bool:
 	return is_visible_in_tree() and _fog.sees(cell) and _viewport.get_visible_rect().has_point(_tiles.get_canvas_transform() * point)
 
 
-func _start_npc_approaches(battle: NpcBattle) -> void:
+func _start_npc_approaches(battle: NpcBattle) -> float:
+	var last_arrival := 0.0
 	for arrival: Dictionary in battle.approaches:
 		var route: Array[Vector2i] = arrival["route"]
 		var actor: Variant = arrival["actor"]
@@ -411,6 +425,8 @@ func _start_npc_approaches(battle: NpcBattle) -> void:
 		var duration := clampf(0.075 * route.size(), 0.13, 0.52)
 		_npc_approach_fx.trace(positions, cells, int(arrival["side"]), duration, _npc_route_cell_visible)
 		_run_npc_stride(sprite, cells, positions, duration)
+		last_arrival = maxf(last_arrival, duration)
+	return last_arrival
 
 
 func _run_npc_stride(sprite: Sprite2D, cells: Array[Vector2i], positions: PackedVector2Array, duration: float) -> void:
@@ -531,30 +547,45 @@ func animate_field_encounter(encounter: FieldEncounter, world: WorldState) -> Si
 				if sprite.has_meta(&"woodcut_shield"):
 					sprite.texture = _shield_frames[0]
 		).set_delay(stagger + time)
-	_animate_friendly_approach(encounter)
-	_combat_routes.show_routes(ribbons)
+	var friendly_ribbons := _animate_friendly_approach(encounter)
+	_combat_routes.show_routes(ribbons, friendly_ribbons)
 	return _field_approach.finished
 
 
-func _animate_friendly_approach(encounter: FieldEncounter) -> void:
-	var mentor := _residents.get_node_or_null("ProfessorZhulben") as Sprite2D
-	if mentor == null or encounter.friendly_routes.is_empty():
-		return
-	var route: Array[Vector2i] = encounter.friendly_routes[0]
-	if route.is_empty():
-		return
-	_mentor_approaching = true
-	_home_text.hide()
-	var cells: Array[Vector2i] = [encounter.friendly_origins[0]]
-	cells.append_array(route)
-	_field_approach.tween_method(func(p: float) -> void:
-		if not is_instance_valid(mentor):
-			return
-		var segment := mini(floori(p), cells.size() - 2)
-		var t := p - segment
-		mentor.position = _tile_position(cells[segment]).lerp(_tile_position(cells[segment + 1]), t)
-		mentor.visible = _fog.sees(cells[segment] if t < 0.5 else cells[segment + 1])
-	, 0.0, float(route.size()), route.size() * 0.13).set_delay(0.22)
+func _animate_friendly_approach(encounter: FieldEncounter) -> Array[PackedVector2Array]:
+	var ribbons: Array[PackedVector2Array] = []
+	_field_friendly_sprites.clear()
+	for i in range(encounter.friendlies.size()):
+		var route: Array[Vector2i] = encounter.friendly_routes[i]
+		if route.is_empty():
+			continue
+		var actor: EnemyState = encounter.field_friends.get(encounter.friendlies[i])
+		var sprite: Sprite2D = _sprite_by_foe.get(actor) if actor != null \
+			else _residents.get_node_or_null("ProfessorZhulben") as Sprite2D
+		if sprite == null:
+			continue
+		if actor != null:
+			_field_friendly_sprites[actor] = sprite
+			_move_sprite(sprite, _tile_position(actor.cell), true)
+		else:
+			_mentor_approaching = true
+			_home_text.hide()
+		var cells: Array[Vector2i] = [encounter.friendly_origins[i]]
+		cells.append_array(route)
+		var coordinates := PackedVector2Array()
+		for cell in cells:
+			coordinates.append(_tile_position(cell))
+		ribbons.append(coordinates)
+		var duration := minf(1.0, route.size() * 0.13)
+		_field_approach.tween_method(func(p: float) -> void:
+			if not is_instance_valid(sprite):
+				return
+			var segment := mini(floori(p), cells.size() - 2)
+			var t := p - segment
+			sprite.position = coordinates[segment].lerp(coordinates[segment + 1], t)
+			sprite.visible = _fog.sees(cells[segment if t < 0.5 else segment + 1])
+		, 0.0, float(route.size()), duration).set_delay(0.18 + minf(i * 0.032, 0.20))
+	return ribbons
 
 
 func close_field_encounter(hero_location: Vector2i, animate_camera: bool) -> void:
@@ -564,6 +595,12 @@ func close_field_encounter(hero_location: Vector2i, animate_camera: bool) -> voi
 		var post: Vector2i = mentor.get_meta(&"cell")
 		mentor.position = _tile_position(post)
 		mentor.visible = _fog.sees(post)
+	for actor in _field_friendly_sprites:
+		var sprite := _field_friendly_sprites[actor]
+		if is_instance_valid(sprite):
+			_move_sprite(sprite, _tile_position(actor.cell), true)
+			sprite.visible = actor.hp > 0 and _fog.sees(actor.cell)
+	_field_friendly_sprites.clear()
 	_combat_routes.clear()
 	_camera.end_standoff(_tile_position(hero_location), animate_camera)
 
@@ -929,6 +966,7 @@ func _region(atlas: Texture2D, col: int, row: int, square: int) -> AtlasTexture:
 
 
 func _rebuild(world: WorldState) -> void:
+	_field_friendly_sprites.clear()
 	_body_impact_fx.reset()
 	_clear_npc_approaches()
 	_clear_npc_battle_camera()
