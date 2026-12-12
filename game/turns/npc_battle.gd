@@ -13,6 +13,7 @@ var last_exchange: Array[Dictionary] = []
 var elapsed_turns := 0
 var duration_turns: int
 var approaches: Array[Dictionary] = []
+var field_allies: Dictionary[BattleAlly, EnemyState] = {}
 var _gathered := false
 var help_request_seen := false
 var resolved := false
@@ -176,7 +177,17 @@ func is_active() -> bool:
 	return not resolved and not joined and elapsed_turns < duration_turns and not living_friends().is_empty() and not living_foes().is_empty()
 
 func locks(enemy: EnemyState) -> bool:
-	return is_active() and opponents.has(enemy)
+	return is_active() and (opponents.has(enemy) or field_allies.values().has(enemy))
+
+
+func sync_field_allies() -> void:
+	for ally: BattleAlly in field_allies:
+		var actor: EnemyState = field_allies[ally]
+		actor.cell = ally.cell
+		actor.hp = ally.hp
+		actor.field_battle_stamina = ally.stamina
+		if actor.hp <= 0:
+			actor.behavior = EnemyState.Behavior.DEAD
 
 func locks_mentor(mentor: Vector2i) -> bool:
 	return is_active() and allies.any(func(actor: BattleAlly) -> bool: return actor.hp > 0 and actor.cell == mentor)
@@ -299,6 +310,11 @@ func encode(enemies: Array[EnemyState]) -> Dictionary:
 		var snapshot := actor.encode_traits()
 		snapshot.merge({"title": actor.title, "cell": actor.cell, "hp": actor.hp,
 			"stamina": actor.stamina, "calc": actor.calc})
+		if field_allies.has(actor):
+			var source_index := enemies.find(field_allies[actor])
+			if source_index < 0:
+				return {}
+			snapshot["field_actor"] = source_index
 		friend_data.append(snapshot)
 	return {"foes": roster, "allies": friend_data, "elapsed": elapsed_turns, "duration": duration_turns,
 		"resolved": resolved or joined, "last_world_turn": last_world_turn,
@@ -317,6 +333,7 @@ static func decode(data: Variant, enemies: Array[EnemyState], map: DungeonMap) -
 			return null
 		foes.append(enemies[id])
 	var friends: Array[BattleAlly] = []
+	var field_sources: Dictionary[BattleAlly, EnemyState] = {}
 	for entry in data["allies"]:
 		if not entry is Dictionary or not entry.get("title") is String or not entry.get("cell") is Vector2i or not map.is_floor(entry["cell"]):
 			return null
@@ -324,12 +341,22 @@ static func decode(data: Variant, enemies: Array[EnemyState], map: DungeonMap) -
 			if not entry.get(field) is int:
 				return null
 		var actor := BattleAlly.new(entry["title"], entry["cell"], entry["hp"], entry["max_hp"], entry["speed"])
+		if entry.has("field_actor"):
+			var id: Variant = entry["field_actor"]
+			if not id is int or id < 0 or id >= enemies.size() or foes.has(enemies[id]) \
+					or field_sources.values().has(enemies[id]) or enemies[id].cell != entry["cell"] \
+					or enemies[id].outpost_role not in ["guard", "captain"]:
+				return null
+			actor = OutpostCombat.as_ally(enemies[id])
+			actor.hp = clampi(entry["hp"], 0, actor.max_hp)
+			field_sources[actor] = enemies[id]
 		actor.restore_traits(entry)
 		actor.stamina = clampi(entry["stamina"], 0, actor.stamina_max)
 		var calc: Variant = entry.get("calc")
 		actor.calc = clampi(calc, 0, actor.calc_max) if calc is int else actor.calc_max
 		friends.append(actor)
 	var battle := NpcBattle.new(friends, foes)
+	battle.field_allies = field_sources
 	battle.duration_turns = clampi(data["duration"], 5, MAX_TURNS)
 	battle.elapsed_turns = clampi(data["elapsed"], 0, battle.duration_turns)
 	battle.resolved = data["resolved"]

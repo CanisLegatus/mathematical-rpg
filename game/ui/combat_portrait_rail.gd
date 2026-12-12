@@ -58,7 +58,7 @@ func _crop(source: Texture2D, region: Rect2) -> AtlasTexture:
 	return glyph
 
 
-func show_horizon(slots: Array, kinds: Array[int] = []) -> void:
+func show_horizon(slots: Array, kinds: Array[int] = [], custom := {}) -> void:
 	_slots = slots.duplicate()
 	visible = not slots.is_empty()
 	for i in range(_cards.size()):
@@ -78,6 +78,10 @@ func show_horizon(slots: Array, kinds: Array[int] = []) -> void:
 						d * Vector2(0.68, 0.63)))
 			icon = _foe_icons.get(kind, _shield_icon)
 		_portraits[i].texture = _hero_icon if slot == -1 else (_mentor_icon if slot <= -3 else icon)
+		if custom.has(slot):
+			var portrait := OutpostCombatArt.texture(custom[slot], "portrait")
+			if portrait != null:
+				_portraits[i].texture = portrait
 		_portraits[i].modulate = Color.WHITE if current else Color("#ddd1c0")
 		_numbers[i].text = "%d" % (slot + 1) if slot >= 0 else ""
 		var edge := AMBER if current else (Color("#68533e") if slot >= 0 else Color("#56717c"))

@@ -5,6 +5,8 @@ extends RefCounted
 const DEFAULT_STAMINA := 15
 
 var title: String
+var role_id := ""
+var art_id := ""
 var cell: Vector2i
 var hp: int
 var max_hp: int

@@ -11,7 +11,7 @@ const PURSUIT_HORIZON := 15
 const RESIDENT_SIGHT := WorldState.FOG_RADIUS
 const HERO_ID := -1
 const RESIDENT_ID := -2
-const MEMORY_TURNS := 7
+const MEMORY_TURNS := FieldAggro.TRAIL_TURNS
 const MAX_GROUP := 15
 const NONE := Vector2i(-1, -1)
 
@@ -20,7 +20,7 @@ var cursor := 0
 var cohort: Array[EnemyState] = []
 var leaders: Dictionary[int, EnemyState] = {}
 var leader_old_cells: Dictionary[int, Vector2i] = {}
-var pack_sight: Dictionary[int, bool] = {}
+var pack_sight: Dictionary[int, Vector2i] = {}
 var budgets: Dictionary[EnemyState, int] = {}
 var _budgeted := false
 var npc_contacts: Array[EnemyState] = []
@@ -40,6 +40,7 @@ static func enabled(state: WorldState) -> bool:
 func _init(state: WorldState) -> void:
 	world = state
 	world.map.patrol_turns += 1
+	OutpostPopulation.advance(world)
 	# Hand-built test and showcase maps can have encounters but never
 	# receive a production population. An old save seeds once on first use.
 	if not RoomDungeon.topology(world.map).is_empty():
@@ -53,7 +54,7 @@ func _init(state: WorldState) -> void:
 		if not actor.hp or actor.patrol_id == 0:
 			continue
 		if _hostile_to_hero(actor) and _sees_hero(actor):
-			pack_sight[actor.patrol_id] = true
+			pack_sight[actor.patrol_id] = world.player.cell
 		if not leaders.has(actor.patrol_id) or actor.patrol_leader:
 			leaders[actor.patrol_id] = actor
 	for id: int in leaders:
@@ -62,10 +63,10 @@ func _init(state: WorldState) -> void:
 	# Put each leader ahead of its followers without sorting or changing the
 	# authoritative enemy list (used by save and field presentation).
 	for actor: EnemyState in world.enemies:
-		if actor.hp > 0 and (actor.patrol_id == 0 or actor == leaders.get(actor.patrol_id)):
+		if actor.hp > 0 and not actor.neutral and not actor.is_shopkeeper() and (actor.patrol_id == 0 or actor == leaders.get(actor.patrol_id)):
 			cohort.append(actor)
 	for actor: EnemyState in world.enemies:
-		if actor.hp > 0 and actor.patrol_id != 0 and actor != leaders.get(actor.patrol_id):
+		if actor.hp > 0 and not actor.neutral and not actor.is_shopkeeper() and actor.patrol_id != 0 and actor != leaders.get(actor.patrol_id):
 			cohort.append(actor)
 
 
@@ -99,8 +100,7 @@ func advance(attacked_by_player: EnemyState) -> EnemyState:
 				return actor
 			continue
 		if not _hostile_to_hero(actor):
-			actor.patrol_target = NONE
-			actor.patrol_memory = 0
+			FieldAggro.forget(actor)
 			actor.behavior = EnemyState.Behavior.IDLE
 			for substep in range(budgets.get(actor, 0)):
 				budgets[actor] -= 1
@@ -108,26 +108,20 @@ func advance(attacked_by_player: EnemyState) -> EnemyState:
 			continue
 		if world.map.can_step(actor.cell, hero, occupied, true):
 			return actor
-		var sees := pack_sight.has(actor.patrol_id) if actor.patrol_id != 0 else _sees_hero(actor)
-		if sees:
-			actor.field_focus = HERO_ID
-			actor.patrol_target = hero
-			actor.patrol_memory = MEMORY_TURNS
+		# Pack reports are snapshots. A combat pause or a knockback can
+		# move the player between the report and this member's turn.
+		var sighting: Vector2i = pack_sight.get(actor.patrol_id, NONE)
+		if sighting != hero and _sees_hero(actor):
+			sighting = hero
+		if sighting != NONE:
+			FieldAggro.observe(actor, HERO_ID, sighting)
 			if actor.behavior == EnemyState.Behavior.IDLE:
 				actor.behavior = EnemyState.Behavior.ALERT
 				continue
-		elif actor.patrol_memory > 0:
-			actor.patrol_memory -= 1
-		elif actor.behavior == EnemyState.Behavior.CHASE and actor.patrol_target == NONE and actor.field_focus != RESIDENT_ID:
-			# A successful escape gives the attackers one real trail.
-			actor.field_focus = HERO_ID
-			actor.patrol_target = hero
-			actor.patrol_memory = MEMORY_TURNS
+		else:
+			FieldAggro.age_trail(actor)
 		var chasing := actor.patrol_memory > 0
 		actor.behavior = EnemyState.Behavior.CHASE if chasing else EnemyState.Behavior.IDLE
-		if not chasing:
-			actor.patrol_target = NONE
-			actor.field_focus = 0
 		for substep in range(budgets.get(actor, 0)):
 			# A quick actor can see a new, closer enemy after the first tile.
 			if substep > 0:
@@ -138,6 +132,10 @@ func advance(attacked_by_player: EnemyState) -> EnemyState:
 					break
 				if world.map.can_step(actor.cell, hero, occupied, true):
 					return actor
+				if _sees_hero(actor):
+					FieldAggro.observe(actor, HERO_ID, hero)
+					chasing = true
+					actor.behavior = EnemyState.Behavior.CHASE
 			budgets[actor] -= 1
 			_step(actor, _chase(actor) if chasing else _wander(actor))
 	if npc_contacts.is_empty() and not resident_already_acted:
@@ -162,12 +160,20 @@ func _advance_drowned(actor: EnemyState) -> bool:
 			targets, occupied, actor.field_focus, actor.field_footprint())
 		if choice == null:
 			actor.reset_field_charge()
-			actor.field_focus = 0
-			actor.behavior = EnemyState.Behavior.IDLE
-			if steps < available:
-				_step(actor, _wander(actor))
-			return false
-		actor.field_focus = choice.target.id
+			if steps == 0:
+				FieldAggro.age_trail(actor)
+			if actor.patrol_memory <= 0:
+				actor.behavior = EnemyState.Behavior.IDLE
+				if steps < available:
+					_step(actor, _wander(actor))
+				return false
+			actor.behavior = EnemyState.Behavior.CHASE
+			if steps >= available:
+				return false
+			_step(actor, _large_trail_step(actor))
+			steps += 1
+			continue
+		FieldAggro.observe(actor, choice.target.id, choice.target.cell)
 		actor.behavior = EnemyState.Behavior.CHASE
 		if choice.distance == 0:
 			var direction := EnemyFieldGeometry.contact_direction(world.map, actor.cell, actor.field_footprint(),
@@ -287,9 +293,7 @@ func _resident_challenge(actor: EnemyState) -> FieldAggro.Choice:
 
 
 func _close_on_resident(actor: EnemyState, choice: FieldAggro.Choice) -> bool:
-	actor.field_focus = RESIDENT_ID
-	actor.patrol_target = NONE
-	actor.patrol_memory = 0
+	FieldAggro.observe(actor, RESIDENT_ID, choice.target.cell)
 	actor.behavior = EnemyState.Behavior.CHASE
 	if choice.distance == 0:
 		_register_contact(actor)
@@ -302,9 +306,7 @@ func _close_on_resident(actor: EnemyState, choice: FieldAggro.Choice) -> bool:
 			# The next available tile may be toward the hero again.
 			var hero := world.player.cell
 			if _hostile_to_hero(actor) and _sees_hero(actor):
-				actor.field_focus = HERO_ID
-				actor.patrol_target = hero
-				actor.patrol_memory = MEMORY_TURNS
+				FieldAggro.observe(actor, HERO_ID, hero)
 				while budgets.get(actor, 0) > 0 and not world.map.can_step(actor.cell, hero, occupied, true):
 					budgets[actor] -= 1
 					_step(actor, _chase(actor))
@@ -518,11 +520,47 @@ func _follow_corner(start: Vector2i, target: Vector2i) -> Vector2i:
 	return result
 
 
+# Large bodies must route whole footprints, not reuse the one-cell flood.
+func _large_trail_step(actor: EnemyState) -> Vector2i:
+	var extent := actor.field_footprint()
+	var target := actor.patrol_target
+	if actor.trail_searching or Rect2i(actor.cell, Vector2i.ONE * extent).has_point(target):
+		return FieldAggro.search_step(world.map, actor, occupied)
+	var blockers := occupied.duplicate()
+	# The hidden player's current location can block the immediate step,
+	# but must never redirect the route from afar.
+	blockers.erase(world.player.cell)
+	for here in actor.occupied_cells():
+		blockers.erase(here)
+	var queue: Array[Vector2i] = [actor.cell]
+	var first := {actor.cell: actor.cell}
+	var depth := {actor.cell: 0}
+	var head := 0
+	while head < queue.size():
+		var here := queue[head]
+		head += 1
+		if depth[here] >= PURSUIT_HORIZON:
+			continue
+		for d in DungeonMap.MOVE_DIRECTIONS:
+			var next := here + d
+			var obstacles := occupied if here == actor.cell else blockers
+			if first.has(next) or not EnemyFieldGeometry.can_step(world.map, here, next, extent, obstacles):
+				continue
+			first[next] = next if here == actor.cell else first[here]
+			if Rect2i(next, Vector2i.ONE * extent).has_point(target):
+				return first[next]
+			depth[next] = depth[here] + 1
+			queue.append(next)
+	return FieldAggro.search_step(world.map, actor, occupied)
+
+
 func _chase(actor: EnemyState) -> Vector2i:
 	var target := actor.patrol_target
-	if target == actor.cell or not world.map.is_floor(target):
-		return actor.cell
+	if actor.trail_searching or target == actor.cell:
+		return FieldAggro.search_step(world.map, actor, occupied)
 	var bash := actor.profile.kind != EnemyProfile.Kind.RAT
+	if not world.map.is_floor(target) and (not bash or world.map.door_at(target) == null):
+		return actor.cell
 	var lookup := fields if bash else rat_fields
 	if not lookup.has(target):
 		lookup[target] = _pursuit_distances(target, bash)

@@ -509,6 +509,7 @@ func _configure_friendlies(duel: ProfessorDuel) -> void:
 		_add_friendly_rig()
 	for i in range(_friendly_rigs.size()):
 		var rig := _friendly_rigs[i]
+		rig.neutral_art = OutpostCombatArt.texture((duel as ShieldSkeletonDuel).friendly_actors[i].art_id) if i < _friendly_hp.size() else null
 		rig.visible = i < _friendly_hp.size() and _friendly_hp[i] > 0
 		rig.modulate = Color.WHITE
 		rig.material = null
@@ -623,12 +624,72 @@ func _set_fan(stack: int, animate := true) -> void:
 	_refresh_targets()
 
 
+func _set_wards(snapshot: Dictionary) -> void:
+	CombatWard.set_for(_hero, snapshot.get(BattleInitiative.PLAYER, 0))
+	for i in _friendly_rigs.size():
+		CombatWard.set_for(_friendly_rigs[i], snapshot.get(BattleInitiative.friendly_slot(i), 0))
+	for i in _rigs.size():
+		CombatWard.set_for(_rigs[i], snapshot.get(i, 0))
+
+
+func _play_captain(entry: Dictionary) -> void:
+	var source := int(entry.source_slot)
+	var target := int(entry.target_slot)
+	var point := _outpost_contact(entry)
+	var ward: bool = entry.kind == "ward"
+	var direction := Vector2.LEFT if source >= 0 else Vector2.RIGHT
+	if ward or entry.first:
+		if source >= 0:
+			_rigs[source].play(&"brace" if ward else &"sword")
+		else:
+			_friendly_rigs[BattleInitiative.friendly_index(source)].play(&"guard" if ward else &"book")
+		_status.text = "ПРИКРЫТИЕ" if ward else "КРУГОВОЙ УДАР"
+		await get_tree().create_timer(0.20 if ward else 0.31).timeout
+	if ward:
+		_set_wards(entry.wards)
+		_focus(point, 0.35)
+		_accent(point, Vector2.UP, &"absorb", 1.2)
+		_float_feedback(ShieldSkeletonDuel.WARD_NAMES[entry.ward], 0, CombatWard.COLORS[entry.ward], point)
+		await get_tree().create_timer(0.36).timeout
+		return
+	var damage := int(entry.damage)
+	_accent(point, direction, &"book" if damage else &"block", 1.15)
+	_kick(direction, 0.59 if damage else 0.20)
+	if target <= -3 and damage > 0:
+		_friendly_hit(BattleInitiative.friendly_index(target), entry)
+	else:
+		var caption := "Уворот" if entry.outcome == "dodge" else "Блок"
+		_float_feedback("−%d" % damage if damage else caption, 0, GOLD, point)
+		if target == BattleInitiative.PLAYER and damage:
+			_change_visible_hp("player", -damage)
+			_hero.play_pose(&"heavy_hit" if entry.powerful else &"hit", 0.32)
+			_body_recoil("player", direction, &"physical")
+		elif target >= 0:
+			if _is_group():
+				_slot_hp[target] = entry.enemy_hp[target]
+				_refresh_targets()
+			if target == _display_slot:
+				_set_meter(_right["hp"], entry.enemy_hp[target], (_duel as ShieldSkeletonDuel).opponents[target].max_hp)
+			_foe_reaction(target, direction, entry)
+	await get_tree().create_timer(0.29 if entry.last else 0.07).timeout
+
+
 func _set_turn_horizon(slots: Array) -> void:
 	var kinds: Array[int] = []
 	if _skeleton_mode:
 		for foe in (_duel as ShieldSkeletonDuel).opponents:
 			kinds.append(foe.profile.kind)
-	_turn_rail.show_horizon(slots, kinds)
+	var custom := {}
+	if _skeleton_mode:
+		var encounter := _duel as ShieldSkeletonDuel
+		for i in encounter.opponents.size():
+			var profile := encounter.opponents[i].profile
+			if profile.has_meta("art_id"):
+				custom[i] = profile.get_meta("art_id")
+		for i in encounter.friendly_actors.size():
+			if not encounter.friendly_actors[i].art_id.is_empty():
+				custom[BattleInitiative.friendly_slot(i)] = encounter.friendly_actors[i].art_id
+	_turn_rail.show_horizon(slots, kinds, custom)
 
 
 func _sync_turn_horizon() -> void:
@@ -1053,7 +1114,7 @@ func _show_slot(slot: int) -> void:
 	if _is_group():
 		var title := _foe_name(slot)
 		# Preserve the familiar numbering for an all-shield patrol.
-		(_right["name"] as Label).text = "%s %d" % ["Щитоносец" if _foe_kind(slot) == EnemyProfile.Kind.SHIELD else title, slot + 1]
+		(_right["name"] as Label).text = "%s %d" % ["Щитоносец" if ShieldSkeletonDuel._shield_only_kind((_duel as ShieldSkeletonDuel).opponents[slot]) else title, slot + 1]
 		var hp := _slot_hp[slot]
 		var maximum := (_duel as ShieldSkeletonDuel).opponents[slot].max_hp
 		_set_meter(_right["hp"], hp, maximum)
@@ -1120,8 +1181,13 @@ func present(duel: ProfessorDuel, backdrop := SkeletonBackdrop.CRYPT) -> void:
 		_add_rig(_rigs.size())
 	for slot in range(_rigs.size()):
 		var skin := _rigs[slot] as OutpostFoeAnimator
+		skin.neutral_art = null
+		if _skeleton_mode and slot < (duel as ShieldSkeletonDuel).opponents.size():
+			var profile := (duel as ShieldSkeletonDuel).opponents[slot].profile
+			skin.neutral_art = OutpostCombatArt.texture(profile.get_meta("art_id", ""))
 		skin.configure(_foe_kind(slot))
 		_rigs[slot].visible = _skeleton_mode and (slot == 0 or slot < _slot_hp.size())
+	_set_wards({})
 	_professor.visible = not _skeleton_mode
 	_venue.text = "ПОДЗЕМЕЛЬЕ" if _skeleton_mode else "СТАРАЯ ЗАСТАВА"
 	_nameplate.text = "БОЙ" if live else "СПАРРИНГ"
@@ -1549,13 +1615,18 @@ func _present_exchange() -> void:
 			_shown_events.pop_front()
 		_event_hud(entry)
 		match kind:
+			"ward", "captain_sweep":
+				await _play_captain(entry)
 			"strike", "book":
 				if actor == "ally":
 					await _play_friendly_book(entry)
 				else:
 					await _play_physical(entry)
 			"sword", "shield_bash", "ram":
-				await _play_skeleton_strike(entry)
+				if actor == "ally":
+					await _play_friendly_book(entry)
+				else:
+					await _play_skeleton_strike(entry)
 			"bite", "arm_throw", "arm_collect", "palm", "sweep", "grab", "slam":
 				await _play_outpost_attack(entry)
 			"break_grab", "dark_heal", "raise_prepare", "raise", "raise_cancel", "stagger", "confused":
@@ -1589,6 +1660,12 @@ func _present_exchange() -> void:
 					await _play_support(entry)
 		if token != _session:
 			return
+		if entry.has("wards"):
+			_set_wards(entry.wards)
+			for slot in entry.ward_breaks:
+				var point := _outpost_contact({"target_slot": slot})
+				_accent(point, Vector2.UP, &"block")
+				_float_feedback("Щит снят", 0, CombatWard.COLORS[entry.ward_breaks[slot]], point)
 		await _wait_for_heavy_foe()
 	if token != _session:
 		return
@@ -1982,7 +2059,9 @@ func _play_skeleton_strike(entry: Dictionary) -> void:
 	var state := StringName(entry["kind"])
 	_enemy_book_event = entry
 	match state:
-		&"sword": _status.text = "УДАР МЕЧОМ"
+		&"sword":
+			var profile := (_duel as ShieldSkeletonDuel).opponents[_display_slot].profile
+			_status.text = "УДАР МЕЧОМ" if profile.get_meta("role_id", "guard") == "guard" else "УДАР"
 		&"shield_bash": _status.text = "УДАР ЩИТОМ"
 		&"ram":
 			_status.text = "ТАРАН"
@@ -2042,7 +2121,7 @@ func _friendly_hit(index: int, entry: Dictionary) -> void:
 	_friendly_hp[index] = int(hp_after[index]) if index < hp_after.size() else maxi(0, _friendly_hp[index] - damage)
 	var down := _friendly_hp[index] <= 0
 	_refresh_friendly_badges()
-	_float_feedback(("Отступает" if down else ("−%d" % damage if damage > 0 else "Уворот")), 0.0, BLUE, point)
+	_float_feedback(("Отступает" if down else ("−%d" % damage if damage > 0 else ("Блок" if entry.get("outcome") == "block" else "Уворот"))), 0.0, BLUE, point)
 	if damage <= 0:
 		rig.play(&"dodge")
 		return
@@ -2179,7 +2258,7 @@ func _foe_reaction(slot: int, direction: Vector2, entry: Dictionary) -> void:
 	var survives := bool(entry.get("target_alive", true))
 	var heavy := _powerful_reaction(entry)
 	var bones := kind in [EnemyProfile.Kind.SHIELD, EnemyProfile.Kind.JESTER, EnemyProfile.Kind.PRIEST]
-	if heavy and bones:
+	if heavy and bones and not (_duel as ShieldSkeletonDuel).opponents[slot].profile.has_meta("role_id"):
 		_breaking_foe = rig
 		rig.shatter(direction, survives)
 	elif heavy and kind == EnemyProfile.Kind.RAT:
@@ -2494,7 +2573,7 @@ func _on_meteor_impact(index: int, point: Vector2) -> void:
 	else:
 		_professor.play(&"heavy_hurt" if heavy else &"hurt")
 	var floating := point - Vector2(0, 38)
-	_float_feedback("−%d" % amount, _stage_uv(floating).x, METEOR_TINT, floating)
+	_float_feedback("−%d" % amount if amount else "Щит", _stage_uv(floating).x, METEOR_TINT, floating)
 	if index == 0 or index == _meteor_queue.size() - 1 or index % 4 == 0:
 		_kick(Vector2(0.58, 0.81), 0.93 if heavy or not alive else 0.67)
 
@@ -2624,7 +2703,7 @@ func _play_spell(entry: Dictionary) -> void:
 					_professor.play(&"heavy_hurt" if heavy else &"hurt")
 				_body_recoil(defender, direction, &"spell" if heavy else &"physical", 0.76 if weak else 1.0)
 			_change_visible_hp(defender, -damage)
-			_float_feedback("−%d" % damage, anchor, color_fall(defender))
+			_float_feedback("−%d" % damage if damage else "Щит", anchor, color_fall(defender))
 			_focus(target.lerp(target + direction * 23.0, 0.65), 0.80 if damage >= 9 else 0.67)
 			await get_tree().create_timer(0.038).timeout
 			_kick(direction, 0.96 if heavy else 0.66, 1.0 if defender == "player" and damage > 0 else 0.0)

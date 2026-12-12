@@ -181,7 +181,15 @@ func book_displacement() -> float:
 	return book_advance * (1.0 - smoothstep(0.0, BOOK_DWELL[5] + BOOK_DWELL[6] + BOOK_DWELL[7], elapsed))
 
 
+var neutral_art: Texture2D
+
+
 func _draw() -> void:
+	if neutral_art != null:
+		var at := pose_origin() - Vector2(book_displacement(), 0)
+		var lean := -0.15 if _state == &"book" and _frame in [3,4,5] else (0.17 if _state in [&"hurt", &"heavy_hurt"] else 0.0)
+		OutpostCombatArt.draw_actor(self, neutral_art, at, lean, _state == &"down")
+		return
 	var pose := 0
 	var sheet := _book
 	match _state:

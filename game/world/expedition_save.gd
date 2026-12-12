@@ -100,6 +100,9 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 	for enemy in enemies:
 		var data := {"cell": enemy.cell, "elite": enemy.elite, "field_step_remainder": enemy.field_step_remainder,
 			"field_battle_stamina": enemy.field_battle_stamina, "traits": enemy.encode_traits()}
+		if not enemy.outpost_role.is_empty():
+			data["outpost"] = {"role": enemy.outpost_role, "variant": enemy.crowd_variant,
+				"bounds": enemy.home_bounds, "squad": enemy.outpost_squad, "neutral": enemy.neutral}
 		if enemy.profile.kind != EnemyProfile.Kind.SHIELD:
 			data["kind"] = int(enemy.profile.kind)
 		if enemy.profile.kind == EnemyProfile.Kind.DROWNED and enemy.charge_heading != Vector2i.ZERO:
@@ -107,11 +110,14 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 		if enemy.patrol_id > 0 or enemy.patrol_heading != Vector2i.ZERO or enemy.patrol_memory > 0:
 			data["patrol"] = [enemy.patrol_id, enemy.patrol_leader, enemy.patrol_heading,
 				enemy.patrol_target, enemy.patrol_memory]
+		if enemy.patrol_memory > 0:
+			data["trail"] = [enemy.field_focus, enemy.trail_heading, enemy.trail_searching]
 		for field in ENEMY_FIELDS:
 			data[field] = enemy.get(field)
 		foes.append(data)
 	return {
 		"size": map.size, "tiles": map.tiles, "start": map.start,
+		"outpost_populated": map.outpost_populated,
 		"biome": map.biome, "rooms": map.rooms, "spawns": map.enemy_spawns, "mentor_cell": map.mentor_cell,
 		"mentor_battle_hp": map.mentor_battle_hp, "mentor_battle_stamina": map.mentor_battle_stamina,
 		"mentor_hostile": map.mentor_hostile,
@@ -152,6 +158,7 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 	var patrol_age: Variant = data.get("patrol_turns", 0)
 	map.patrol_turns = clampi(patrol_age, 0, 1000000000) if patrol_age is int else 0
 	map.patrols_initialized = data.get("patrols_initialized", false) == true
+	map.outpost_populated = data.get("outpost_populated", false) == true
 	map.biome = data["biome"]
 	map.exit = Vector2i(-1, -1)
 	map.rooms.assign(data["rooms"])
@@ -280,9 +287,16 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 		if not kind is int:
 			return {}
 		var profile := (elite if foe["elite"] else regular) if kind == EnemyProfile.Kind.SHIELD else OutpostRoster.typed_profile(kind)
-		if profile == null:
+		var enemy: EnemyState
+		if foe.has("outpost"):
+			enemy = OutpostPopulation.restore(map, foe["cell"], foe["outpost"], balance)
+			if enemy == null:
+				return {}
+			map.outpost_populated = true
+		elif profile == null:
 			return {}
-		var enemy := EnemyState.new(profile, foe["cell"], 1, foe["elite"], balance)
+		else:
+			enemy = EnemyState.new(profile, foe["cell"], 1, foe["elite"], balance)
 		if enemy.field_footprint() > 1:
 			for tile in enemy.occupied_cells():
 				if not map.is_surface(tile) or map.object_at(tile) != null or map.portals.has(tile) \
@@ -312,8 +326,19 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 			enemy.patrol_id = maxi(0, patrol[0])
 			enemy.patrol_leader = patrol[1] and enemy.patrol_id > 0
 			enemy.patrol_heading = patrol[2] if DungeonMap.MOVE_DIRECTIONS.has(patrol[2]) else Vector2i.ZERO
-			enemy.patrol_target = patrol[3] if map.is_floor(patrol[3]) else Vector2i(-1, -1)
-			enemy.patrol_memory = clampi(patrol[4], 0, SkeletonPatrols.MEMORY_TURNS) if map.is_floor(enemy.patrol_target) else 0
+			if map.is_floor(patrol[3]) or map.door_at(patrol[3]) != null:
+				enemy.patrol_target = patrol[3]
+				enemy.patrol_memory = clampi(patrol[4], 0, SkeletonPatrols.MEMORY_TURNS)
+			# The original five-slot patrol record implied a player trail.
+			if enemy.patrol_memory > 0:
+				enemy.field_focus = SkeletonPatrols.HERO_ID
+				var trail: Variant = foe.get("trail")
+				if trail is Array and trail.size() == 3 and trail[0] is int and trail[1] is Vector2i and trail[2] is bool:
+					if trail[0] == SkeletonPatrols.RESIDENT_ID:
+						enemy.field_focus = trail[0]
+					if DungeonMap.MOVE_DIRECTIONS.has(trail[1]):
+						enemy.trail_heading = trail[1]
+					enemy.trail_searching = trail[2]
 		enemies.append(enemy)
 	map.npc_battle = NpcBattle.decode(data.get("npc_battle"), enemies, map)
 	var cooldown: Variant = data.get("npc_battle_cooldown", 0)

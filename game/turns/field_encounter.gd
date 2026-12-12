@@ -76,7 +76,7 @@ func _find_reinforcements() -> void:
 		occupied[gate] = true
 	var candidates: Array[EnemyState] = []
 	for enemy: EnemyState in _world.enemies:
-		if enemy == leader or enemy.hp <= 0 or enemy.profile.field_faction != leader.profile.field_faction:
+		if enemy == leader or enemy.hp <= 0 or enemy.neutral or enemy.profile.field_faction != leader.profile.field_faction:
 			continue
 		if sector.npc_battle != null and sector.npc_battle.locks(enemy):
 			continue

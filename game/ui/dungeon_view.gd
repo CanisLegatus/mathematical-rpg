@@ -41,6 +41,7 @@ var _reveal_at_impact: WorldState
 var _tiles := TileMapLayer.new()
 var _motifs := TileMapLayer.new()
 var _home_floor := MentorHomeFloor.new()
+var _shop_markings := OutpostShopMarkings.new()
 var _home_text := Label.new()
 var _room_markings := RoomMarkings.new()
 var _has_wall_caps := false
@@ -130,6 +131,7 @@ func _ready() -> void:
 	_actors.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	_viewport.add_child(_tiles)
 	_viewport.add_child(_home_floor)
+	_viewport.add_child(_shop_markings)
 	_viewport.add_child(_motifs)
 	_viewport.add_child(_room_markings)
 	_viewport.add_child(_edges)
@@ -250,6 +252,8 @@ func _refresh_visibility(world: WorldState, rebuilt := false) -> void:
 	for i in range(world.enemies.size()):
 		var enemy: EnemyState = world.enemies[i]
 		var sprite: Sprite2D = _enemy_sprites[i]
+		if not enemy.outpost_role.is_empty():
+			sprite.modulate = Color.WHITE if enemy.neutral else Color("#ffc9bf")
 		var spotted := enemy.hp > 0 and _body_visible(enemy, enemy.cell)
 		var fresh_path := not is_same(_drawn_field_paths.get(enemy), enemy.field_step_path)
 		if fresh_path:
@@ -452,8 +456,11 @@ func _clear_npc_approaches() -> void:
 func _npc_battle_sprite(actor: Variant) -> Sprite2D:
 	if actor is EnemyState:
 		return _sprite_by_foe.get(actor)
-	if actor is BattleAlly and actor.title == "Профессор Жульбэн":
-		return _residents.get_node_or_null("ProfessorZhulben") as Sprite2D
+	if actor is BattleAlly:
+		if _last_npc_battle != null and _last_npc_battle.field_allies.has(actor):
+			return _sprite_by_foe.get(_last_npc_battle.field_allies[actor])
+		if actor.title == "Профессор Жульбэн":
+			return _residents.get_node_or_null("ProfessorZhulben") as Sprite2D
 	return null
 
 
@@ -942,6 +949,7 @@ func _rebuild(world: WorldState) -> void:
 	var map := world.map
 	_edges.setup(map, CELL, Color("#12101b"))
 	_home_floor.setup(map, CELL)
+	_shop_markings.setup(world, CELL)
 	var glow := _make_glow(LIGHT_COLORS[_biome])
 	_room_markings.setup(map)
 	_mist.setup(map, CELL)
@@ -1063,6 +1071,16 @@ func _sync_enemy_sprites(world: WorldState, reset := false) -> void:
 
 func _build_enemy_sprite(enemy: EnemyState, world: WorldState) -> Sprite2D:
 	var sprite := Sprite2D.new()
+	var neutral_art := str(enemy.profile.get_meta(&"art_id", ""))
+	if not neutral_art.is_empty():
+		var design := _load_art("res://assets/woodcut/neutrals/%s/field.png" % neutral_art)
+		if design != null:
+			sprite.texture = design
+			sprite.scale = Vector2.ONE * float(CELL) / design.get_width()
+			sprite.modulate = Color("#ffc9bf") if not enemy.neutral else Color.WHITE
+			sprite.hide()
+			_actors.add_child(sprite)
+			return sprite
 	var art := OutpostFoeArt.texture(enemy.profile.kind, "field")
 	if art != null:
 		sprite.texture = art

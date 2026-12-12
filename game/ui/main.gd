@@ -98,6 +98,7 @@ var _door_strike_pending := false
 var _object_view: ObjectInteraction
 var _practice_view: KnowledgePractice
 var _professor_dialogue: ProfessorDialogue
+var _outpost_dialogue: OutpostDialogue
 var _professor_arena: ProfessorArena
 var _professor_button: Button
 var _resident_menu: ResidentActionMenu
@@ -165,6 +166,10 @@ func _ready() -> void:
 	_professor_dialogue.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_professor_dialogue.closed.connect(_professor_return)
 	_professor_dialogue.sparring_requested.connect(_start_professor_duel)
+	_outpost_dialogue = preload("res://game/ui/outpost_dialogue.gd").new()
+	add_child(_outpost_dialogue)
+	_outpost_dialogue.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	_outpost_dialogue.closed.connect(_refresh)
 	_professor_arena = ProfessorArena.new()
 	add_child(_professor_arena)
 	_professor_arena.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
@@ -915,7 +920,7 @@ func _inventory_equipped() -> Dictionary:
 func _open_inventory() -> void:
 	if _turns == null or _preview_biome >= 0 or _turns.phase != TurnSystem.Phase.PLAYER \
 			or _door_strike_pending or _escape_animating or _menu.visible or not _game.visible \
-			or _professor_arena.visible or _professor_dialogue.visible or _object_view.object != null \
+			or _professor_arena.visible or _professor_dialogue.visible or _outpost_dialogue.visible or _object_view.object != null \
 			or _atlas_view.visible or _inventory_panel.is_open():
 		return
 	_stop_rest()
@@ -1188,7 +1193,11 @@ func _resident_action(kind: StringName) -> void:
 		return
 	match kind:
 		&"talk":
-			_open_professor()
+			if context.has("role"):
+				_game.hide()
+				_outpost_dialogue.present(context["role"], context["variant"], context["title"])
+			else:
+				_open_professor()
 		&"swap":
 			if _turns.swap_resident(cell, Time.get_ticks_msec()):
 				_refresh()
@@ -1229,6 +1238,8 @@ func _start_professor_duel() -> void:
 func _close_professor_overlay() -> void:
 	if _professor_arena.visible:
 		_professor_arena._leave()
+	elif _outpost_dialogue.visible:
+		_outpost_dialogue.dismiss()
 	elif _professor_dialogue.visible:
 		_professor_dialogue.dismiss()
 
@@ -1255,7 +1266,7 @@ func _professor_return() -> void:
 func _open_atlas() -> void:
 	if _field_impact_playing:
 		return
-	if _professor_arena.visible or _professor_dialogue.visible or _door_strike_pending or _turns == null or _turns.world.global_map == null or _turns.phase != TurnSystem.Phase.PLAYER:
+	if _professor_arena.visible or _professor_dialogue.visible or _outpost_dialogue.visible or _door_strike_pending or _turns == null or _turns.world.global_map == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
 	if _object_view.object != null or _atlas_view.visible:
 		return
@@ -1290,6 +1301,7 @@ func _return_to_menu() -> void:
 	_resident_menu.hide()
 	_resident_menu_cell = ExplorationMap.INVALID
 	_professor_dialogue.hide()
+	_outpost_dialogue.hide()
 	_professor_arena.hide()
 	_dungeon_view.set_input_enabled(false)
 	_battle.dismiss()
@@ -1377,7 +1389,7 @@ func _reset_route_motion() -> void:
 func _route_to(cell: Vector2i) -> void:
 	if _escape_animating or _resident_menu.visible:
 		return
-	if _professor_arena.visible or _professor_dialogue.visible or _door_strike_pending or _atlas_view.visible or _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+	if _professor_arena.visible or _professor_dialogue.visible or _outpost_dialogue.visible or _door_strike_pending or _atlas_view.visible or _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
 	var world := _turns.world
 	if world.global_map != null and not world.explored_cells().has(cell):
@@ -1388,7 +1400,7 @@ func _route_to(cell: Vector2i) -> void:
 	var occupant := world.enemy_at(cell)
 	var seen_battle := active_battle != null and active_battle.is_active() and _route_can_see(world, cell)
 	if seen_battle:
-		var combatant := (occupant != null and active_battle.opponents.has(occupant)) or (
+		var combatant := (occupant != null and active_battle.locks(occupant)) or (
 			cell == world.map.mentor_cell and _mentor_in_npc_battle())
 		if combatant and _turns.can_join_npc_battle():
 			_offer_npc_join()
@@ -1403,15 +1415,15 @@ func _route_to(cell: Vector2i) -> void:
 		_cross_current_gate()
 		return
 	var door: DungeonDoor = world.map.doors.get(cell)
-	if cell == world.map.mentor_cell:
+	if cell == world.map.mentor_cell or (occupant != null and not occupant.outpost_role.is_empty()):
 		if not _route_can_see(world, cell):
 			return
-		if world.near_mentor():
+		if not _turns.resident_context(cell).is_empty():
 			_show_resident_menu(cell)
 			return
 		for side: Vector2i in DungeonMap.DIRECTIONS:
 			var candidate := cell + side
-			if world.map.portals.has(candidate) or world.enemy_at(candidate) != null:
+			if world.map.portals.has(candidate) or world.enemy_at(candidate) != null or candidate == world.map.mentor_cell:
 				continue
 			var approach := ExplorationMap.charted_route(world, candidate)
 			if not approach.is_empty() and (_path.is_empty() or approach.size() < _path.size()):
@@ -1454,7 +1466,7 @@ func _step_route() -> void:
 	if blocker != null and (not _path.is_empty() or blocker != _route_attack_target or not _route_can_see(world, target)):
 		_cancel_route()
 		if _route_can_see(world, target):
-			_show_toast("Враг впереди. Путник остановился.")
+			_show_toast("Проход занят." if blocker.neutral else "Враг впереди. Путник остановился.")
 		return
 	if not map.can_step(world.player.cell, target, world.traversal_occupancy(), true):
 		_cancel_route()
@@ -1497,7 +1509,7 @@ func _route_visible_enemies(world: WorldState, include_steps := false) -> Dictio
 				func(step: Vector2i) -> bool: return _route_can_see(world, step))):
 			spotted[&"hostile_resident"] = true
 	for enemy: EnemyState in world.enemies:
-		if enemy.hp <= 0:
+		if enemy.hp <= 0 or enemy.neutral:
 			continue
 		for tile in enemy.occupied_cells():
 			if _route_can_see(world, tile):
@@ -1626,7 +1638,11 @@ func _queue_save() -> void:
 func _persist_run(confirmed_resident_attack := false) -> void:
 	if _turns == null or _turns.world.global_map == null:
 		return
-	if _turns.phase != TurnSystem.Phase.PLAYER and not (confirmed_resident_attack and _turns.resident_duel != null):
+	var outpost_standoff := _turns.field_encounter != null and _turns.field_encounter.player_initiated \
+		and not _turns.field_encounter.leader.outpost_role.is_empty()
+	var outpost_duel := _turns.skeleton_duel != null and not _turns.skeleton_duel.enemy_state.outpost_role.is_empty()
+	if _turns.phase != TurnSystem.Phase.PLAYER and not (confirmed_resident_attack \
+			and (_turns.resident_duel != null or outpost_standoff or outpost_duel)):
 		return
 	var result := _turns.world.save_expedition(_turns.turn_count, _save_path)
 	if result != OK:
@@ -1651,7 +1667,7 @@ func _notification(what: int) -> void:
 			_resident_menu.go_back()
 		elif _inventory_panel.is_open():
 			_close_inventory()
-		elif _professor_arena.visible or _professor_dialogue.visible:
+		elif _professor_arena.visible or _professor_dialogue.visible or _outpost_dialogue.visible:
 			_close_professor_overlay()
 		elif _atlas_view.visible:
 			_close_atlas()
@@ -1668,7 +1684,7 @@ func _notification(what: int) -> void:
 func _move(direction: Vector2i) -> void:
 	if _escape_animating:
 		return
-	if _professor_arena.visible or _professor_dialogue.visible or _door_strike_pending or _object_view.object != null or _atlas_view.visible:
+	if _professor_arena.visible or _professor_dialogue.visible or _outpost_dialogue.visible or _door_strike_pending or _object_view.object != null or _atlas_view.visible:
 		return
 	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
 		return
@@ -1857,7 +1873,7 @@ func _animate_field_impacts(impacts: Array[Dictionary], world: WorldState) -> vo
 
 func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 	if _field_impact_playing or _turns == null or _practice_view.visible or _object_view.object != null or _atlas_view.visible \
-			or _professor_dialogue.visible or _professor_arena.visible or _resident_menu.visible:
+			or _professor_dialogue.visible or _outpost_dialogue.visible or _professor_arena.visible or _resident_menu.visible:
 		return
 	var world: WorldState = _turns.world
 	var player: PlayerState = world.player
@@ -1992,10 +2008,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if _door_strike_pending or _escape_animating or (_turns != null and _turns.phase == TurnSystem.Phase.STANDOFF):
 		get_viewport().set_input_as_handled()
 		return
-	if _professor_arena.visible or _professor_dialogue.visible:
+	if _professor_arena.visible or _professor_dialogue.visible or _outpost_dialogue.visible:
 		if key.keycode == KEY_ESCAPE:
 			_close_professor_overlay()
-		elif key.physical_keycode == KEY_I and not key.echo:
+		elif _professor_arena.visible and key.physical_keycode == KEY_I and not key.echo:
 			_open_combat_inventory()
 		get_viewport().set_input_as_handled()
 		return

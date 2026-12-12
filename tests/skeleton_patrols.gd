@@ -289,6 +289,8 @@ func _run() -> void:
 	_test_roaming()
 	_test_dead_end()
 	_test_pursuit()
+	_test_memory()
+	_test_large_memory()
 	_test_spawning()
 	_test_spawn_distribution()
 	_test_field_speed()
@@ -298,3 +300,84 @@ func _run() -> void:
 	if _errors == 0:
 		print("SKELETON_PATROLS_OK: %d checks" % _checks)
 	quit(int(_errors > 0))
+
+
+func _test_memory() -> void:
+	var pack_world := _fixture()
+	var leader := _foe(pack_world, Vector2i(3, 5), 1, true, 100)
+	pack_world.player.cell = Vector2i(8, 5)
+	var paused := SkeletonPatrols.new(pack_world)
+	pack_world.player.cell = Vector2i(27, 16)
+	paused.refresh_after_combat()
+	paused.advance(null)
+	_check(leader.patrol_target == Vector2i(8, 5), "Resuming a pack report does not disclose an unseen relocation")
+	for patrols in [false, true]:
+		var routes: Array = []
+		for hiding_spot in [Vector2i(2, 1), Vector2i(2, 18)]:
+			var world := _fixture()
+			var actor := _foe(world, Vector2i(2, 8), 0, false, 100)
+			var turns := TurnSystem.new(world, MATH, patrols, patrols)
+			world.player.cell = Vector2i(7, 8)
+			turns.wait_turn(1)
+			world.player.cell += Vector2i.RIGHT
+			turns.wait_turn(2)
+			var sighting := world.player.cell
+			world.player.cell = hiding_spot
+			var route: Array[Vector2i] = []
+			for tick in range(17):
+				turns.wait_turn(tick + 3)
+				route.append(actor.cell)
+			routes.append(route)
+			_check(route[4] == sighting and route[-1] == sighting + 12 * Vector2i.RIGHT
+				and actor.patrol_target == sighting and actor.trail_searching,
+				"Search reaches the sighting and continues two sight radii without updating the hidden position")
+			var saved := ExpeditionSave.encode_local(world.map, world.enemies)
+			var restored := ExpeditionSave.decode_local(saved, REGULAR, ELITE, RULES)
+			_check(not restored.is_empty() and restored["enemies"][0].trail_searching
+				and restored["enemies"][0].trail_heading == Vector2i.RIGHT
+				and restored["enemies"][0].patrol_memory == SkeletonPatrols.MEMORY_TURNS - 17,
+				"Reloading an active search restores heading and remaining time")
+			saved["enemies"][0].erase("trail")
+			restored = ExpeditionSave.decode_local(saved, REGULAR, ELITE, RULES)
+			_check(not restored.is_empty() and not restored["enemies"][0].trail_searching
+				and restored["enemies"][0].patrol_target == sighting, "Legacy save keeps last sighting")
+			for tick in range(17, SkeletonPatrols.MEMORY_TURNS):
+				turns.wait_turn(tick + 3)
+			_check(actor.behavior == EnemyState.Behavior.IDLE and actor.patrol_memory == 0
+				and actor.field_focus == 0 and not actor.trail_searching, "Hidden quarry forgotten after bounded pursuit")
+		_check(routes[0] == routes[1], "Different unseen player paths cannot steer a pursuer")
+
+	var world := _fixture()
+	var hunter := _foe(world, Vector2i(5, 6), 0, false, 200)
+	FieldAggro.observe(hunter, SkeletonPatrols.HERO_ID, Vector2i(6, 5))
+	FieldAggro.observe(hunter, SkeletonPatrols.HERO_ID, Vector2i(6, 6))
+	world.player.cell = Vector2i(28, 17)
+	SkeletonPatrols.new(world).advance(null)
+	_check(hunter.cell == Vector2i(6, 7) and hunter.patrol_memory == SkeletonPatrols.MEMORY_TURNS - 1,
+		"Fast pursuer follows the observed heading, not its approach, and ages once")
+	world.map.block(Vector2i(6, 8))
+	SkeletonPatrols.new(world).advance(null)
+	_check(hunter.cell.y == 7 and abs(hunter.cell.x - 6) == 2, "Search turns along a wall instead of clipping it")
+	world.player.cell = hunter.cell + Vector2i.DOWN * 3
+	SkeletonPatrols.new(world).advance(null)
+	_check(hunter.patrol_target == world.player.cell and not hunter.trail_searching,
+		"Fresh sight replaces the guess immediately")
+
+
+func _test_large_memory() -> void:
+	var world := _fixture()
+	var giant := EnemyState.new(OutpostRoster.DROWNED, Vector2i(3, 5), 1, false, RULES)
+	world.enemies.append(giant)
+	giant.speed = 100
+	world.player.cell = Vector2i(28, 18)
+	FieldAggro.observe(giant, SkeletonPatrols.HERO_ID, Vector2i(10, 5))
+	world.map.block(Vector2i(6, 6))
+	var crossed := false
+	var legal := true
+	for tick in range(12):
+		var before := giant.cell
+		SkeletonPatrols.new(world).advance(null)
+		legal = legal and EnemyFieldGeometry.can_step(world.map, before, giant.cell, 2, {})
+		crossed = crossed or giant.occupied_cells().has(Vector2i(10, 5))
+	_check(crossed and legal and giant.trail_searching and giant.charge_speed_bonus == 0,
+		"A giant searches on a legal two-by-two route and does not ram a guess")

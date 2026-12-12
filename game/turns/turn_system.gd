@@ -56,6 +56,8 @@ func move(direction: Vector2i, now_ms: int) -> bool:
 	if (target == world.map.mentor_cell and world.map.contains(target)) or not world.map.can_step(world.player.cell, target, world.traversal_occupancy(), true):
 		return false
 	var target_foe := world.enemy_at(target)
+	if target_foe != null and target_foe.neutral:
+		return false  # Never turn an autorun collision into an act of aggression.
 	if target_foe != null and world.map.npc_battle != null and world.map.npc_battle.locks(target_foe):
 		return false
 	stop_rest()
@@ -77,15 +79,34 @@ func move(direction: Vector2i, now_ms: int) -> bool:
 	return true
 
 
-## Field interactions share this adjacent target query. The current roster
-## has one authored resident, without baking his cell into the menu state.
+## Use the same context gate for the mentor and every generated resident.
 func resident_context(cell: Vector2i) -> Dictionary:
-	var sector := world.map
-	if phase != Phase.PLAYER or cell != sector.mentor_cell or not world.near_mentor() \
-			or (sector.npc_battle != null and sector.npc_battle.locks_mentor(cell)):
+	if phase != Phase.PLAYER:
 		return {}
-	return {"title": "Профессор Жульбэн", "hostile": sector.mentor_hostile,
-		"can_swap": not sector.mentor_hostile and _resident_swap_is_clear(cell)}
+	var sector := world.map
+	if cell == sector.mentor_cell and world.near_mentor() \
+			and not (sector.npc_battle != null and sector.npc_battle.locks_mentor(cell)):
+		return {"title": "Профессор Жульбэн", "hostile": sector.mentor_hostile,
+			"can_swap": not sector.mentor_hostile and _resident_swap_is_clear(cell)}
+	var actor := _outpost_resident_at(cell)
+	if actor == null or not DungeonMap.MOVE_DIRECTIONS.has(cell - world.player.cell) \
+			or not world._visible_from(world.player.cell, cell):
+		return {}
+	var occupied := world.traversal_occupancy()
+	if not sector.can_step(world.player.cell, cell, occupied, true):
+		return {}
+	return {"title": actor.profile.title, "hostile": not actor.neutral,
+		"can_swap": actor.neutral and OutpostPopulation.can_swap(world, actor),
+		"role": actor.outpost_role, "variant": actor.crowd_variant}
+
+
+func _outpost_resident_at(cell: Vector2i) -> EnemyState:
+	var actor := world.enemy_at(cell)
+	if actor == null or actor.outpost_role.is_empty():
+		return null
+	if world.map.npc_battle != null and world.map.npc_battle.locks(actor):
+		return null
+	return actor
 
 
 func _resident_swap_is_clear(cell: Vector2i) -> bool:
@@ -104,9 +125,16 @@ func swap_resident(cell: Vector2i, now_ms: int) -> bool:
 	var previous := world.player.cell
 	# Both occupants change in one action before occupancy or the next NPC
 	# turn can observe the two actors on the same tile.
+	var actor := _outpost_resident_at(cell)
 	world.player.cell = cell
-	world.map.mentor_cell = previous
-	_resident_swap_turn = turn_count + 1
+	if actor != null:
+		actor.cell = previous
+		actor.field_step_origin = cell
+		actor.field_step_path = [previous]
+		actor.outpost_pause = true
+	else:
+		world.map.mentor_cell = previous
+		_resident_swap_turn = turn_count + 1
 	world.reveal_from_player()
 	_spend_action_turn(now_ms)
 	return true
@@ -119,8 +147,13 @@ func attack_resident(cell: Vector2i) -> bool:
 	_count_world_turn()
 	_enemy_cursor = 0
 	_using_stairs = false
-	_attacked_by_player = null
-	_begin_resident_duel(true)
+	var actor := _outpost_resident_at(cell)
+	_attacked_by_player = actor
+	if actor != null:
+		OutpostPopulation.provoke(world, actor)
+		_begin_combat(actor, Time.get_ticks_msec())
+	else:
+		_begin_resident_duel(true)
 	return true
 
 
@@ -339,7 +372,8 @@ func _begin_combat(enemy: EnemyState, now_ms: int) -> void:
 	# Other biomes retain their existing opponents; the first cinematic enemy
 	# belongs to the classic dungeon, not every faction sharing base stats.
 	if _cinematic_encounters and world.map.biome == RoomCatalog.Biome.STARTER \
-			and (enemy.profile.kind != EnemyProfile.Kind.SHIELD or enemy.profile in [world.regular_profile, world.elite_profile]):
+			and (not enemy.outpost_role.is_empty() or enemy.profile.kind != EnemyProfile.Kind.SHIELD \
+				or enemy.profile in [world.regular_profile, world.elite_profile]):
 		combat = null
 		if _field_encounters:
 			field_encounter = FieldEncounter.new(world, enemy, enemy == _attacked_by_player)
@@ -381,7 +415,9 @@ func resolve_field_flee(answer_text: String, now_ms: int) -> int:
 	_patrol_round = null
 	for enemy: EnemyState in encounter.roster:
 		enemy.behavior = EnemyState.Behavior.CHASE
-		enemy.field_focus = SkeletonPatrols.HERO_ID
+		# The breakaway itself is observable; later hidden moves are not.
+		FieldAggro.observe(enemy, SkeletonPatrols.HERO_ID, world.player.cell)
+		enemy.trail_heading = (retreat[-1] - world.player.cell).sign()
 	escape_arrival.assign(retreat)
 	world.player.cell = retreat[-1]
 	_using_stairs = false
@@ -417,7 +453,7 @@ func _commence_field_duel(mode: StringName) -> void:
 func _skeleton_allies(enemy: EnemyState) -> Array[EnemyState]:
 	var nearby: Array[EnemyState] = []
 	for candidate: EnemyState in world.enemies:
-		if candidate == enemy or candidate.hp <= 0 or candidate.profile.field_faction != enemy.profile.field_faction:
+		if candidate == enemy or candidate.hp <= 0 or candidate.neutral or candidate.profile.field_faction != enemy.profile.field_faction:
 			continue
 		if world.map.npc_battle != null and world.map.npc_battle.locks(candidate):
 			continue
@@ -436,7 +472,7 @@ func _skeleton_allies(enemy: EnemyState) -> Array[EnemyState]:
 func _prepare_shield_skeleton(enemy: EnemyState) -> void:
 	enemy.behavior = EnemyState.Behavior.FIGHT
 	enemy.reset_field_charge()
-	if enemy.profile.kind != EnemyProfile.Kind.SHIELD:
+	if not enemy.outpost_role.is_empty() or enemy.profile.kind != EnemyProfile.Kind.SHIELD:
 		return
 	# Preserve the health fraction of older saves from before the shielded archetype.
 	var minimum_hp := 30 + 3 * maxi(enemy.level - 1, 0)
@@ -464,7 +500,14 @@ func finish_skeleton_duel(now_ms: int) -> int:
 			gained += enemy.experience
 	# Commit casualties only once the arena is over: resurrection and
 	# temporary knockdowns within the encounter are resolved first.
+	var clash := world.map.npc_battle
 	for friendly: BattleAlly in duel.friendly_actors:
+		if clash != null and clash.joined and clash.field_allies.has(friendly):
+			var source: EnemyState = clash.field_allies[friendly]
+			source.hp = friendly.hp
+			source.field_battle_stamina = friendly.stamina
+			if source.hp <= 0:
+				source.behavior = EnemyState.Behavior.DEAD
 		if friendly.cell == world.map.mentor_cell:
 			world.map.mentor_battle_hp = clampi(friendly.hp, 0, friendly.max_hp)
 			if friendly.use_fatigue:
@@ -492,7 +535,7 @@ func _recover_npc_stamina() -> void:
 	for foe in world.enemies:
 		if foe.hp <= 0 or foe == _attacked_by_player or foe.field_battle_stamina < 0:
 			continue
-		if not active or not battle.opponents.has(foe):
+		if not active or not battle.locks(foe):
 			foe.field_battle_stamina = mini(foe.field_stamina_max(), foe.field_battle_stamina + 1)
 	if sector.mentor_battle_hp != 0 and sector.mentor_battle_stamina >= 0 \
 			and (not active or not battle.locks_mentor(sector.mentor_cell)):
@@ -528,6 +571,12 @@ func _advance_enemies(now_ms: int) -> void:
 			_patrol_round.resident_ambush = false
 			_begin_resident_duel(false)
 			return
+		# Give real player and mentor contacts priority over optional patrol clashes.
+		# A cooldown prevents a second fight from starting at the same spot.
+		var clash := world.map.npc_battle
+		if world.map.npc_battle_cooldown == 0 and posmod(turn_count, 4) == 0 \
+				and (clash == null or not clash.is_active()):
+			_try_outpost_clash()
 		_patrol_round = null
 		_attacked_by_player = null
 		phase = Phase.PLAYER
@@ -543,35 +592,53 @@ func _advance_enemies(now_ms: int) -> void:
 	while _enemy_cursor < world.enemies.size():
 		var enemy: EnemyState = world.enemies[_enemy_cursor]
 		_enemy_cursor += 1
-		if enemy.hp == 0 or enemy == _attacked_by_player:
+		if enemy.hp == 0 or enemy == _attacked_by_player or enemy.neutral or enemy.is_shopkeeper():
 			continue
 		var movement_steps := enemy.take_field_steps()
-		var separation: Vector2i = (enemy.cell - player_cell).abs()
-		if enemy.behavior == EnemyState.Behavior.IDLE and maxi(separation.x, separation.y) > enemy.detection:
-			continue
-		if distances.is_empty():
-			distances = world.map.movement_distances(player_cell)
-		var distance: int = distances[world.map.index(enemy.cell)]
-		if distance == 1 and world.map.can_step(enemy.cell, player_cell, occupied):
-			_begin_combat(enemy, now_ms)
-			return
-		if enemy.behavior == EnemyState.Behavior.IDLE:
-			if distance >= 0 and distance <= enemy.detection:
-				enemy.behavior = EnemyState.Behavior.ALERT
-			continue
-		if distance < 1:
-			continue
-		enemy.behavior = EnemyState.Behavior.CHASE
-		for substep in range(movement_steps):
-			if substep > 0:
-				distance = distances[world.map.index(enemy.cell)]
-				if distance == 1 and world.map.can_step(enemy.cell, player_cell, occupied):
+		# Even a fractional-speed enemy can spot or engage the player
+		# without earning a tile this round. Age the trail only once.
+		for substep in range(maxi(1, movement_steps)):
+			var sees := _sees_player(enemy, player_cell)
+			if sees:
+				if distances.is_empty():
+					distances = world.map.movement_distances(player_cell)
+				if world.map.can_step(enemy.cell, player_cell, occupied):
+					FieldAggro.observe(enemy, SkeletonPatrols.HERO_ID, player_cell)
 					_begin_combat(enemy, now_ms)
 					return
-			var destination := _pursuit_step(enemy.cell, player_cell, distances, distance, occupied)
+				if enemy.behavior == EnemyState.Behavior.IDLE:
+					var initial := distances[world.map.index(enemy.cell)]
+					if initial >= 0 and initial <= enemy.detection:
+						FieldAggro.observe(enemy, SkeletonPatrols.HERO_ID, player_cell)
+						enemy.behavior = EnemyState.Behavior.ALERT
+					break
+				FieldAggro.observe(enemy, SkeletonPatrols.HERO_ID, player_cell)
+			elif substep == 0 and not FieldAggro.age_trail(enemy):
+				enemy.behavior = EnemyState.Behavior.IDLE
+				break
+			enemy.behavior = EnemyState.Behavior.CHASE
+			if movement_steps == 0:
+				break
+			var destination := enemy.cell
+			if sees:
+				var distance := distances[world.map.index(enemy.cell)]
+				if distance > 0:
+					destination = _pursuit_step(enemy.cell, player_cell, distances, distance, occupied)
+			else:
+				# Classic maps do not allow bashing doors. Never route an unseen
+				# quarry via the distance field centred on its actual position.
+				if enemy.trail_searching or enemy.cell == enemy.patrol_target:
+					occupied[player_cell] = true
+					destination = FieldAggro.search_step(world.map, enemy, occupied)
+					occupied.erase(player_cell)
+				else:
+					var path := ExplorationMap.path(world.map, enemy.cell, enemy.patrol_target, occupied, true)
+					if not path.is_empty() and path[0] != player_cell and not occupied.has(path[0]):
+						destination = path[0]
 			if destination == enemy.cell:
 				break
 			occupied.erase(enemy.cell)
+			enemy.patrol_heading = destination - enemy.cell
 			enemy.move_on_field(destination)
 			occupied[destination] = true
 
@@ -703,6 +770,49 @@ func _tick_npc_battle() -> void:
 		return
 	if sector.npc_battle_cooldown > 0:
 		sector.npc_battle_cooldown -= 1
+		return
+
+
+func _try_outpost_clash() -> void:
+	var sector := world.map
+	var occupancy := world.traversal_occupancy()
+	occupancy[world.player.cell] = true
+	for guard in world.enemies:
+		if not guard.neutral or guard.hp <= 0 or guard.outpost_role not in ["guard", "captain"]:
+			continue
+		for foe in world.enemies:
+			if foe.hp <= 0 or foe.neutral or not foe.outpost_role.is_empty() \
+					or foe.profile.field_faction != FieldAggro.MARAUDERS or foe == _attacked_by_player \
+					or foe.behavior in [EnemyState.Behavior.CHASE, EnemyState.Behavior.FIGHT]:
+				continue
+			if EnemyFieldGeometry.contact_direction(sector, foe.cell, foe.field_footprint(), guard.cell, occupancy) == Vector2i.ZERO:
+				continue
+			var anchor := OutpostCombat.as_ally(guard)
+			var allies: Array[BattleAlly] = []
+			var source: Dictionary[BattleAlly, EnemyState] = {anchor: guard}
+			var squads := {anchor: guard.outpost_squad}
+			for member in world.enemies:
+				if member == guard or member.hp <= 0 or not member.neutral or member.outpost_squad != guard.outpost_squad:
+					continue
+				var ally := OutpostCombat.as_ally(member)
+				allies.append(ally)
+				source[ally] = member
+				squads[ally] = guard.outpost_squad
+			var battle := NpcBattle.new([anchor], [foe])
+			battle.side_relations[0] = NpcBattle.Relation.NEUTRAL
+			battle.side_names[0] = "Стража заставы"
+			var hostile_pool := world.enemies.filter(func(candidate: EnemyState) -> bool:
+				return candidate != _attacked_by_player and candidate.outpost_role.is_empty() \
+					and candidate.profile.field_faction == foe.profile.field_faction)
+			battle.gather_reinforcements(world, allies, squads, hostile_pool)
+			for ally in battle.allies:
+				battle.field_allies[ally] = source[ally]
+			battle.sync_field_allies()
+			for opponent in battle.opponents:
+				_prepare_shield_skeleton(opponent)
+			sector.npc_battle = battle
+			_catch_up_npc_battle()
+			return
 
 
 func _start_npc_battle(contacts: Array[EnemyState]) -> void:
@@ -753,6 +863,7 @@ func _catch_up_npc_battle() -> void:
 	if delay > 1:
 		battle.last_exchange = []
 	battle.last_world_turn = turn_count
+	battle.sync_field_allies()
 	for ally in battle.allies:
 		if ally.cell == sector.mentor_cell:
 			sector.mentor_battle_hp = ally.hp
@@ -760,7 +871,12 @@ func _catch_up_npc_battle() -> void:
 			if ally.hp <= 0:
 				sector.remove_defeated_mentor()
 	if not battle.is_active():
-		sector.npc_battle_cooldown = 6
+		sector.npc_battle_cooldown = 24 if not battle.field_allies.is_empty() else 6
+
+
+func _sees_player(enemy: EnemyState, player_cell: Vector2i) -> bool:
+	var separation := (enemy.cell - player_cell).abs()
+	return maxi(separation.x, separation.y) <= enemy.detection and world._visible_from(enemy.cell, player_cell)
 
 
 func _pursuit_step(cell: Vector2i, player_cell: Vector2i, distances: PackedInt32Array,

@@ -619,10 +619,10 @@ func _event(actor: String, kind: String, extra: Dictionary = {}) -> void:
 	data["powerful"] = int(data["damage"]) > 0 and _resolved_impact
 	if actor == "player" and kind == "strike" and int(data["damage"]) > 0:
 		_train_player("strike")
-	elif actor == "professor" and kind in ["sword", "shield_bash", "ram", "book", "slam", "sweep", "bite", "arm_throw"] and data.get("target", "player") == "player" and int(data.get("target_slot", -1)) == -1:
+	elif actor == "professor" and kind in ["sword", "shield_bash", "ram", "book", "slam", "sweep", "bite", "arm_throw", "captain_sweep"] and data.get("target", "player") == "player" and int(data.get("target_slot", -1)) == -1:
 		if data.get("outcome") == "dodge":
 			_train_player("dodge")
-		elif data.get("outcome") == "block":
+		elif data.get("outcome") == "block" and not data.get("ward_breaks", {}).has(-1):
 			_train_player("block")
 	last_exchange.append(data)
 

@@ -171,7 +171,7 @@ func meditation_blocked() -> bool:
 
 func _nearby_enemy_visible(radius: int) -> bool:
 	for enemy: EnemyState in enemies:
-		if enemy.hp <= 0:
+		if enemy.hp <= 0 or enemy.neutral:
 			continue
 		for tile in enemy.occupied_cells():
 			if player.cell.distance_squared_to(tile) <= radius * radius and _visible_from(player.cell, tile):
@@ -351,6 +351,7 @@ func _activate(at: Vector3i, local: Dictionary, arrival: Vector2i) -> void:
 			var mentor := BattleAlly.new("Профессор Жульбэн", map.mentor_cell)
 			mentor.apply_birth_variation(hash([seed_value, at, &"professor"]))
 			map.mentor_traits = mentor.encode_traits()
+	OutpostPopulation.install(self)
 	_arrival_hold = arrival if map.portals.has(arrival) else NO_EXIT
 	_charted[at] = VISITED
 	reveal_from_player()

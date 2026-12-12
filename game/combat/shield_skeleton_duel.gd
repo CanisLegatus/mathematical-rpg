@@ -42,6 +42,72 @@ var _spell_style := "force"
 var _status_rng := RandomNumberGenerator.new()
 
 
+enum Ward { NONE, PHYSICAL, MAGICAL, ABSOLUTE }
+const WARD_NAMES := ["", "Физический щит", "Магический щит", "Абсолютный щит"]
+# Slot IDs are stable even while the selected enemy changes.
+var wards: Dictionary[int, int] = {}
+var _ward_breaks: Dictionary[int, int] = {}
+
+
+func give_ward(slot: int, kind: Ward) -> bool:
+	if slot >= opponents.size() or _slot_hp(slot) <= 0 or kind == Ward.NONE or wards.has(slot):
+		return false
+	wards[slot] = kind
+	return true
+
+
+func _damage(target_is_player: bool, amount: int) -> int:
+	# Inherited strike/counter code must go through the same gate as area hits.
+	return _damage_slot(PLAYER_SLOT if target_is_player else _active_slot, amount)
+
+
+func _captain_turn(source: int, turn: int, notes: Array[String]) -> void:
+	var actor := "ally" if source < 0 else "professor"
+	var company: Array[int] = [PLAYER_SLOT]
+	for i in friendly_actors.size():
+		if friendly_actors[i].hp > 0:
+			company.append(friendly_slot(i))
+	var opposition: Array[int] = []
+	for i in opponents.size():
+		if hp_at(i) > 0:
+			opposition.append(i)
+	var allies := company if source < 0 else opposition
+	var targets := opposition if source < 0 else company
+	if turn % 3 == 1:
+		var candidate := NO_ACTOR
+		for slot in allies:
+			if slot == source or wards.has(slot):
+				continue
+			if candidate == NO_ACTOR or _slot_hp(slot) < _slot_hp(candidate):
+				candidate = slot
+		if candidate != NO_ACTOR:
+			var kind := Ward.ABSOLUTE
+			if turn % 9 != 1:
+				kind = Ward.PHYSICAL if turn % 9 == 4 else Ward.MAGICAL
+			if give_ward(candidate, kind):
+				_event(actor, "ward", {"source_slot": source, "target_slot": candidate, "ward": kind})
+				notes.append("%s: %s → %s." % [_npc_title(source), WARD_NAMES[kind], _npc_title(candidate)])
+				return
+	var stats := _stats_for(source)
+	if source >= 0:
+		_spend_foe_stamina(true)
+	else:
+		var ally := friendly_actors[BattleInitiative.friendly_index(source)]
+		ally.stamina = maxi(0, ally.stamina - 2)
+	# Roll separately, but spend stamina and initiative only once for the sweep.
+	for target in targets:
+		var defense := _stats_for(target)
+		var guarding := _guarding(target)
+		var miss := _physical_rng.randf() >= PhysicalAttack.hit_chance(
+			stats.agility, defense.agility, stats.energy, defense.energy, guarding)
+		var raw := 0 if miss else _roll_damage(stats.strength * 0.72, stats.level, PhysicalAttack.Move.STRIKE, stats.energy)
+		var dealt := _damage_slot(target, PhysicalAttack.mitigate(raw, defense.armor, guarding))
+		_event(actor, "captain_sweep", {"source_slot": source, "target_slot": target,
+			"damage": dealt, "first": target == targets.front(), "last": target == targets.back(),
+			"outcome": "dodge" if miss else ("block" if guarding else "hit")})
+	notes.append("%s: круговой удар по строю (%d)." % [_npc_title(source), targets.size()])
+
+
 func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int = 1,
 		question_rank: int = 2, stamina_stat: int = 1, allies: Array[EnemyState] = [],
 		friendlies: Array[BattleAlly] = []) -> void:
@@ -81,7 +147,7 @@ func _init(player: PlayerState, enemy: EnemyState, seed: int, school_rank: int =
 
 
 static func _shield_only_kind(foe: EnemyState) -> bool:
-	return foe.profile.kind == EnemyProfile.Kind.SHIELD
+	return not foe.profile.has_meta("role_id") and foe.profile.kind == EnemyProfile.Kind.SHIELD
 
 
 func _sync_enemy_reserves() -> void:
@@ -274,6 +340,11 @@ func _event(actor: String, kind: String, extra: Dictionary = {}) -> void:
 	extra["target_alive"] = _slot_hp(target) > 0
 	if target >= 0 and int(extra.get("damage", 0)) > 0 and _resolved_impact and opponents[target].profile.shatters_on_spell():
 		extra["shatter"] = true
+	extra["wards"] = wards.duplicate()
+	extra["ward_breaks"] = _ward_breaks.duplicate()
+	if _ward_breaks.has(target):
+		extra["outcome"] = "block"
+	_ward_breaks.clear()
 	extra["friendly_hp"] = friendly_hp_snapshot()
 	extra["enemy_hp"] = enemy_hp_snapshot()
 	_sync_enemy_reserves()
@@ -361,6 +432,18 @@ func _perform_friendly_turn(index: int, notes: Array[String]) -> void:
 	_load_slot(best)
 	friendly.turns_taken += 1
 	friendly.guarding = false
+	if friendly.role_id == "captain":
+		_captain_turn(slot, friendly.turns_taken, notes)
+		return
+	if not friendly.role_id.is_empty():
+		if friendly.spell_damage > 0 and friendly.calc >= FORCE_COST and friendly.turns_taken % 3 == 1:
+			_friendly_cast(friendly, slot, best, notes)
+		elif friendly.role_id == "guard" and friendly.turns_taken % 3 == 0:
+			friendly.guarding = true
+			_event("ally", "guard", {"source_slot": slot, "target_slot": slot})
+		else:
+			_friendly_book(friendly, slot, best, false, notes)
+		return
 	# He saves calculation for a charged foe whenever one threatens; otherwise
 	# interleaves a cast with book attacks rather than opening every fight with it.
 	if friendly.spell_damage > 0 and friendly.calc >= FORCE_COST and professor_charged:
@@ -412,10 +495,17 @@ func _friendly_book(friendly: BattleAlly, slot: int, target: int, heavy: bool, n
 	var raw := 0
 	if outcome != "dodge":
 		var move := PhysicalAttack.Move.HEAVY if heavy else PhysicalAttack.Move.BOOK
+		if friendly.role_id == "guard":
+			move = PhysicalAttack.Move.SWORD
+		elif not friendly.role_id.is_empty():
+			move = PhysicalAttack.Move.STRIKE
 		raw = PhysicalAttack.mitigate(_roll_damage(friendly.strength, friendly.level, move, energy),
 			enemy_state.armor, outcome == "block", heavy)
 	var damage := _damage(false, raw)
-	_event("ally", "book", {"source_slot": slot, "target_slot": target,
+	if _ward_breaks.has(target):
+		outcome = "block"
+	var kind := "book" if friendly.role_id.is_empty() else "sword" if friendly.role_id == "guard" else "strike"
+	_event("ally", kind, {"source_slot": slot, "target_slot": target,
 		"damage": damage, "outcome": outcome, "charged": heavy})
 	if damage > 0:
 		notes.append("%s наносит −%d здоровья." % [friendly.title, damage])
@@ -522,7 +612,7 @@ func _resolve_npc_spell(source: int, target: int, power: int, notes: Array[Strin
 			notes.append("%s рассеивает снаряд." % _npc_title(target))
 			return
 		extra["outcome"] = "hit"
-		var damage := _damage_slot(target, power)
+		var damage := _damage_slot(target, power, true)
 		extra["damage"] = damage
 		if target >= 0 and damage > 0:
 			var interrupted := professor_charged if target == _active_slot else bool(_slots[target]["charge"])
@@ -580,10 +670,12 @@ func _attack_friendly(kind: String, target: int, energy: float, notes: Array[Str
 	if charged:
 		_exposed_round = round_number + 1
 	var damage := _damage_slot(target, raw)
+	if _ward_breaks.has(target):
+		outcome = "block"
 	_event("professor", kind, {"target_slot": target, "outcome": outcome, "damage": damage, "charged": charged,
 		"braced": false, "wound_added": 0, "wound_total": wound_hp, "ally_withdrawn": friendly.hp == 0})
 	if damage > 0:
-		notes.append("Щитоносец бьёт союзника: −%d здоровья." % damage)
+		notes.append("%s бьёт союзника: −%d здоровья." % [enemy_state.profile.title, damage])
 	elif outcome == "dodge":
 		notes.append("%s уклоняется." % friendly.title)
 	else:
@@ -604,6 +696,14 @@ func _perform_enemy_turn(notes: Array[String]) -> void:
 		notes.append("Скелет собирается заново и теряет ответный ход.")
 	elif _confused.erase(_active_slot) and _same_side_target(_active_slot) != NO_ACTOR:
 		_confused_attack(_active_slot, _same_side_target(_active_slot), notes)
+	elif enemy_state.profile.has_meta("role_id"):
+		var role := str(enemy_state.profile.get_meta("role_id"))
+		if role == "captain":
+			_captain_turn(_active_slot, _foe_turns, notes)
+		elif enemy_state.spell_damage() > 0 and professor_calc >= FORCE_COST and _foe_turns % 3 == 1:
+			_enemy_cast(_enemy_target_slot(), notes)
+		else:
+			_enemy_weapon_attack("shield_bash" if role == "guard" and _foe_turns % 3 == 0 else "sword", notes)
 	elif enemy_state.profile.kind != EnemyProfile.Kind.SHIELD:
 		_perform_outpost_turn(notes)
 	elif professor_charged:
@@ -658,6 +758,8 @@ func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
 		if outcome == "block" and raw > 0:
 			raw = maxi(1, raw - roundi(_learner.knowledge.skill_bonus("block")))
 	var damage := _damage(true, raw)
+	if _ward_breaks.has(PLAYER_SLOT):
+		outcome = "block"
 	var wound := 0
 	if not braced:
 		wound = PlayerState.serious_wound(damage, player_hp_max, wound_hp, charged,
@@ -680,6 +782,8 @@ func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
 			notes.append("Блок остановил удар.")
 	else:
 		var label := "Таран: удар о стену" if charged else ("Удар мечом" if kind == "sword" else "Удар щитом")
+		if enemy_state.profile.get_meta("role_id", "guard") != "guard":
+			label = "Удар"
 		notes.append("%s: −%d здоровья." % [label, damage])
 	if charged and player_hp > 0:
 		notes.append("Щитоносец открыт для контрудара.")
@@ -687,6 +791,8 @@ func _enemy_weapon_attack(kind: String, notes: Array[String]) -> void:
 
 func _roll_skeleton_damage(kind: String, energy: float, armor: int, blocked: bool) -> int:
 	var move := PhysicalAttack.Move.SWORD if kind == "sword" else PhysicalAttack.Move.SHIELD
+	if enemy_state.profile.get_meta("role_id", "guard") != "guard":
+		move = PhysicalAttack.Move.STRIKE
 	if kind == "ram":
 		move = PhysicalAttack.Move.RAM
 	return PhysicalAttack.mitigate(_roll_damage(enemy_state.strength, enemy_state.level, move, energy),
@@ -752,14 +858,14 @@ func _physical_attack(player_attacks: bool, charged: bool, notes: Array[String])
 
 func _spell_hit(source: String, notes: Array[String], timed_out := false) -> void:
 	if source != "player":
-		var player_damage := _damage(true, _spell_power)
+		var player_damage := _damage_slot(PLAYER_SLOT, _spell_power, true)
 		var status := _apply_spell_status(_spell_style, PLAYER_SLOT, player_damage, notes)
 		_event(source, "spell", {"damage": player_damage, "outcome": "hit", "weak": _spell_weak,
 			"hops": rally_hops, "spell_id": _spell_id, "timed_out": timed_out, "target": "player", "status": status})
 		notes.append("%s наносит магический удар: −%d здоровья." % [enemy_state.profile.title, player_damage])
 		_finish_spell(notes)
 		return
-	var damage := _damage(false, _spell_power)
+	var damage := _damage_slot(_active_slot, _spell_power, true)
 	var interrupted := professor_charged and damage > 0
 	var shatter := enemy_state.profile.shatters_on_spell() and damage > 0 and _resolved_impact
 	if interrupted:
@@ -956,7 +1062,13 @@ func _stats_for(slot: int) -> Dictionary:
 		"energy": PhysicalAttack.freshness(ally.stamina, ally.stamina_max) if ally.use_fatigue else 1.0}
 
 
-func _damage_slot(slot: int, amount: int) -> int:
+func _damage_slot(slot: int, amount: int, magical := false) -> int:
+	var ward := int(wards.get(slot, Ward.NONE))
+	if amount > 0 and _slot_hp(slot) > 0 and (ward == Ward.ABSOLUTE or ward == (Ward.MAGICAL if magical else Ward.PHYSICAL)):
+		wards.erase(slot)
+		_ward_breaks[slot] = ward
+		_resolved_impact = false
+		return 0
 	var maximum := player_hp_max if slot == PLAYER_SLOT else opponents[slot].max_hp if slot >= 0 else friendly_actors[BattleInitiative.friendly_index(slot)].max_hp
 	_resolved_impact = Knowledge.powerful(amount, maximum)
 	var applied := mini(_slot_hp(slot), maxi(amount, 0))
@@ -966,6 +1078,8 @@ func _damage_slot(slot: int, amount: int) -> int:
 		_set_enemy_hp(slot, hp_at(slot) - applied)
 	else:
 		friendly_actors[BattleInitiative.friendly_index(slot)].hp -= applied
+	if _slot_hp(slot) <= 0:
+		wards.erase(slot)
 	return applied
 
 
@@ -1008,7 +1122,7 @@ func _apply_starfall(power: int, notes: Array[String]) -> void:
 		if hp_at(slot) <= 0:
 			continue
 		_load_slot(slot)
-		var damage := _damage_slot(slot, power)
+		var damage := _damage_slot(slot, power, true)
 		var heavy := _resolved_impact
 		var interrupted := professor_charged and damage > 0
 		var shatter := heavy and enemy_state.profile.shatters_on_spell()

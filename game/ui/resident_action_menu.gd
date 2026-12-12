@@ -110,6 +110,6 @@ func _sync_choices() -> void:
 	_confirm.visible = _confirming
 	_back.text = "Отмена" if _confirming else "Закрыть"
 	_hint.visible = _hostile or _confirming or not _can_swap
-	_hint.text = "Союзник станет врагом." if _confirming else (
+	_hint.text = "Это сделает персонажа и его отряд враждебными." if _confirming else (
 		"Враждебен" if _hostile else "Здесь нельзя поменяться местами.")
 	_hint.add_theme_color_override("font_color", DungeonStyle.RED if _hostile or _confirming else DungeonStyle.MUTED)

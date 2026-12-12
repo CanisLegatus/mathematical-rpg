@@ -244,7 +244,15 @@ func _choose_frame() -> String:
 	return "recover"
 
 
+var neutral_art: Texture2D
+
+
 func _draw() -> void:
+	if neutral_art != null:
+		var pose := _root_pose()
+		var at := pose_origin() + Vector2(pose.x, pose.y) * pose_unit()
+		OutpostCombatArt.draw_actor(self, neutral_art, at, pose.z, _state == &"down")
+		return
 	if kind == 0:
 		super._draw()
 		return

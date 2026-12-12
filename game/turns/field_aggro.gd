@@ -6,6 +6,7 @@ extends RefCounted
 const EXPLORERS := &"explorers"
 const MARAUDERS := &"marauders"
 const ROUTE_LIMIT := 15
+const TRAIL_TURNS := 28
 
 class Target:
 	var id: int
@@ -116,4 +117,54 @@ static func pick(world: WorldState, origin: Vector2i, faction: StringName, sight
 			depth[next] = cost + 1
 			first[next] = next if cost == 0 else first[tile]
 			queue.append(next)
+	return best
+
+
+## Record only observed positions. Once a search starts, patrol_target remains
+## the actual last sighting, never a guess or the hidden quarry's current cell.
+static func observe(actor: EnemyState, focus: int, sighting: Vector2i) -> void:
+	if actor.field_focus != focus or actor.patrol_memory <= 0 or actor.trail_searching:
+		actor.trail_heading = Vector2i.ZERO
+	elif actor.patrol_target != sighting:
+		actor.trail_heading = (sighting - actor.patrol_target).sign()
+	actor.field_focus = focus
+	actor.patrol_target = sighting
+	actor.patrol_memory = TRAIL_TURNS
+	actor.trail_searching = false
+
+
+static func forget(actor: EnemyState) -> void:
+	actor.field_focus = 0
+	actor.patrol_memory = 0
+	actor.patrol_target = Vector2i(-1, -1)
+	actor.trail_heading = Vector2i.ZERO
+	actor.trail_searching = false
+
+
+## Once per world turn, not once per step of a fast actor.
+static func age_trail(actor: EnemyState) -> bool:
+	if actor.patrol_memory <= 1:
+		forget(actor)
+		return false
+	actor.patrol_memory -= 1
+	return true
+
+
+## At the last sighting continue the observed motion, falling back to the
+## approach vector. Follow bends by choosing the smallest legal turn.
+static func search_step(map: DungeonMap, actor: EnemyState, occupied: Dictionary) -> Vector2i:
+	actor.trail_searching = true
+	var heading := actor.trail_heading if actor.trail_heading != Vector2i.ZERO else actor.patrol_heading
+	var best := actor.cell
+	var alignment := -INF
+	for direction in DungeonMap.MOVE_DIRECTIONS:
+		var next := actor.cell + direction
+		var score := Vector2(heading).dot(Vector2(direction).normalized())
+		if score <= alignment or map.portals.has(next) or next == map.exit:
+			continue
+		if EnemyFieldGeometry.can_step(map, actor.cell, next, actor.field_footprint(), occupied):
+			best = next
+			alignment = score
+	if best != actor.cell:
+		actor.trail_heading = best - actor.cell
 	return best

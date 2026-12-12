@@ -22,12 +22,23 @@ var _spell_damage_override := -1
 var experience: int
 var elite: bool
 var behavior: Behavior = Behavior.IDLE
+# Outpost residents share normal field occupancy and battle stats, but
+# only an explicit attack makes their own squad hostile.
+var outpost_role := ""
+var crowd_variant := 1
+var home_bounds := Rect2i()
+var outpost_squad := 0
+var neutral := false
+var outpost_pause := false
 var patrol_id := 0
 var patrol_leader := false
 var patrol_heading := Vector2i.ZERO
 var patrol_target := Vector2i(-1, -1)
 var patrol_memory := 0
-# A focus is ephemeral: reopening a map re-evaluates threats from sight.
+# The quarry's observed heading is distinct from our own route around walls.
+var trail_heading := Vector2i.ZERO
+var trail_searching := false
+# Only a live trail carries a target preference across a sector reload.
 var field_focus := 0
 var field_step_remainder := 0
 var field_battle_stamina := -1
@@ -116,6 +127,10 @@ func spell_reserve() -> int:
 
 func spell_damage() -> int:
 	return profile.spell_damage if _spell_damage_override < 0 else _spell_damage_override
+
+
+func is_shopkeeper() -> bool:
+	return outpost_role.begins_with("merchant_")
 
 
 func take_field_steps() -> int:
