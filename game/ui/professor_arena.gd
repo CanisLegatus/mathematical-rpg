@@ -846,8 +846,13 @@ func _layout_stage() -> void:
 	var crowded := _friendly_hp.size() > 2 or _is_massive()
 	# One shared display unit for the entire tableau. A narrower viewport or
 	# crowded roster can shrink the whole cast, never one side or one sprite.
-	var width_share := 0.26 if crowded else (0.32 if group else 0.38)
-	var fighter_height := maxf(1.0, minf(h * 0.52, w * width_share))
+	var usable_height := h
+	# A hidden target selector frees HUD space, not physical metres in
+	# the arena. Keep the same zoom in solo and ordinary group encounters.
+	if _skeleton_mode and (not group or _is_massive()):
+		usable_height -= _target_buttons[0].get_combined_minimum_size().y + _root.get_theme_constant("separation")
+	var width_share := 0.26 if crowded else 0.38
+	var fighter_height := maxf(1.0, minf(usable_height * 0.52, w * width_share))
 	_hero.size = WoodcutHeroAnimator.box_for_stature(fighter_height)
 	var player_x := w * (0.14 if not _friendly_hp.is_empty() else (0.17 if group else (0.25 if _skeleton_mode else PLAYER_X)))
 	var professor_x := w * PROFESSOR_X

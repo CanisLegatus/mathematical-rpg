@@ -2,7 +2,7 @@
 
 Изменения публичного превью. Установочные файлы лежат в [GitHub Releases](https://github.com/CanisLegatus/mathematical-rpg/releases).
 
-## [0.10.13](https://github.com/CanisLegatus/mathematical-rpg/releases/tag/v0.10.13)
+## [0.10.14](https://github.com/CanisLegatus/mathematical-rpg/releases/tag/v0.10.14)
 
 - **Бой без спешки между действиями.** «Вдох» объединён с «Защитой»: в стойке после ответа противников возвращается до 5 выносливости. Выбор действия не ограничен временем; задачи на каст и отражение по-прежнему идут на время.
 

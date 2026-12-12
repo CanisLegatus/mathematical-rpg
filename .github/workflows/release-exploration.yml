@@ -19,7 +19,9 @@ permissions:
 
 concurrency:
   group: mrpg-release-${{ github.ref }}
-  cancel-in-progress: false
+  # A newer explicit release supersedes an unfinished candidate; ordinary
+  # validation pushes merely queue and cannot cancel a release.
+  cancel-in-progress: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release MRPG ') }}
 
 jobs:
   build:
