@@ -17,6 +17,10 @@ var _magic_tab: Button
 var _list: Button
 var _book: HBoxContainer
 var _physical: Control
+var _battle_page: VBoxContainer
+var _opponent_name: Label
+var _opponent_hp: Label
+var _opponent_stance: Label
 var _categories: Dictionary
 var _cards: VBoxContainer
 var _confirm: Button
@@ -78,7 +82,11 @@ func setup(physical: Control) -> void:
 	_cards.size_flags_horizontal = SIZE_EXPAND_FILL
 	_cards.add_theme_constant_override("separation", 4)
 	scroll.add_child(_cards)
-	add_child(_physical)
+	_battle_page = VBoxContainer.new()
+	_battle_page.add_theme_constant_override("separation", 6)
+	add_child(_battle_page)
+	_battle_page.add_child(_physical)
+	_build_opponent_sheet()
 	_confirm = _key(self, "Выберите заклинание", 21, 51)
 	_confirm.name = "EngravedCast"
 	_confirm.pressed.connect(func() -> void: cast_requested.emit())
@@ -144,7 +152,7 @@ func set_mode(use_magic: bool) -> void:
 	magic = use_magic
 	_book.visible = magic
 	_confirm.visible = magic
-	_physical.visible = not magic
+	_battle_page.visible = not magic
 	Art.button(_battle_tab, not magic, false, 19)
 	Art.button(_magic_tab, magic, false, 19)
 	_refresh_cards()
@@ -290,3 +298,40 @@ func compact(small: bool) -> void:
 	if _physical != null:
 		for btn: Button in _physical.get_children():
 			btn.custom_minimum_size.y = 96 if small else 134
+
+
+func _build_opponent_sheet() -> void:
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", Art.frame("panel", 9))
+	_battle_page.add_child(panel)
+	var side := HBoxContainer.new()
+	side.add_theme_constant_override("separation", 10)
+	panel.add_child(side)
+	var target_icon := Art.picture("damage", 33)
+	target_icon.size_flags_vertical = SIZE_SHRINK_CENTER
+	side.add_child(target_icon)
+	var info := VBoxContainer.new()
+	info.add_theme_constant_override("separation", 1)
+	info.size_flags_horizontal = SIZE_EXPAND_FILL
+	side.add_child(info)
+	var heading := Art.label("ТЕКУЩАЯ ЦЕЛЬ", 9, Art.GOLD)
+	info.add_child(heading)
+	_opponent_name = Art.label("", 17)
+	_opponent_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	info.add_child(_opponent_name)
+	_opponent_stance = Art.label("", 11, Art.GOLD)
+	info.add_child(_opponent_stance)
+	var health := HBoxContainer.new()
+	health.alignment = BoxContainer.ALIGNMENT_END
+	side.add_child(health)
+	var heart := Art.picture("heart", 17)
+	heart.size_flags_vertical = SIZE_SHRINK_CENTER
+	health.add_child(heart)
+	_opponent_hp = Art.label("", 14)
+	health.add_child(_opponent_hp)
+
+func opponent(caption: String, hp: String, stance: String) -> void:
+	_opponent_name.text = caption
+	_opponent_hp.text = hp
+	_opponent_stance.visible = not stance.is_empty()
+	_opponent_stance.text = stance

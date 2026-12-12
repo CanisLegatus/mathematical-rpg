@@ -625,7 +625,8 @@ func _stack_members(stack: int, living_only := true) -> Array[int]:
 
 
 func _stack_anchor(stack: int) -> float:
-	return lerpf(0.52 if not _friendly_hp.is_empty() else 0.45, 0.83, float(stack) / float(maxi(1, _stack_count() - 1)))
+	var first := 0.60 if _friendly_hp.size() > 2 else (0.52 if not _friendly_hp.is_empty() else 0.45)
+	return lerpf(first, 0.85, float(stack) / float(maxi(1, _stack_count() - 1)))
 
 
 func _crowd_home(slot: int, fanned: bool) -> Vector2:
@@ -3299,6 +3300,10 @@ func _refresh_engraved_choice() -> void:
 		_healing_slot = BattleInitiative.PLAYER
 	_engraved.update_choice(_duel, _active_choice(), title)
 	_engraved.set_defense_title((_buttons[ProfessorDuel.Action.BLOCK] as Button).text)
+	var enemy: Label = _right["name"]
+	var health: Label = _right["hp"]["amount"]
+	var stance: Label = _right["stance"]
+	_engraved.opponent(enemy.text, health.text, stance.text)
 
 
 func _select_engraved_spell(spec: Dictionary) -> void:
