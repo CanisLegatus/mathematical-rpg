@@ -36,15 +36,21 @@ func _verify_assets() -> void:
 			continue
 		var art := texture.get_image()
 		_check(art.get_size() == Vector2i(1392, 1160), "%s has exact atlas boundaries" % id)
-		var unique := {}
+		var usable := 0
+		var signatures := {}
 		for i in 30:
 			@warning_ignore("integer_division")
 			var frame := art.get_region(Rect2i(Vector2i(i % 6, i / 6) * 232, Vector2i(232, 232)))
 			var bounds := frame.get_used_rect()
 			if bounds.has_area() and bounds.position.x >= 2 and bounds.position.y >= 2 \
 					and bounds.end.x <= 230 and bounds.end.y <= 230:
-				unique[hash(frame.get_data())] = true
-		_check(unique.size() == 30, "%s has thirty unique, padded cels" % id)
+				usable += 1
+			signatures[i] = hash(frame.get_data())
+		_check(usable == 30, "%s has thirty padded atlas slots including held exposures" % id)
+		_check(signatures[15] != signatures[16] and signatures[25] != signatures[26] \
+			and signatures[15] != signatures[26], "%s has independent hit, loss-of-footing and grounded art" % id)
+		_check(signatures[4] != signatures[6] and signatures[6] != signatures[8],
+			"%s has separate loaded, contact and recovery art" % id)
 	_check(OutpostCombatArt.frame_at(&"sword", 0.35, 0.0) == 6 and
 		OutpostCombatArt.frame_at(&"shield_bash", 0.29, 0.0) == 27 and
 		OutpostCombatArt.frame_at(&"sweep", 0.35, 0.0) == 29,
@@ -58,6 +64,7 @@ func _verify_assets() -> void:
 func _photo(rig: OutpostFoeAnimator, state: StringName, elapsed: float) -> void:
 	if not _capture:
 		return
+	rig.paint_impact_cel(-1)
 	rig.play(state)
 	rig._time = elapsed
 	rig.set_process(false)
@@ -145,7 +152,9 @@ func _run() -> void:
 	_arena._foe_reaction(0, Vector2.RIGHT, {"damage":12, "target_alive":true, "powerful":true})
 	_check(rig._state == &"heavy_hurt" and not rig._breaking, "Strong hit routes to human recoil, never skeleton fragments")
 	_arena._foe_reaction(0, Vector2.RIGHT, {"damage":12, "target_alive":false, "powerful":true})
-	_check(rig._state == &"down" and not rig._breaking, "Defeat enters the fall clip without bone explosion")
+	await _arena._wait_for_heavy_foe()
+	_check(rig._state == &"down" and rig.impact_cel == 26 and not rig._breaking,
+		"Defeat flies and then holds the redrawn grounded pose without bone explosion")
 	for state_time in [[&"sword",0.35], [&"dodge",0.18], [&"heavy_hurt",0.27], [&"down",0.36]]:
 		await _photo(rig, state_time[0], state_time[1])
 	var friendly_rig: ProfessorAnimator = _arena._friendly_rigs[0]

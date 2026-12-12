@@ -222,8 +222,13 @@ func _feedback() -> void:
 	_arena._deadline_ms = Time.get_ticks_msec() + 210
 	_check(await _until(func() -> bool: return _arena._vision.visible), "A timed-out solve hits and causes vision blur")
 	_check(duel.player_hp < hp and _arena._kick_power > 0.80 and duel.last_message.contains("Время"), "Timeout damages through a physical block")
-	_check(_arena._hero_home.x - _arena._hero.position.x > 20.0 and _arena._hero.rotation < -0.10,
-		"A spell hit throws the body substantially farther than a brace")
+	_check(await _until(func() -> bool:
+		var offset := _arena._hero_home - _arena._hero.position
+		# The portrait staging puts the Traveler almost against a wall.
+		# The hit reads in the lifted silhouette even if horizontal room is limited.
+		return offset.length() > 24.0 and offset.x > 2.0 and offset.y > 10.0 \
+			and is_zero_approx(_arena._hero.rotation) and _arena._hero._impact_pose == 0),
+		"A spell throws the Traveler into the wall lane with a redrawn airborne pose and no spin")
 	await _save_frame("07-vision.png")
 	_check(await _done(), "Timed-out exchange concludes")
 	_check(await _until(func() -> bool: return not _arena._vision.visible), "Sight returns without changing Engine.time_scale")

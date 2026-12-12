@@ -77,6 +77,7 @@ func configure(actor_kind: int) -> void:
 
 
 func reset() -> void:
+	impact_cel = -1
 	_defeated = false
 	_watchful = false
 	_parted_arm = false
@@ -288,6 +289,12 @@ func _choose_frame() -> String:
 var _neutral_motion: Texture2D
 var _striding := false
 var visible_neutral_cel := 0
+var impact_cel := -1
+
+func paint_impact_cel(cel: int) -> void:
+	impact_cel = cel
+	queue_redraw()
+
 var neutral_art: Texture2D:
 	set(value):
 		neutral_art = value
@@ -300,7 +307,7 @@ func set_neutral_stride(stride: bool) -> void:
 
 func _draw() -> void:
 	if neutral_art != null:
-		visible_neutral_cel = OutpostCombatArt.frame_at(_state, _time, _clock, _striding)
+		visible_neutral_cel = impact_cel if impact_cel >= 0 else OutpostCombatArt.frame_at(_state, _time, _clock, _striding)
 		var feet := pose_origin() + Vector2.RIGHT * _root_pose().x * pose_unit()
 		OutpostCombatArt.draw_actor(self, neutral_art, _neutral_motion, feet, visible_neutral_cel)
 		return

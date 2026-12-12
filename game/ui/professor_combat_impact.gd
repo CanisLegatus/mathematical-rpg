@@ -19,6 +19,7 @@ const DUST := Color("#c2a789")
 const SOUNDS := {
 	&"launch": preload("res://assets/sfx/force-release.wav"),
 	&"wall_hit": preload("res://assets/sfx/door-impact.wav"),
+	&"body_land": preload("res://assets/sfx/professor-book.wav"),
 	&"palm": preload("res://assets/sfx/professor-book.wav"),
 	&"book": preload("res://assets/sfx/professor-book.wav"),
 	&"blade": preload("res://assets/sfx/professor-blade.wav"),
@@ -76,8 +77,10 @@ func strike(point: Vector2, incoming: Vector2, kind: StringName, strength: float
 	_contacts.append(contact)
 	if _sound != null and SOUNDS.has(kind):
 		_sound.stream = SOUNDS[kind]
-		_sound.volume_db = linear_to_db(clampf(contact.strength, 0.4, 1.0)) - (8.0 if kind == &"wall_hit" else 3.0)
+		_sound.volume_db = linear_to_db(clampf(contact.strength, 0.4, 1.0)) - (8.0 if kind in [&"wall_hit", &"body_land"] else 3.0)
 		_sound.pitch_scale = (1.09 if contact.forward.x > 0 else 0.92) if kind == &"launch" else _rng.randf_range(0.97, 1.04)
+		if kind == &"body_land":
+			_sound.pitch_scale = lerpf(0.86, 0.72, inverse_lerp(0.80, 1.35, clampf(contact.strength, 0.80, 1.35)))
 		_sound.play()
 	set_process(true)
 	queue_redraw()
@@ -128,7 +131,7 @@ func _lifetime(kind: StringName) -> float:
 		&"absorb": return 0.38
 		&"reflect": return 0.35
 		&"blood": return 0.56
-		&"dust": return 0.42
+		&"dust", &"body_land": return 0.42
 		&"wall_hit": return 0.43
 		&"cast", &"breath": return 0.42
 		&"fizzle": return 0.33
@@ -153,7 +156,7 @@ func _spawn_motes(c: Contact) -> void:
 		&"absorb": count = 16
 		&"reflect": count = 13
 		&"blood": count = 6 if c.strength > 1.1 else 4
-		&"dust": count = 8
+		&"dust", &"body_land": count = 8
 		&"wall_hit": count = 14
 		&"darkness": count = 26
 		&"mud": count = 20
@@ -225,7 +228,7 @@ func _spawn_motes(c: Contact) -> void:
 				fast = _rng.randf_range(70.0, 270.0)
 				m.tint = DUST if i % 2 == 0 else Color("#8e7765")
 				m.shard = true
-			&"dust":
+			&"dust", &"body_land":
 				heading = -c.forward
 				angle = _rng.randf_range(-0.2, 0.2)
 				fast = _rng.randf_range(28.0, 99.0)
@@ -256,7 +259,7 @@ func _spawn_motes(c: Contact) -> void:
 				m.radius = lerpf(3.55, 2.40, float(i % 4) / 3.0) * clampf(scale_now, 0.90, 1.30)
 				m.drift = _rng.randf_range(12.0, 32.0) * scale_now
 				m.birth *= 0.20
-			&"dust":
+			&"dust", &"body_land":
 				m.radius = _rng.randf_range(1.9, 4.5) * scale_now
 				m.drift = -_rng.randf_range(22.0, 55.0) * scale_now
 			&"absorb":
@@ -372,7 +375,7 @@ func _draw_motes(c: Contact) -> void:
 			draw_circle(p, radius + 0.8, Color(BLOOD_EDGE, opacity * 0.95), true, -1.0, true)
 			draw_circle(p, radius, Color(m.tint, opacity), true, -1.0, true)
 			continue
-		if c.kind == &"dust":
+		if c.kind in [&"dust", &"body_land"]:
 			var opa := sin(t * PI) * (1.0 - t) * 0.52
 			draw_circle(p, m.radius * (0.65 + 1.7 * t), Color(m.tint, opa), true, -1.0, true)
 			continue

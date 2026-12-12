@@ -141,8 +141,9 @@ var _hero: WoodcutHeroAnimator
 var _hero_home: Vector2
 var _professor_home: Vector2
 var _shadow_home: Vector2
-var _body_motions: Dictionary = {}
+var _body_motions: Dictionary[Control, Tween] = {}
 var _heavy_foe_motion: Tween
+var _human_impacts: Dictionary[Control, Tween] = {}
 var _breaking_foe: ShieldSkeletonAnimator
 var _feedback: Control
 var _player_shadow: Polygon2D
@@ -708,8 +709,11 @@ func _play_captain(entry: Dictionary) -> void:
 		_float_feedback("−%d" % damage if damage else caption, 0, GOLD, point)
 		if target == BattleInitiative.PLAYER and damage:
 			_change_visible_hp("player", -damage)
-			_hero.play_pose(&"heavy_hit" if entry.powerful else &"hit", 0.32)
-			_body_recoil("player", direction, &"physical")
+			if _powerful_reaction(entry):
+				_human_impact(_hero, _hero_home, _shadow_home - _hero_home, direction, bool(entry.get("target_alive", true)))
+			else:
+				_hero.play_pose(&"hit", 0.32)
+				_body_recoil("player", direction, &"physical")
 		elif target == BattleInitiative.PLAYER:
 			_hero.play_pose(&"dodge" if entry.outcome == "dodge" else &"block", 0.30)
 		elif target >= 0:
@@ -1799,8 +1803,15 @@ func _play_friendly_book(entry: Dictionary) -> void:
 	var rig := _friendly_rigs[index]
 	var home := _friendly_homes[index]
 	var target := _professor_contact()
-	var gap := target - _friendly_point(index)
-	var advance := Vector2(maxf(0.0, gap.x - rig.size.x * 0.38), gap.y * 0.7)
+	var hand := _friendly_point(index)
+	var gap := target - hand
+	var margin := rig.size.x * 0.38
+	if rig.neutral_art != null and (_duel as ShieldSkeletonDuel).friendly_actors[index].role_id == "guard":
+		var feet := rig.get_transform() * rig.pose_origin()
+		# The redrawn contact cel's blade tip lies 92 sheet pixels in
+		# front of the foot anchor. Mirror it naturally for an ally.
+		margin = maxf(rig.size.x * 0.46, 92.0 * OutpostCombatArt.cel_unit(rig, rig.neutral_art) - (hand.x - feet.x) - 3.0)
+	var advance := Vector2(maxf(0.0, gap.x - margin), gap.y * 0.7)
 	await _ease_focus(target.lerp(_friendly_center(index), 0.45), 0.22, 0.15)
 	rig.set_neutral_stride(true)
 	var lunge := create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
@@ -1907,7 +1918,7 @@ func _play_npc_spell(entry: Dictionary) -> void:
 	_projectile.burst(target, false)
 	_accent(target, direction, &"darkness" if style == "darkness" else (&"mud" if style == "mud" else &"force"), 1.10)
 	if defender >= 0:
-		_friendly_hit(defender, entry)
+		_friendly_hit(defender, entry, direction)
 		await get_tree().create_timer(0.26).timeout
 	else:
 		_change_visible_hp("professor", -damage)
@@ -2072,10 +2083,14 @@ func _play_outpost_support(entry: Dictionary) -> void:
 			elif source <= -3 and BattleInitiative.friendly_index(source) < _friendly_rigs.size():
 				_friendly_rigs[BattleInitiative.friendly_index(source)].play(&"book")
 			await get_tree().create_timer(0.17).timeout
+			var launch := _outpost_contact({"target_slot": source}).direction_to(focus)
 			if friendly >= 0 and friendly < _friendly_hp.size():
-				_friendly_hit(friendly, entry)
+				_friendly_hit(friendly, entry, launch)
 			elif target == BattleInitiative.PLAYER:
-				_hero.play_pose(&"hit", 0.32)
+				if _powerful_reaction(entry):
+					_human_impact(_hero, _hero_home, _shadow_home - _hero_home, Vector2.LEFT, bool(entry.get("target_alive", true)))
+				else:
+					_hero.play_pose(&"hit", 0.32)
 				_change_visible_hp("player", -int(entry["damage"]))
 				_accent(focus, Vector2.LEFT, &"blood", 0.85)
 				_kick(Vector2.LEFT, 0.58, 0.58)
@@ -2176,6 +2191,10 @@ func _play_skeleton_strike(entry: Dictionary) -> void:
 			# both silhouettes readable during anticipation and at contact.
 			var body_width := OutpostCombatArt.paint_extent(rig, rig.neutral_art).x
 			final_gap = maxf(34.0, body_width * (0.53 if state == &"shield_bash" else 0.65))
+			var role := (_duel as ShieldSkeletonDuel).opponents[_display_slot].outpost_role
+			if role == "guard" and state == &"sword":
+				var arm_reach := 92.0 * OutpostCombatArt.cel_unit(rig, rig.neutral_art) + 52.0 * rig.pose_unit()
+				final_gap = maxf(34.0, arm_reach + rig.body_contact().x - rig.pose_origin().x - 3.0)
 		var feet := _friendly_homes[ally_target].y + _friendly_rigs[ally_target].pose_origin().y if hits_ally else _shadow_home.y
 		var goal := original + Vector2(minf(0.0, impact_point.x + final_gap - _professor_contact().x),
 			feet - (rig.position.y + rig.pose_origin().y))
@@ -2217,7 +2236,7 @@ func _on_skeleton_impact(state: StringName) -> void:
 		_physical_contact(contact)
 
 
-func _friendly_hit(index: int, entry: Dictionary) -> void:
+func _friendly_hit(index: int, entry: Dictionary, direction := Vector2.LEFT) -> void:
 	var rig := _friendly_rigs[index]
 	var point := _friendly_point(index)
 	var damage := int(entry.get("damage", 0))
@@ -2226,7 +2245,7 @@ func _friendly_hit(index: int, entry: Dictionary) -> void:
 	_friendly_hp[index] = int(hp_after[index]) if index < hp_after.size() else maxi(0, _friendly_hp[index] - damage)
 	var down := _friendly_hp[index] <= 0
 	_refresh_friendly_badges()
-	_float_feedback(("Отступает" if down else ("−%d" % damage if damage > 0 else ("Блок" if entry.get("outcome") == "block" else "Уворот"))), 0.0, BLUE, point)
+	_float_feedback(("Падает" if down else ("−%d" % damage if damage > 0 else ("Блок" if entry.get("outcome") == "block" else "Уворот"))), 0.0, BLUE, point)
 	if damage <= 0:
 		var blocked: bool = entry.get("outcome") == "block"
 		rig.play(&"guard" if blocked else &"dodge")
@@ -2234,19 +2253,20 @@ func _friendly_hit(index: int, entry: Dictionary) -> void:
 			_accent(point, Vector2.LEFT, &"block", 0.85)
 		return
 	var home := _friendly_homes[index]
-	var push := Vector2.LEFT * (maxf(20.0, rig.size.x * 0.46) if charged else 12.0)
-	_accent(point, Vector2.LEFT, &"steel_bash" if charged else &"blade", 1.18 if charged else 0.8)
-	_focus(point, 0.50 if charged else 0.23)
-	_kick(Vector2.LEFT, 0.85 if charged else 0.50)
-	rig.play(&"down" if down else (&"heavy_hurt" if charged else &"hurt"))
-	var reaction := create_tween().set_trans(Tween.TRANS_QUAD)
-	reaction.tween_property(rig, "position", home + push, 0.13).set_ease(Tween.EASE_OUT)
 	if charged:
-		reaction.parallel().tween_property(rig, "rotation", -0.17, 0.14)
-		reaction.tween_interval(0.10)
-		reaction.tween_property(rig, "rotation", 0.0, 0.24).set_ease(Tween.EASE_OUT)
+		_human_impact(rig, rig.position, rig.pose_origin(), direction, not down)
+		return
+	var push := Vector2.LEFT * 12.0
+	_accent(point, direction, &"blade", 0.80)
+	_focus(point, 0.23)
+	_kick(direction, 0.50)
+	rig.play(&"down" if down else &"hurt")
+	_stop_body_motion(rig)
+	var reaction := create_tween().set_trans(Tween.TRANS_QUAD)
+	_body_motions[rig] = reaction
+	reaction.tween_property(rig, "position", home + push, 0.13).set_ease(Tween.EASE_OUT)
 	if down:
-		if rig.neutral_art != null and not charged:
+		if rig.neutral_art != null:
 			reaction.tween_interval(0.22)
 		reaction.tween_property(rig, "modulate:a", 0.0, 0.24)
 		reaction.tween_callback(rig.hide)
@@ -2333,36 +2353,141 @@ func _physical_contact(entry: Dictionary) -> void:
 		_change_visible_hp(defender, -damage)
 		if not from_player:
 			_show_wound(entry)
+	var heavy := _powerful_reaction(entry) and damage > 0
 	if from_player and _skeleton_mode:
 		if damage > 0:
 			_foe_reaction(_display_slot, direction, entry)
 		elif _skeleton.neutral_art != null:
 			_skeleton.play(&"guard" if blocked else &"dodge")
 	elif from_player:
-		_professor.play(&"guard" if blocked else (&"dodge" if missed else (&"heavy_hurt" if _powerful_reaction(entry) else &"hurt")))
+		if heavy:
+			_human_impact(_professor, _professor_home, _professor.pose_origin(), direction,
+				bool(entry.get("target_alive", int(entry.get("professor_hp", 1)) > 0)))
+		else:
+			_professor.play(&"guard" if blocked else (&"dodge" if missed else &"hurt"))
 		if missed:
 			var movement := create_tween()
 			movement.tween_property(_professor, "modulate:a", 0.62, 0.085)
 			movement.tween_property(_professor, "modulate:a", 1.0, 0.18)
 	if not from_player:
-		if blocked:
+		if heavy:
+			_human_impact(_hero, _hero_home, _shadow_home - _hero_home, direction,
+				bool(entry.get("target_alive", int(entry.get("player_hp", 1)) > 0)))
+		elif blocked:
 			_hero.play_pose(&"block", 0.0)
 		elif missed:
 			_hero.play_pose(&"dodge", 0.30)
 		elif damage > 0:
-			_hero.play_pose(&"heavy_hit" if _powerful_reaction(entry) else &"hit")
+			_hero.play_pose(&"hit")
 	if missed:
 		_body_recoil(defender, Vector2(0, 1), &"dodge", 0.85)
-	elif damage > 0 and not (from_player and _skeleton_mode):
-		var style := &"heavy_physical" if _powerful_reaction(entry) and not blocked else &"physical"
-		_body_recoil(defender, direction, style, 0.65 if blocked else 1.0)
-	elif blocked:
+	elif damage > 0 and not heavy and not (from_player and _skeleton_mode):
+		_body_recoil(defender, direction, &"physical", 0.65 if blocked else 1.0)
+	elif damage == 0 and blocked:
 		_body_recoil(defender, direction, &"absorb", 0.50)
 
 
 # The combat result carries force after mitigation, before overkill clamps HP.
 func _powerful_reaction(entry: Dictionary) -> bool:
 	return bool(entry.get("powerful", false))
+
+
+func _outpost_impact_cel(figure: Control, cel: int) -> void:
+	if figure is WoodcutHeroAnimator:
+		figure.paint_impact_cel(cel)
+	elif figure is ProfessorAnimator:
+		figure.paint_impact_cel(cel)
+	elif figure is OutpostFoeAnimator and figure.neutral_art != null:
+		figure.paint_impact_cel(cel)
+
+
+func _human_impact(figure: Control, home: Vector2, feet_local: Vector2, direction: Vector2, survives: bool) -> void:
+	_stop_body_motion(figure)
+	figure.rotation = 0.0
+	var previous: Tween = _human_impacts.get(figure)
+	if previous != null and previous.is_running():
+		previous.kill()
+	var hero := figure == _hero
+	var art: Texture2D = null if hero else figure.neutral_art
+	var role := "hero" if hero else ("mentor" if art == null else art.resource_path.get_base_dir().get_file())
+	var feet := home + feet_local
+	var width := OutpostCombatArt.paint_extent(figure, art).x if art != null else figure.size.x * 0.72
+	var route := HumanImpact.plan(role, feet, figure.size.y, _stage.size, direction, width * 0.63)
+	var side := float(route["side"])
+	var horizontal := Vector2(side, 0.0)
+	var arrival := Vector2(float(route["carry"]), 0.0)
+	var is_wall := bool(route["wall"])
+	var bounce := minf(absf(arrival.x) * 0.22, figure.size.y * 0.06) if is_wall else 0.0
+	var ground := arrival + Vector2(float(route["slide"]), 0.0) - horizontal * bounce
+	var air_time := float(route["air_time"])
+	var settle := float(route["settle"])
+	_status.text = "ТЯЖЁЛЫЙ УДАР"
+	if hero:
+		_hero.play_pose(&"heavy_hit", air_time + settle)
+	else:
+		figure.play(&"heavy_hurt")
+	_outpost_impact_cel(figure, 13)
+	# Keep the entire silhouette in frame. Only the translation changes;
+	# anatomy, lean and contact with the floor are painted in the cels.
+	_focus(feet.lerp(feet + ground, 0.5) + Vector2.UP * figure.size.y * 0.35, 0.23)
+	var place := func(offset: Vector2) -> void:
+		figure.position = home + offset
+		if hero:
+			_player_shadow.position = _shadow_home + Vector2(offset.x, 0.0)
+			_player_shadow.scale = Vector2.ONE * (1.0 + offset.y * 0.008)
+	var flight := create_tween().bind_node(figure)
+	_human_impacts[figure] = flight
+	flight.tween_interval(0.032)
+	flight.tween_method(func(t: float) -> void:
+		place.call(HumanImpact.flight(route, t))
+		_outpost_impact_cel(figure, 15 if t < 0.53 else 16)
+	, 0.0, 1.0, air_time)
+	flight.tween_callback(func() -> void:
+		_outpost_impact_cel(figure, 25)
+		if art == null:
+			if hero:
+				if not survives:
+					_hero.play_pose(&"down", 0.42)
+			else:
+				figure.play(&"down")
+		var landing_force := clampf(0.83 + 0.65 * settle + 0.13 * float(not survives), 0.80, 1.35)
+		_accent(feet + arrival, -horizontal, &"dust" if is_wall else &"body_land", landing_force)
+		if is_wall:
+			_accent(feet + arrival + Vector2.UP * figure.size.y * 0.2, -horizontal, &"wall_hit", 0.80)
+		_kick(horizontal, 0.62 if is_wall else 0.51)
+	)
+	flight.tween_method(func(t: float) -> void:
+		place.call(arrival.lerp(ground, t))
+		if t > 0.6 and not survives:
+			_outpost_impact_cel(figure, 26)
+	, 0.0, 1.0, settle).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	if survives:
+		flight.tween_interval(0.075)
+		flight.tween_callback(func() -> void:
+			if art == null:
+				if hero:
+					_hero.play_pose(&"rest", 0.25)
+				else:
+					figure.play(&"rest")
+			_outpost_impact_cel(figure, 17)
+		)
+		flight.tween_interval(0.105)
+		flight.tween_callback(func() -> void:
+			_outpost_impact_cel(figure, -1)
+			if not hero and art != null:
+				figure.play(&"idle")
+				figure.set_neutral_stride(true)
+		)
+		flight.tween_method(func(t: float) -> void: place.call(ground * (1.0 - t)),
+			0.0, 1.0, 0.24).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		flight.tween_callback(func() -> void:
+			if hero:
+				_hero.play_pose(&"idle")
+			else:
+				figure.play(&"idle")
+		)
+	elif art != null:
+		flight.tween_callback(func() -> void: figure.play(&"down"))
 
 func _foe_reaction(slot: int, direction: Vector2, entry: Dictionary) -> void:
 	if slot < 0 or slot >= _rigs.size() or int(entry.get("damage", 0)) <= 0:
@@ -2373,12 +2498,11 @@ func _foe_reaction(slot: int, direction: Vector2, entry: Dictionary) -> void:
 	var heavy := _powerful_reaction(entry)
 	var bones := kind in [EnemyProfile.Kind.SHIELD, EnemyProfile.Kind.JESTER, EnemyProfile.Kind.PRIEST]
 	if rig.neutral_art != null:
-		rig.play(&"down" if not survives else (&"heavy_hurt" if heavy else &"hurt"))
-		_body_recoil("professor", direction, &"physical", 1.57 if heavy else 0.68, slot)
 		if heavy:
-			_accent(rig.position + rig.pose_origin(), direction, &"dust", 1.17)
-			_heavy_foe_motion = create_tween().bind_node(rig)
-			_heavy_foe_motion.tween_interval(0.59 if survives else 0.47)
+			_human_impact(rig, rig.position, rig.pose_origin(), direction, survives)
+		else:
+			rig.play(&"down" if not survives else &"hurt")
+			_body_recoil("professor", direction, &"physical", 0.68, slot)
 		return
 	if heavy and bones and not (_duel as ShieldSkeletonDuel).opponents[slot].profile.has_meta("role_id"):
 		_breaking_foe = rig
@@ -2470,6 +2594,9 @@ func _wait_for_heavy_foe() -> void:
 		await _breaking_foe.shatter_finished
 	if _heavy_foe_motion != null and _heavy_foe_motion.is_running():
 		await _heavy_foe_motion.finished
+	for movement: Tween in _human_impacts.values():
+		if movement.is_running():
+			await movement.finished
 
 
 func _show_wound(entry: Dictionary) -> void:
@@ -2482,15 +2609,18 @@ func _show_wound(entry: Dictionary) -> void:
 	_wound_flash.play()
 
 
+func _stop_body_motion(figure: Control) -> void:
+	var active: Tween = _body_motions.get(figure)
+	if active != null and active.is_valid():
+		active.kill()
+
+
 func _body_recoil(actor: String, direction: Vector2, style: StringName, strength: float = 1.0, foe_slot := -1) -> void:
 	var index := _display_slot if foe_slot < 0 else foe_slot
 	var figure: Control = _hero if actor == "player" else (_rigs[index] as Control if _skeleton_mode else _professor as Control)
-	var key := str(index) if _is_group() and actor != "player" else actor
-	var active: Tween = _body_motions.get(key)
-	if active != null and active.is_valid():
-		active.kill()
+	_stop_body_motion(figure)
 	var motion := create_tween()
-	_body_motions[key] = motion
+	_body_motions[figure] = motion
 	var sign_x := signf(direction.x)
 	var pixel := clampf(_stage.size.x / 390.0, 0.78, 1.65) * strength
 	var first := direction * 13.0 * pixel
@@ -2707,8 +2837,11 @@ func _on_meteor_impact(index: int, point: Vector2) -> void:
 		_set_meter(_right["hp"], int(impact["hp"]), _duel.professor_hp_max)
 	if _skeleton_mode:
 		_foe_reaction(slot, Vector2(1.0, 0.25), impact)
-	else:
-		_professor.play(&"heavy_hurt" if heavy else &"hurt")
+	elif amount > 0:
+		if heavy:
+			_human_impact(_professor, _professor_home, _professor.pose_origin(), Vector2.RIGHT, alive)
+		else:
+			_professor.play(&"hurt")
 	var floating := point - Vector2(0, 38)
 	_float_feedback("−%d" % amount if amount else "Щит", _stage_uv(floating).x, METEOR_TINT, floating)
 	if index == 0 or index == _meteor_queue.size() - 1 or index % 4 == 0:
@@ -2838,11 +2971,18 @@ func _play_spell(entry: Dictionary) -> void:
 					_status.text = "БЛОКАДА СОРВАНА"
 					_float_feedback("Блокада сорвана", anchor, BLUE)
 			elif damage > 0:
-				if defender == "player":
-					_hero.play_pose(&"heavy_hit" if heavy else &"hit")
+				if heavy:
+					var survives := bool(entry.get("target_alive", int(entry.get("player_hp" if defender == "player" else "professor_hp", 1)) > 0))
+					if defender == "player":
+						_human_impact(_hero, _hero_home, _shadow_home - _hero_home, direction, survives)
+					else:
+						_human_impact(_professor, _professor_home, _professor.pose_origin(), direction, survives)
 				else:
-					_professor.play(&"heavy_hurt" if heavy else &"hurt")
-				_body_recoil(defender, direction, &"spell" if heavy else &"physical", 0.76 if weak else 1.0)
+					if defender == "player":
+						_hero.play_pose(&"hit")
+					else:
+						_professor.play(&"hurt")
+					_body_recoil(defender, direction, &"physical", 0.76 if weak else 1.0)
 			_change_visible_hp(defender, -damage)
 			_float_feedback("−%d" % damage if damage else "Щит", anchor, color_fall(defender))
 			_focus(target.lerp(target + direction * 23.0, 0.65), 0.80 if damage >= 9 else 0.67)
@@ -2942,6 +3082,12 @@ func _reset_visuals() -> void:
 		_heavy_foe_motion.kill()
 	_heavy_foe_motion = null
 	_breaking_foe = null
+	for movement: Tween in _human_impacts.values():
+		movement.kill()
+	for figure: Control in _human_impacts:
+		if is_instance_valid(figure):
+			_outpost_impact_cel(figure, -1)
+	_human_impacts.clear()
 	for slot in range(_rigs.size()):
 		var rig := _rigs[slot]
 		rig.position = _rig_homes[slot]

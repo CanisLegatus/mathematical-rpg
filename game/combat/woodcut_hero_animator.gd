@@ -6,6 +6,7 @@ extends TextureRect
 const SHEET := preload("res://assets/woodcut/hero/battle_poses.webp")
 const FRAME_SIZE := Vector2(340, 400)
 const COLUMNS := 4
+const IMPACT_SHEET := "res://assets/woodcut/hero/impact.webp"
 # Each pair is a start phase and atlas index. The last step in a held pose stays
 # visible until the encounter changes state; current movement/impact still comes
 # from the arena and is not embedded in this rig.
@@ -35,6 +36,8 @@ var _time := 0.0
 var _length := 3.4
 var _hold := false
 var _frames: Array[AtlasTexture] = []
+var _impact_frames: Array[AtlasTexture] = []
+var _impact_pose := -1
 
 
 func _ready() -> void:
@@ -57,6 +60,23 @@ func play_pose(state: StringName, duration: float = -1.0) -> void:
 	_length = duration if duration > 0.0 else float(LENGTH[pose])
 	_hold = duration == 0.0 or pose == &"down"
 	_build_frames()
+	_apply_pose_frame()
+
+
+func paint_impact_cel(cel: int) -> void:
+	var pose_index := HumanImpact.authored_pose(cel)
+	if pose_index == _impact_pose:
+		return
+	if pose_index >= 0 and _impact_frames.is_empty() and ResourceLoader.exists(IMPACT_SHEET):
+		var sheet := load(IMPACT_SHEET) as Texture2D
+		for i in 3:
+			var frame := AtlasTexture.new()
+			frame.atlas = sheet
+			frame.filter_clip = true
+			frame.region = Rect2(Vector2(i * FRAME_SIZE.x, 0), FRAME_SIZE)
+			_impact_frames.append(frame)
+	_impact_pose = pose_index if not _impact_frames.is_empty() else -1
+	frame_index = -1
 	_apply_pose_frame()
 
 
@@ -103,6 +123,9 @@ func _build_frames() -> void:
 
 
 func _apply_pose_frame() -> void:
+	if _impact_pose >= 0:
+		texture = _impact_frames[_impact_pose]
+		return
 	var fraction := clampf(_time / _length, 0.0, 1.0)
 	var steps: Array = MOTION[pose]
 	var index: int = steps[0][1]

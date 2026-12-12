@@ -67,18 +67,22 @@ static func paint_extent(rig: Control, art: Texture2D) -> Vector2:
 	return dim * minf(rig.size.y * 0.96 / dim.y, rig.size.x * 1.32 / dim.x)
 
 
+static func cel_unit(rig: Control, art: Texture2D) -> float:
+	var dim := art.get_size()
+	return paint_extent(rig, art).y / roundf(dim.y * minf(164.0 / dim.y, 154.0 / dim.x))
+
+
 static func spell_socket(rig: Control, art: Texture2D) -> Vector2:
 	# Magic merchant's prism is held in the forward, raised hand.
 	return paint_extent(rig, art) * Vector2(-0.49, -0.75)
 
 
 static func draw_actor(rig: Control, art: Texture2D, motion: Texture2D, feet: Vector2, cel: int) -> void:
-	var dim := art.get_size()
 	var extent := paint_extent(rig, art)
 	if motion == null:
 		rig.draw_texture_rect(art, Rect2(feet - Vector2(extent.x * 0.5, extent.y), extent), false)
 		return
-	var unit := extent.y / roundf(dim.y * minf(164.0 / dim.y, 154.0 / dim.x))
+	var unit := cel_unit(rig, art)
 	var shadow := PackedVector2Array()
 	for i in 20:
 		var theta := TAU * float(i) / 20

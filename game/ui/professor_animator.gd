@@ -10,6 +10,7 @@ signal finished(state: StringName)
 const BOOK_SHEET := "res://assets/woodcut/professor/book.webp"
 const CAST_SHEET := "res://assets/woodcut/professor/cast.webp"
 const SUPPORT_SHEET := "res://assets/woodcut/professor/support.webp"
+const IMPACT_SHEET := "res://assets/woodcut/professor/impact.webp"
 const CELL := Vector2(448.0, 448.0)
 const FOOT := Vector2(252.0, 416.0)
 const BOOK_DWELL := [0.105, 0.070, 0.125, 0.048, 0.083, 0.140, 0.095, 0.080]
@@ -128,7 +129,7 @@ func _process(delta: float) -> void:
 						force_released.emit(_state)
 				if _frame >= dwell.size():
 					if _state == &"down":
-						_frame = 1
+						_frame = dwell.size()
 						finished.emit(_state)
 						break
 					var playing := _state
@@ -189,6 +190,15 @@ func book_displacement() -> float:
 var _neutral_motion: Texture2D
 var _striding := false
 var visible_neutral_cel := 0
+var impact_cel := -1
+var _impact_sheet: Texture2D
+
+func paint_impact_cel(cel: int) -> void:
+	impact_cel = cel
+	if neutral_art == null and cel >= 0 and _impact_sheet == null and ResourceLoader.exists(IMPACT_SHEET):
+		_impact_sheet = load(IMPACT_SHEET) as Texture2D
+	queue_redraw()
+
 var neutral_art: Texture2D:
 	set(value):
 		neutral_art = value
@@ -224,9 +234,15 @@ func _neutral_frame() -> int:
 
 func _draw() -> void:
 	if neutral_art != null:
-		visible_neutral_cel = _neutral_frame()
+		visible_neutral_cel = impact_cel if impact_cel >= 0 else _neutral_frame()
 		var at := pose_origin() - Vector2(book_displacement(), 0)
 		OutpostCombatArt.draw_actor(self, neutral_art, _neutral_motion, at, visible_neutral_cel)
+		return
+	var painted := HumanImpact.authored_pose(impact_cel)
+	if painted >= 0 and _impact_sheet != null:
+		var scale_unit := pose_unit()
+		var region := Rect2(Vector2(painted * CELL.x, 0.0), CELL)
+		draw_texture_rect_region(_impact_sheet, Rect2(pose_origin() - FOOT * scale_unit, CELL * scale_unit), region)
 		return
 	var pose := 0
 	var sheet := _book
