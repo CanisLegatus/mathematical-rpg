@@ -2,7 +2,7 @@
 
 Изменения публичного превью. Установочные файлы лежат в [GitHub Releases](https://github.com/CanisLegatus/mathematical-rpg/releases).
 
-## В разработке
+## [0.10.12](https://github.com/CanisLegatus/mathematical-rpg/releases/tag/v0.10.12)
 
 - **Тяжёлые попадания.** Вылет, касание пола и восстановление для обеих сторон; скелеты сохраняют распад на кости. Новые рисованные позы мечника и человеческих падений.
 
