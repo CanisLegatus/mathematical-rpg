@@ -58,7 +58,7 @@ var _redirect_live := false
 var _question_action := -1
 var _deadline_ms := -1
 var _deadline_total := 1
-var _inventory_remaining_ms := -1
+var _combat_inventory_open := false
 var _combat_backpack: Button
 var _answer_controls: VBoxContainer
 var _rally_readout: Label
@@ -84,7 +84,8 @@ var _nameplate: Label
 var _left: Dictionary
 var _right: Dictionary
 var _buttons: Dictionary = {}
-var _action_grid: GridContainer
+var _action_grid: VBoxContainer
+var _physical_actions: HBoxContainer
 var _spell_menu: PopupMenu
 var _heal_menu: PopupMenu
 var _spell_more: Button
@@ -262,15 +263,14 @@ func _ready() -> void:
 	_result.custom_minimum_size.y = 36
 	_result.max_lines_visible = 2
 	controls.add_child(_result)
-	_action_grid = GridContainer.new()
-	_action_grid.columns = 2
-	_action_grid.add_theme_constant_override("h_separation", 5)
-	_action_grid.add_theme_constant_override("v_separation", 5)
+	_action_grid = DungeonStyle.column(5)
 	controls.add_child(_action_grid)
+	_physical_actions = HBoxContainer.new()
+	_physical_actions.add_theme_constant_override("separation", 5)
+	_action_grid.add_child(_physical_actions)
 	_add_action(ProfessorDuel.Action.STRIKE, "Удар", "Выносливость · физический урон без задачи", Color("#b56c50"))
-	_add_action(ProfessorDuel.Action.BLOCK, "Защита", "Вместо атаки: выше шанс уворота. Если не увернулись, обычный удар блокируется, тяжёлый слабеет.", Color("#728b8d"))
+	_add_action(ProfessorDuel.Action.BLOCK, "Защита", "Вместо атаки: блок и повышенный шанс уворота. В конце обмена вернётся до 5 выносливости.", Color("#728b8d"))
 	_add_action(ProfessorDuel.Action.CAST, "Исчисление", "Математическое заклинание · задача", Color("#6096bb"))
-	_add_action(ProfessorDuel.Action.REST, "Вдох", "Потратить ход и вернуть выносливость", Color("#a48a56"))
 
 	_spell_menu = PopupMenu.new()
 	_spell_menu.name = "QuickSpellMenu"
@@ -1053,16 +1053,16 @@ func _add_action(action: int, title: String, hint: String, accent: Color) -> voi
 		_spell_more = _button("▾", accent)
 		_spell_more.name = "ChooseSpell"
 		_spell_more.custom_minimum_size.x = 40
-		_spell_more.tooltip_text = "Выбрать заклинание · текущий ход не останавливается"
+		_spell_more.tooltip_text = "Выбрать заклинание · не тратит ход"
 		_spell_more.pressed.connect(_show_quick_spell_menu)
 		hand.add_child(_spell_more)
 	else:
-		_action_grid.add_child(button)
+		_physical_actions.add_child(button)
 	_buttons[action] = button
 
 
 func _active_choice() -> bool:
-	return _duel != null and not _playing and _inventory_remaining_ms < 0 and _duel.phase == ProfessorDuel.Phase.CHOOSE
+	return _duel != null and not _playing and not _combat_inventory_open and _duel.phase == ProfessorDuel.Phase.CHOOSE
 
 
 func _show_quick_spell_menu() -> void:
@@ -1187,7 +1187,7 @@ func _is_group() -> bool:
 
 
 func _pick_stage_target(event: InputEvent) -> void:
-	if _duel == null or _playing or _inventory_remaining_ms >= 0 or not _is_group() or _duel.phase != ProfessorDuel.Phase.CHOOSE:
+	if _duel == null or _playing or _combat_inventory_open or not _is_group() or _duel.phase != ProfessorDuel.Phase.CHOOSE:
 		return
 	var pointer := Vector2.ZERO
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
@@ -1302,7 +1302,7 @@ func present(duel: ProfessorDuel, backdrop := SkeletonBackdrop.CRYPT) -> void:
 	_session += 1
 	_playing = false
 	_duel = duel
-	_inventory_remaining_ms = -1
+	_combat_inventory_open = false
 	_skeleton_mode = duel is ShieldSkeletonDuel
 	_configure_friendlies(duel)
 	_fan_stack = -1
@@ -1362,14 +1362,12 @@ func present(duel: ProfessorDuel, backdrop := SkeletonBackdrop.CRYPT) -> void:
 		_set_meter(_left["stamina"], resident_duel.opening_player_stamina, duel.player_stamina_max)
 		_set_meter(_left["calc"], resident_duel.opening_player_calc, duel.player_calc_total(), duel.player_calc_max)
 		_present_exchange()
-	elif _duel.phase == ProfessorDuel.Phase.CHOOSE:
-		_begin_deadline(ProfessorDuel.CHOICE_MS)
 	if not _skeleton_mode and not _playing:
 		_professor.play(&"idle")
 
 
 func _update() -> void:
-	var choosing := _duel.phase == ProfessorDuel.Phase.CHOOSE and not _playing
+	var choosing := _active_choice()
 	var question := _duel.phase == ProfessorDuel.Phase.QUESTION and not _playing
 	var reacting := _duel.phase == ProfessorDuel.Phase.REACTION and not _playing
 	var ended := _is_finished() and not _playing
@@ -1389,7 +1387,7 @@ func _update() -> void:
 	_combat_backpack.visible = _duel.combat_inventory_available()
 	_combat_backpack.disabled = not choosing or not _duel.can_open_combat_inventory()
 	for action: int in _buttons:
-		_buttons[action].disabled = _playing or not _duel.can_choose(action)
+		_buttons[action].disabled = not choosing or not _duel.can_choose(action)
 	var cast := _buttons[ProfessorDuel.Action.CAST] as Button
 	var spec := _duel.selected_spell()
 	cast.text = "%s · %d" % [Knowledge.spell_title(spec), _duel.cast_cost()]
@@ -1402,7 +1400,7 @@ func _update() -> void:
 		_spell_menu.hide()
 		_heal_menu.hide()
 	_question_box.visible = composing
-	_clock_row.visible = (choosing or composing) and (not _playing or _clock_row.visible)
+	_clock_row.visible = question or reacting
 	_clock_split.visible = reacting
 	_answer_controls.visible = question or reacting or (_playing and _answer_controls.visible and composing)
 	_answer.editable = question or reacting
@@ -1424,8 +1422,10 @@ func _update() -> void:
 	_exit.visible = not composing and (ended or not live)
 	var defense := _buttons[ProfessorDuel.Action.BLOCK] as Button
 	defense.text = "Защита"
+	defense.tooltip_text = "Блок и повышенный шанс уворота. После обмена: до +%d выносливости." % ProfessorDuel.DEFENSE_RECOVERY
 	if _skeleton_mode and (_duel as ShieldSkeletonDuel).player_grabbed():
 		defense.text = "Вырваться"
+		defense.tooltip_text = "Освободиться из хватки за %d выносливости." % ShieldSkeletonDuel.GRAB_ESCAPE_COST
 		if choosing:
 			_result.text = "В хватке! Вырваться за %d выносливости или дождаться удара союзника." % ShieldSkeletonDuel.GRAB_ESCAPE_COST
 	if choosing and not (_skeleton_mode and (_duel as ShieldSkeletonDuel).player_grabbed()):
@@ -1532,48 +1532,37 @@ func _is_finished() -> bool:
 
 
 func pause_for_combat_inventory() -> bool:
-	if _duel == null or _playing or _inventory_remaining_ms >= 0 or not _duel.can_open_combat_inventory():
+	if not _active_choice() or not _duel.can_open_combat_inventory():
 		return false
-	var remaining := _deadline_ms - Time.get_ticks_msec()
-	if remaining <= 0:
-		_expire_turn()
-		return false
-	_inventory_remaining_ms = remaining
-	_deadline_ms = -1
+	_combat_inventory_open = true
+	_update()
 	return true
 
 
 func resume_from_combat_inventory() -> void:
-	if _inventory_remaining_ms < 0:
-		return
-	_deadline_ms = Time.get_ticks_msec() + _inventory_remaining_ms
-	_update_clock(_inventory_remaining_ms)
-	_inventory_remaining_ms = -1
+	if _combat_inventory_open:
+		_combat_inventory_open = false
+		_update()
 
 
 func confirm_combat_medkit() -> bool:
-	if _duel == null or _playing or _inventory_remaining_ms < 0 or not _duel.use_combat_medkit():
+	if _duel == null or _playing or not _combat_inventory_open or not _duel.use_combat_medkit():
 		return false
-	_inventory_remaining_ms = -1
+	_combat_inventory_open = false
 	_present_exchange()
 	return true
 
 
 func _action(action: int) -> void:
 	if action == ProfessorDuel.Action.CAST and _active_choice() and _duel.spell_family == "heal":
-		if _deadline_ms >= 0 and Time.get_ticks_msec() >= _deadline_ms:
-			_expire_turn()
-		elif _duel.spell_can_prepare(_duel.spell_family, _duel.spell_tier):
+		if _duel.spell_can_prepare(_duel.spell_family, _duel.spell_tier):
 			_choose_healing_target()
 		return
 	_commit_action(action)
 
 
 func _commit_action(action: int) -> void:
-	if _duel == null or _playing or _inventory_remaining_ms >= 0:
-		return
-	if _duel.phase == ProfessorDuel.Phase.CHOOSE and _deadline_ms >= 0 and Time.get_ticks_msec() >= _deadline_ms:
-		_expire_turn()
+	if not _active_choice():
 		return
 	if _fan_stack >= 0:
 		_set_fan(-1, false)
@@ -1626,8 +1615,6 @@ func _update_clock(remaining_ms: int) -> void:
 		tone = COUNTER_EARLY if early else COUNTER_LATE.lerp(URGENT, 1.0 - smoothstep(0.05, 0.28, ratio))
 		_status.text = "ОТРАЖЕНИЕ" if early else "ПОГЛОЩЕНИЕ"
 		_status.add_theme_color_override("font_color", tone)
-	elif _duel.phase == ProfessorDuel.Phase.CHOOSE:
-		tone = GOLD.lerp(URGENT, 1.0 - smoothstep(0.08, 0.45, ratio))
 	_clock_bar.value = ratio
 	_clock_fill.bg_color = tone
 	_clock_readout.text = "%.1f с" % (ceilf(float(maxi(0, remaining_ms)) / 100.0) / 10.0)
@@ -1654,11 +1641,6 @@ func _finish_question() -> void:
 	_present_exchange()
 
 
-func _expire_turn() -> void:
-	if _duel.expire_choice():
-		_present_exchange()
-
-
 func _process(delta: float) -> void:
 	if _duel == null or not is_visible_in_tree():
 		return
@@ -1666,11 +1648,8 @@ func _process(delta: float) -> void:
 	if _deadline_ms >= 0:
 		var remaining := _deadline_ms - now
 		_update_clock(remaining)
-		if remaining <= 0:
-			if _duel.phase in [ProfessorDuel.Phase.QUESTION, ProfessorDuel.Phase.REACTION] and _duel.expire_question():
-				_finish_question()
-			elif _duel.phase == ProfessorDuel.Phase.CHOOSE:
-				_expire_turn()
+		if remaining <= 0 and _duel.expire_question():
+			_finish_question()
 	if not _playing and _duel.phase == ProfessorDuel.Phase.REACTION and not _incoming.is_empty():
 		var target := _hero_contact()
 		var ratio := clampf(float(_deadline_ms - now) / _deadline_total, 0.0, 1.0)
@@ -1793,10 +1772,6 @@ func _present_exchange() -> void:
 				await _play_fizzle()
 			"medkit":
 				await _play_combat_medkit(entry)
-			"pass":
-				_status.text = "ХОД ПРОПУЩЕН"
-				_float_feedback("Время вышло", PLAYER_X, GOLD)
-				await get_tree().create_timer(0.23).timeout
 			"guard", "heal", "rest", "charge":
 				if actor == "ally":
 					await _play_friendly_support(entry)
@@ -1811,6 +1786,13 @@ func _present_exchange() -> void:
 				_accent(point, Vector2.UP, &"block")
 				_float_feedback("Щит снят", 0, CombatWard.COLORS[entry.ward_breaks[slot]], point)
 		await _wait_for_heavy_foe()
+		if token != _session:
+			return
+		var restored := int(entry.get("defense_recovery", 0))
+		if restored > 0:
+			_set_meter(_left["stamina"], int(entry["stamina_after_defense"]), _duel.player_stamina_max)
+			_float_feedback("+%d выносливости" % restored, PLAYER_X, STAMINA_COLOR)
+			_accent(_hero_contact(), Vector2.UP, &"breath", 0.68)
 	if token != _session:
 		return
 	if _duel.phase != ProfessorDuel.Phase.REACTION and _focus_strength > 0.04:
@@ -1847,8 +1829,6 @@ func _present_exchange() -> void:
 		_begin_deadline(_duel.question_duration_ms)
 		if not OS.has_feature("mobile"):
 			_answer.grab_focus()
-	elif _duel.phase == ProfessorDuel.Phase.CHOOSE:
-		_begin_deadline(ProfessorDuel.CHOICE_MS)
 
 
 func _play_friendly_book(entry: Dictionary) -> void:
@@ -3235,7 +3215,7 @@ func _clear_feedback() -> void:
 
 
 func _leave() -> void:
-	if _playing or _inventory_remaining_ms >= 0 \
+	if _playing or _combat_inventory_open \
 			or ((_skeleton_mode or _duel is HostileResidentDuel) and _duel != null and not _is_finished()):
 		return
 	_session += 1

@@ -5,12 +5,11 @@ extends RefCounted
 ## the interrupted turn until all of its legs resolve. Presentation consumes
 ## ordered snapshots and owns the real-time deadline, never the combat rules.
 
-enum Action { STRIKE, BLOCK, CAST, REST, DISPEL, REFLECT, ACCEPT }
+enum Action { STRIKE, BLOCK, CAST, DISPEL, REFLECT, ACCEPT }
 enum Phase { CHOOSE, QUESTION, VICTORY, DEFEAT, REACTION }
 enum EnemyAction { BOOK, HEAVY, GUARD, HEAL, PREPARE, CAST, REST }
 
 const QUESTION_MS := 10000
-const CHOICE_MS := 7000
 const REACTION_MS := 8000
 const REFLECT_MS := 4000
 const EMERGENCY_QUESTION_MS := 13000
@@ -23,7 +22,8 @@ const TRAINING_CALC := 10
 const STRIKE_COST := 2
 const BOOK_COST := 2
 const CHARGED_BOOK_COST := 3
-const REST_AMOUNT := 5
+const DEFENSE_RECOVERY := 5
+const REST_AMOUNT := 5 # NPC recovery only
 const HEAL_AMOUNT := 10
 const MAX_LOG := 9
 
@@ -54,6 +54,7 @@ var weak_cast_used := false
 var professor_weak_cast_used := false
 var professor_charged := false
 var player_guarding := false
+var _defense_recovery_pending := false
 var professor_guarding := false
 var rally_hops := 0
 
@@ -130,7 +131,7 @@ func can_choose(action: int) -> bool:
 	match action:
 		Action.STRIKE:
 			return player_stamina >= STRIKE_COST
-		Action.BLOCK, Action.REST:
+		Action.BLOCK:
 			return true
 		Action.CAST:
 			return spell_can_prepare(spell_family, spell_tier) and (spell_family != "heal" or _can_heal_target(_spell_target))
@@ -163,13 +164,9 @@ func choose(action: int) -> bool:
 			_physical_attack(true, false, notes)
 		Action.BLOCK:
 			player_guarding = true
+			_defense_recovery_pending = true
 			_event("player", "guard")
 			notes.append("Вы принимаете защитную стойку.")
-		Action.REST:
-			var restored := mini(REST_AMOUNT, player_stamina_max - player_stamina)
-			player_stamina += restored
-			_event("player", "rest", {"amount": restored})
-			notes.append("Вы переводите дух: +%d выносливости." % restored)
 	_enemy_turn(notes)
 	_record(notes)
 	return true
@@ -206,18 +203,6 @@ func use_combat_medkit() -> bool:
 	var notes: Array[String] = ["Вы использовали полевую аптечку: +%d здоровья." % restored]
 	if cured > 0:
 		notes.append("Тяжёлые ранения сняты.")
-	_enemy_turn(notes)
-	_record(notes)
-	return true
-
-
-func expire_choice() -> bool:
-	if phase != Phase.CHOOSE:
-		return false
-	last_exchange.clear()
-	player_guarding = false
-	var notes: Array[String] = ["Вы не успели выбрать действие."]
-	_event("player", "pass", {"timed_out": true})
 	_enemy_turn(notes)
 	_record(notes)
 	return true
@@ -513,8 +498,26 @@ func _finish_spell(notes: Array[String]) -> void:
 		_finish_round(notes)
 
 
+func _finish_defense(notes: Array[String]) -> void:
+	if not _defense_recovery_pending:
+		return
+	_defense_recovery_pending = false
+	if player_hp <= 0:
+		return
+	# Recover after the exchange, so exhausted fighters cannot spend
+	# stamina on stopping a ram before they actually catch their breath.
+	var restored := mini(DEFENSE_RECOVERY, player_stamina_max - player_stamina)
+	if restored > 0:
+		player_stamina += restored
+		if not last_exchange.is_empty():
+			last_exchange[-1]["defense_recovery"] = restored
+			last_exchange[-1]["stamina_after_defense"] = player_stamina
+		notes.append("+%d выносливости в защите." % restored)
+
+
 func _finish_round(notes: Array[String]) -> void:
 	player_guarding = false
+	_finish_defense(notes)
 	if _check_finished(notes):
 		return
 	round_number += 1

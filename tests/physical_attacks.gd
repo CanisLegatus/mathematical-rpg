@@ -112,7 +112,7 @@ func _shield_encounter() -> void:
 	profile.health = 90
 	var skeleton := EnemyState.new(profile, Vector2i.RIGHT, 1, false, BALANCE)
 	var duel := ShieldSkeletonDuel.new(player, skeleton, 13)
-	duel.choose(ProfessorDuel.Action.REST)
+	duel.choose(ProfessorDuel.Action.BLOCK)
 	_check(skeleton.field_battle_stamina == skeleton.field_stamina_max() - 1,
 		"A real skeleton attack spends stamina even when it started full")
 
@@ -134,7 +134,7 @@ func _simple_arena() -> void:
 	_check(battle.choose(action, 200) and battle.trial == null and battle.immediate_action_pending(),
 		"Simple arena guard is also a turn without an arithmetic prompt")
 	var guard := battle.resolve("", 200)
-	_check(guard != null and guard.damage_received == 0, "Immediate guard blocks an ordinary hit")
+	_check(guard != null and guard.damage_received == 0 and guard.stamina_restored == 1 and player.stamina_spent == 0, "Immediate guard blocks a hit and restores stamina")
 	_check(battle.choose(CombatSystem.Action.POWER, 300) and battle.trial != null and not battle.immediate_action_pending(),
 		"The timed magic input remains separate from physical attacks")
 

@@ -77,7 +77,7 @@ func _run() -> void:
 		"focus": await _rally()
 		_:
 			await _physical()
-			await _choice_timeout()
+			await _untimed_choice()
 			await _rally()
 	_arena._exit.pressed.emit()
 	_check(not _arena.visible and _game._game.visible and _game._dungeon_view._input_enabled, "Leaving restores field controls")
@@ -138,16 +138,19 @@ func _physical() -> void:
 	await _save_frame("02-physical.png")
 
 
-func _choice_timeout() -> void:
+func _untimed_choice() -> void:
 	var duel := _fresh()
 	duel.turns.assign([ProfessorDuel.EnemyAction.BOOK])
 	await process_frame
 	var hp := duel.player_hp
-	_check(_arena._clock_row.visible and not _arena._clock_split.visible
-		and _arena._deadline_total == 7000 and _arena._deadline_ms > Time.get_ticks_msec(),
-		"Ready turn presents its own seven-second undivided timer")
-	_arena._deadline_ms = Time.get_ticks_msec() + 70
-	_check(await _until(func() -> bool: return _arena._playing), "Choice timeout automatically presents a full enemy turn")
+	_check(not _arena._clock_row.visible and not _arena._clock_split.visible and _arena._deadline_ms < 0
+		and _arena._buttons.size() == 3, "Ready turn shows three actions and no clock")
+	await create_timer(7.25).timeout
+	_check(not _arena._playing and duel.round_number == 1 and duel.player_hp == hp
+		and _arena._deadline_ms < 0, "Waiting does not submit an action")
+	# A deliberate strike, rather than a removed timeout, lets the professor answer unguarded.
+	_press(ProfessorDuel.Action.STRIKE)
+	_check(await _until(func() -> bool: return _arena._playing), "An explicit choice presents the exchange")
 	_check(await _until(func() -> bool: return _arena._accents._contacts.any(
 		func(hit: ProfessorCombatImpact.Contact) -> bool: return hit.kind == &"blood")),
 		"An unblocked book strike emits visible blood at contact")
@@ -162,8 +165,8 @@ func _choice_timeout() -> void:
 				"Impact sends droplets along the blow rather than dropping straight down")
 	_check(await _done(), "The enemy turn plays before reopening the menu")
 	_check(duel.player_hp < hp and not duel.player_guarding and duel.round_number == 2
-		and _arena._shown_events[0]["kind"] == "pass" and _arena._deadline_ms > Time.get_ticks_msec(),
-		"Timeout is a real pass, not a free block, and starts a fresh timer")
+		and _arena._shown_events[0]["kind"] == "strike" and _arena._deadline_ms < 0,
+		"After resolving, choice stays untimed")
 	await _save_frame("08-next-turn.png")
 
 

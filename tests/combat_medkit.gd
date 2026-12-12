@@ -85,10 +85,10 @@ func _run() -> void:
 		return
 	arena._combat_backpack.pressed.emit()
 	_check(panel.is_open() and panel.get_index() > arena.get_index() and not panel._switch.visible
-		and arena._inventory_remaining_ms > 0 and arena._deadline_ms < 0, "Combat bag owns input, hides gear changes and keeps the remaining choice time")
+		and arena._combat_inventory_open and arena._deadline_ms < 0, "Combat bag owns input and hides gear changes without a clock")
 	panel._close.pressed.emit()
-	_check(not panel.is_open() and arena._inventory_remaining_ms < 0 and arena._deadline_ms > Time.get_ticks_msec()
-		and inventory.bag.get("medkit") == 2, "Closing costs neither an action nor an item and resumes the turn timer")
+	_check(not panel.is_open() and not arena._combat_inventory_open and arena._deadline_ms < 0
+		and inventory.bag.get("medkit") == 2, "Closing costs neither an action nor an item and returns to untimed selection")
 	arena._combat_backpack.pressed.emit()
 	var index := 0
 	for i in range(panel._visible_items.size()):

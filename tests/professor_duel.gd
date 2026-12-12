@@ -38,7 +38,7 @@ func _initialize() -> void:
 	_player_rally()
 	_enemy_rally()
 	_reaction_boundaries()
-	_choice_timeout()
+	_guard_recovery()
 	_timeout_and_defeat()
 	_question_math()
 	_live_ai()
@@ -108,7 +108,7 @@ func _turns_and_physical() -> void:
 		and duel.player_stamina == duel.player_stamina_max - ProfessorDuel.STRIKE_COST
 		and duel.round_number == 2 and duel.phase == P.CHOOSE, "One turn per actor, evasion spends no separate turn or stamina")
 
-	_check(duel.choose(A.REST) and _event(duel, 0, "rest", "player") and _event(duel, 1, "guard", "professor")
+	_check(duel.choose(A.BLOCK) and _event(duel, 0, "guard", "player") and _event(duel, 1, "guard", "professor")
 		and duel.professor_guarding, "Enemy shield is an entire normal turn")
 	duel.enemy_dodges = false
 	var rolls := duel.dodge_calls
@@ -125,7 +125,7 @@ func _turns_and_physical() -> void:
 		and duel.player_hp == hp - int(duel.last_exchange[1]["damage"]) and not duel.professor_charged,
 		"Charged damage penetrates at reduced strength if not dodged")
 	duel.professor_hp = 8
-	_check(duel.choose(A.REST) and _event(duel, 1, "heal", "professor")
+	_check(duel.choose(A.BLOCK) and _event(duel, 1, "heal", "professor")
 		and duel.professor_hp == 18 and duel._heal_charges == 0, "Healing restores a fixed amount on its own turn and spends the single dose")
 	hp = duel.player_hp
 	rolls = duel.dodge_calls
@@ -144,7 +144,7 @@ func _turns_and_physical() -> void:
 
 	var expired := _fixture([E.BOOK, E.BOOK])
 	expired.choose(A.BLOCK)
-	expired.choose(A.REST)
+	expired.choose(A.STRIKE)
 	_check(_event(expired, 1, "book", "professor", "hit") and expired.player_hp < expired.player_hp_max,
 		"Skipping block next turn no longer protects the player")
 
@@ -218,7 +218,7 @@ func _reaction_boundaries() -> void:
 	for case in [[0, "reflect"], [1, "reflect"], [2, "dispel"], [3, "dispel"], [4, "hit"], [5, "hit"]]:
 		var duel := _fixture([E.CAST], [], 42, 12)
 		var hp := duel.player_hp
-		duel.choose(A.REST)
+		duel.choose(A.BLOCK)
 		var duration := duel.question_duration_ms
 		var half := ceili(duration / 2.0)
 		_check(duel.phase == P.REACTION and _operation_count(duel.question_prompt) == 1
@@ -236,17 +236,21 @@ func _reaction_boundaries() -> void:
 			"Reaction outcome never inserts an extra normal turn")
 
 
-func _choice_timeout() -> void:
+func _guard_recovery() -> void:
 	var duel := _fixture([E.BOOK, E.CAST])
-	duel.player_stamina -= 3
+	duel.player_stamina -= 8
 	var stamina := duel.player_stamina
 	var hp := duel.player_hp
-	_check(duel.expire_choice() and _event(duel, 0, "pass", "player")
-		and _event(duel, 1, "book", "professor", "hit") and not duel.player_guarding
-		and duel.player_hp < hp and duel.player_stamina == stamina and duel.enemy_turns == 1,
-		"Missed action consumes one turn without giving free stamina or protection")
-	_check(duel.expire_choice() and duel.phase == P.REACTION and _event(duel, 1, "spell", "professor", "pending")
-		and not duel.expire_choice(), "Passing still lets the professor cast; action deadline never closes a reaction")
+	_check(duel.choose(A.BLOCK) and _event(duel, 0, "guard", "player")
+		and _event(duel, 1, "book", "professor", "block") and not duel.player_guarding
+		and duel.player_hp == hp and duel.player_stamina == stamina + 5
+		and duel.last_exchange[-1].defense_recovery == 5 and duel.enemy_turns == 1,
+		"One action guards and restores stamina only after the opposing action")
+	_check(duel.choose(A.BLOCK) and duel.phase == P.REACTION and _event(duel, 1, "spell", "professor", "pending")
+		and duel.player_stamina == stamina + 5, "A magic response pauses guard recovery until it resolves")
+	_check(duel.expire_question() and duel.phase == P.CHOOSE and duel.player_stamina == duel.player_stamina_max
+		and duel.last_exchange[-1].defense_recovery == 3 and duel.enemy_turns == 2,
+		"Reaction timeout is still timed, then the same defense restores only to cap")
 
 
 func _timeout_and_defeat() -> void:
@@ -273,14 +277,14 @@ func _timeout_and_defeat() -> void:
 	var win := _fixture([E.CAST])
 	win.professor_hp = 1
 	win.choose(A.CAST)
-	_check(_solve(win) and win.phase == P.VICTORY and win.enemy_turns == 0 and not win.choose(A.REST),
+	_check(_solve(win) and win.phase == P.VICTORY and win.enemy_turns == 0 and not win.choose(A.BLOCK),
 		"A lethal training hit ends immediately without retaliation")
 	var hero := PlayerState.new(BALANCE)
 	hero.hp = 5
 	var loss := ScriptedDuel.new(hero, 42)
 	loss.player_hp = 1
-	loss.choose(A.REST)
-	_check(loss.phase == P.DEFEAT and hero.hp == 5 and not loss.choose(A.REST), "Defeat is non-lethal to expedition and locks further play")
+	loss.choose(A.STRIKE)
+	_check(loss.phase == P.DEFEAT and hero.hp == 5 and not loss.choose(A.BLOCK), "Defeat is non-lethal to expedition and locks further play")
 
 
 func _question_math() -> void:
@@ -290,7 +294,7 @@ func _question_math() -> void:
 	for seed in range(1024):
 		var duel := _fixture([E.CAST] if seed % 2 else [E.BOOK], [], seed)
 		var reacting := seed % 2 != 0
-		_check(duel.choose(A.REST if reacting else A.CAST)
+		_check(duel.choose(A.BLOCK if reacting else A.CAST)
 			and duel.phase == (P.REACTION if reacting else P.QUESTION),
 			"Starter question reachable through a real action")
 		var formula := duel.question_prompt.trim_suffix(" = ?")
@@ -345,7 +349,7 @@ func _live_ai() -> void:
 					elif duel.can_choose(A.STRIKE):
 						duel.choose(A.STRIKE)
 					else:
-						duel.choose(A.REST)
+						duel.choose(A.BLOCK)
 				_:
 					break
 			for event in duel.last_exchange:

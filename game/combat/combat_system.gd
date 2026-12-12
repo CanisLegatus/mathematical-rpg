@@ -13,6 +13,7 @@ class Round:
 	var attack_missed := false
 	var enemy_missed := false
 	var wound_added: int = 0
+	var stamina_restored: int = 0
 	var medkit_restored: int = 0
 	var medkit_cured: int = 0
 	var experience: int = 0
@@ -123,7 +124,11 @@ func resolve(input: String, now_ms: int) -> Round:
 			round_result.experience = enemy.experience
 			round_result.levels = ProgressionSystem.award(_player, enemy.experience, _balance)
 			return round_result
-	_receive_enemy_turn(round_result, success and last_action == Action.GUARD, immediate, fast, player_energy)
+	var defending := success and last_action == Action.GUARD
+	_receive_enemy_turn(round_result, defending, immediate, fast, player_energy)
+	if defending and _player.hp > 0:
+		round_result.stamina_restored = mini(ProfessorDuel.DEFENSE_RECOVERY, _player.stamina_spent)
+		_player.stamina_spent -= round_result.stamina_restored
 	return round_result
 
 

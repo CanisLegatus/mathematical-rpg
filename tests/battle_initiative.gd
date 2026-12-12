@@ -94,10 +94,13 @@ func _guard_double_turn() -> void:
 	var duel := _fixture(1)
 	duel.enemy_state.speed = 60
 	duel.enemy_state.profile.kind = EnemyProfile.Kind.SHIELD
-	duel.begin_initiative(&"player")
+	duel.begin_initiative(&"player", 7)
 	duel.professor_charged = true
 	_check(duel.choose(ProfessorDuel.Action.BLOCK) and duel.guard_returned_without_attack() and duel.professor_charged,
 		"The first guard is spent and the second player turn is recognized before any enemy action")
+	_check(duel.player_stamina == duel.player_stamina_max - 2
+		and duel.last_exchange[0].defense_recovery == ProfessorDuel.DEFENSE_RECOVERY,
+		"Defense recovers exactly once even if initiative immediately returns the player another turn")
 	_check(duel.choose(ProfessorDuel.Action.BLOCK) and not duel.guard_returned_without_attack()
 		and duel.last_exchange.any(func(event: Dictionary) -> bool: return event["kind"] == "ram"),
 		"The second guard precedes the ram and must not show the consecutive-turn hint")
@@ -155,7 +158,7 @@ func _friendly_combat() -> void:
 	var second := BattleAlly.new("Другой союзник", Vector2i.UP, 38, 38, 200)
 	var paired := _fixture(3, false, [mentor, second])
 	paired.begin_initiative(&"player")
-	paired.choose(ProfessorDuel.Action.REST)
+	paired.choose(ProfessorDuel.Action.BLOCK)
 	var second_slot := BattleInitiative.friendly_slot(1)
 	_check(paired.last_exchange.any(func(item: Dictionary) -> bool:
 		return item["source_slot"] == second_slot and item["target_slot"] >= 0),
@@ -171,7 +174,7 @@ func _friendly_combat() -> void:
 	for turn in range(6):
 		if clean_victory.phase == ProfessorDuel.Phase.VICTORY:
 			break
-		clean_victory.choose(ProfessorDuel.Action.REST)
+		clean_victory.choose(ProfessorDuel.Action.BLOCK)
 	_check(clean_victory.phase == ProfessorDuel.Phase.VICTORY and clean_victory.hp_at(0) == 0
 		and clean_victory.last_exchange[-1]["source_slot"] == ally_slot
 		and clean_victory.upcoming_turns().is_empty(), "An allied finisher ends the battle normally")
@@ -189,7 +192,7 @@ func _friendly_combat() -> void:
 	_check(forced.last_exchange[2]["target_slot"] == BattleInitiative.PLAYER and not forced.upcoming_turns(30).has(ally_slot),
 		"Later attackers retarget a living actor and the withdrawn ally loses all turns")
 	for turn in range(3):
-		forced.choose(ProfessorDuel.Action.REST)
+		forced.choose(ProfessorDuel.Action.BLOCK)
 		_check(forced.last_exchange.all(func(item: Dictionary) -> bool:
 			return item["source_slot"] != ally_slot and item["target_slot"] != ally_slot),
 			"Removed allies are never attacked or activated again")

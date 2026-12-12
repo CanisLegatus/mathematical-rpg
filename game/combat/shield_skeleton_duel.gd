@@ -364,6 +364,7 @@ func _enemy_turn(notes: Array[String]) -> void:
 		_run_until_player(notes)
 		if phase != Phase.REACTION:
 			player_guarding = false
+			_finish_defense(notes)
 		if phase == Phase.CHOOSE:
 			round_number += 1
 		return
@@ -1318,12 +1319,6 @@ func choose(action: int) -> bool:
 func use_combat_medkit() -> bool:
 	if can_use_combat_medkit():
 		# This still spends the next action after confusion, not a second move.
-		_confused.erase(PLAYER_SLOT)
-	return super()
-
-
-func expire_choice() -> bool:
-	if phase == Phase.CHOOSE:
 		_confused.erase(PLAYER_SLOT)
 	return super()
 

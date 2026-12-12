@@ -1811,6 +1811,8 @@ func _round_description(result: CombatSystem.Round) -> String:
 		parts.append("−%d здоровья" % result.damage_received)
 	elif result.enemy_missed:
 		parts.append("Вы увернулись")
+	if result.stamina_restored > 0:
+		parts.append("+%d выносливости" % result.stamina_restored)
 	if result.wound_added > 0:
 		parts.append("Тяжёлое ранение")
 	if result.experience > 0:

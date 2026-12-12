@@ -121,7 +121,7 @@ func _ready() -> void:
 	_actions.add_theme_constant_override("separation", 5)
 	controls.add_child(_actions)
 	var captions: PackedStringArray = ["Атака", "Заклинание", "Защита"]
-	var tooltips: PackedStringArray = ["Обычная атака", "Заклинание Исчисления — решить задачу", "Защитная стойка вместо атаки"]
+	var tooltips: PackedStringArray = ["Обычная атака", "Заклинание Исчисления — решить задачу", "Защитная стойка вместо атаки · до +5 выносливости"]
 	for i in range(ACTIONS.size()):
 		var option: Button = DungeonStyle.button(captions[i], 45, 15)
 		option.tooltip_text = tooltips[i]

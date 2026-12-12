@@ -119,7 +119,7 @@ func _test_rat() -> void:
 	var rig := _arena._rigs[0] as OutpostFoeAnimator
 	var flashes: Array[StringName] = []
 	rig.impact.connect(func(kind: StringName) -> void: flashes.append(kind))
-	_check(_press(ProfessorDuel.Action.REST), "Can choose rest against a rat using the real button")
+	_check(_press(ProfessorDuel.Action.BLOCK), "Can choose defense against a rat using the real button")
 	_check(await _wait_playback(), "Quick rat playback completes")
 	_check(&"bite" in flashes and _arena._shown_events.any(func(e: Dictionary) -> bool: return e["kind"] == "bite"),
 		"The drawn rat clip emits an actual contact callback and bite gets presented")
@@ -133,7 +133,7 @@ func _test_jester() -> void:
 	var real_arm := false
 	var arm_travel := false
 	var points: Array[Vector2] = []
-	_check(_press(ProfessorDuel.Action.REST), "Jester first move starts through real arena control")
+	_check(_press(ProfessorDuel.Action.BLOCK), "Jester first move starts through real arena control")
 	var deadline := Time.get_ticks_msec() + 12000
 	while _arena._playing and Time.get_ticks_msec() < deadline:
 		var arm: OutpostArmProp = _arena._fallen_arms.get(0)
@@ -144,7 +144,7 @@ func _test_jester() -> void:
 		await process_frame
 	_check(real_arm and arm_travel and not _arena._playing and _arena._fallen_arms.is_empty(),
 		"Jester animates a separate moving hand prop and retrieves it rather than leaving visual debris")
-	_check(_press(ProfessorDuel.Action.REST) and await _wait_playback(), "Second real turn launches mud")
+	_check(_press(ProfessorDuel.Action.BLOCK) and await _wait_playback(), "Second real turn launches mud")
 	_check(duel.phase == ProfessorDuel.Phase.REACTION and _arena._question_box.is_visible_in_tree()
 		and _arena._incoming.get("spell_style") == "mud" and _arena._projectile.visible,
 		"Incoming mud has a visible orbit, mud style, and playable timed reaction")
@@ -185,7 +185,7 @@ func _test_grab() -> void:
 	for i in range(7):
 		if duel.player_grabbed():
 			break
-		if not _press(ProfessorDuel.Action.REST) or not await _wait_playback():
+		if not _press(ProfessorDuel.Action.STRIKE) or not await _wait_playback():
 			break
 	var guard: Button = _arena._buttons[ProfessorDuel.Action.BLOCK]
 	_check(duel.player_grabbed() and "вырваться" in guard.text.to_lower() and not guard.disabled,
@@ -201,7 +201,7 @@ func _test_slam_particles() -> void:
 	for i in range(7):
 		if duel.player_grabbed():
 			break
-		if not _press(ProfessorDuel.Action.REST) or not await _wait_playback():
+		if not _press(ProfessorDuel.Action.STRIKE) or not await _wait_playback():
 			break
 	_check(duel.player_grabbed(), "Can reach live grab and choose not to escape")
 	var blood_seen := false
@@ -212,7 +212,7 @@ func _test_slam_particles() -> void:
 	var impacts: Array[StringName] = []
 	rig.impact.connect(func(kind: StringName) -> void: impacts.append(kind))
 	for i in range(3):
-		if not _press(ProfessorDuel.Action.REST):
+		if not _press(ProfessorDuel.Action.STRIKE):
 			break
 		var deadline := Time.get_ticks_msec() + 5500
 		while _arena._playing and Time.get_ticks_msec() < deadline:

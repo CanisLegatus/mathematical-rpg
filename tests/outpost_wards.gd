@@ -73,7 +73,7 @@ func _run() -> void:
 	for i in 4:
 		if match_ui.phase != ProfessorDuel.Phase.CHOOSE:
 			break
-		arena._buttons[ProfessorDuel.Action.REST].pressed.emit()
+		arena._buttons[ProfessorDuel.Action.BLOCK].pressed.emit()
 		var deadline := Time.get_ticks_msec() + 12000
 		while arena._playing and Time.get_ticks_msec() < deadline:
 			await process_frame

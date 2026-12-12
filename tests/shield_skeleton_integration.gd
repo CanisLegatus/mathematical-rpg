@@ -48,19 +48,19 @@ func _run() -> void:
 	if _demo:
 		await create_timer(0.55).timeout
 		_demo_weapon_seed(0)
-		_press(ProfessorDuel.Action.REST)
+		_press(ProfessorDuel.Action.BLOCK)
 		await _wait(func() -> bool: return not _arena._playing)
 		_check(_has_event("sword"), "Capture includes a standard sword hit")
 		await create_timer(0.28).timeout
 		_demo_weapon_seed(1)
-		_press(ProfessorDuel.Action.REST)
+		_press(ProfessorDuel.Action.BLOCK)
 		await _wait(func() -> bool: return not _arena._playing)
 		_check(_has_event("shield_bash"), "Capture includes a standard shield hit")
 		await create_timer(0.38).timeout
 
 	_duel._ordinary_since_charge = 3
 	var initial_hp := _duel.player_hp
-	_press(ProfessorDuel.Action.REST)
+	_press(ProfessorDuel.Action.BLOCK)
 	_check(await _wait(func() -> bool: return not _arena._playing), "The shield-raising action finishes")
 	_check(_duel.professor_charged and _duel.player_hp == initial_hp
 		and _arena._result.text.begins_with("Таран"),
@@ -94,11 +94,11 @@ func _run() -> void:
 		await create_timer(0.68).timeout
 
 	_duel._ordinary_since_charge = 3
-	_press(ProfessorDuel.Action.REST)
+	_press(ProfessorDuel.Action.BLOCK)
 	_check(await _wait(func() -> bool: return not _arena._playing), "The next blockade finishes")
 	if _demo:
 		await create_timer(0.75).timeout
-	_press(ProfessorDuel.Action.REST)
+	_press(ProfessorDuel.Action.STRIKE)
 	_check(await _wait(func() -> bool: return _arena._status.text == "УДАР О СТЕНУ"), "Uninterrupted ram reaches the wall beat")
 	_check(_arena._hero.position.x < _arena._hero_home.x - 25.0
 		and initial_hp - _duel.player_hp >= 18, "The heavy hit physically displaces the hero and removes real HP")

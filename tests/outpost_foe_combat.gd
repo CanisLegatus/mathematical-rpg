@@ -50,7 +50,13 @@ func _test_rat() -> void:
 	var bites := 0
 	var max_damage := 0
 	for i in range(7):
-		_check(duel.choose(ProfessorDuel.Action.REST), "Real initiative returns control during rat encounter")
+		# Exercise the rat's real initiative against an unguarded target
+		# without killing the small fixture with seven player attacks.
+		duel.last_exchange.clear()
+		var notes: Array[String] = []
+		duel._enemy_turn(notes)
+		_check(duel.phase == ProfessorDuel.Phase.CHOOSE and duel.current_turn_slot() == ShieldSkeletonDuel.PLAYER_SLOT,
+			"Real initiative returns control during rat encounter")
 		for entry in _events(duel, "bite"):
 			bites += 1
 			max_damage = maxi(max_damage, int(entry["damage"]))
@@ -63,12 +69,12 @@ func _test_rat() -> void:
 func _jester_after_throw() -> ShieldSkeletonDuel:
 	var duel := ShieldSkeletonDuel.new(_player(), _foe(JESTER), 22)
 	duel.begin_initiative(&"player")
-	duel.choose(ProfessorDuel.Action.REST)
+	duel.choose(ProfessorDuel.Action.BLOCK)
 	var tossed := _events(duel, "arm_throw")
 	var pickup := _events(duel, "arm_collect")
 	_check(tossed.size() == 1 and pickup.size() == 1 and tossed[0]["turn_index"] == pickup[0]["turn_index"]
 		and tossed[0]["target_slot"] == pickup[0]["target_slot"], "Arm toss and retrieval are two readable beats of the same turn")
-	duel.choose(ProfessorDuel.Action.REST)
+	duel.choose(ProfessorDuel.Action.BLOCK)
 	var legs := _events(duel, "spell")
 	_check(duel.phase == ProfessorDuel.Phase.REACTION and not legs.is_empty()
 		and legs[-1]["spell_style"] == "mud" and legs[-1]["outcome"] == "pending",
@@ -83,7 +89,7 @@ func _test_arm_and_mud() -> void:
 	_check(not hit_spells.is_empty() and hit_spells[0]["status"] == "stagger"
 		and _events(hit, "stagger").size() == 1 and hit.current_turn_slot() == ShieldSkeletonDuel.PLAYER_SLOT,
 		"Mud hit uses exactly one player action, then restores player control")
-	_check(hit.choose(ProfessorDuel.Action.REST) and _events(hit, "stagger").is_empty(), "A mud status never consumes a second action")
+	_check(hit.choose(ProfessorDuel.Action.BLOCK) and _events(hit, "stagger").is_empty(), "A mud status never consumes a second action")
 
 	var absorb := _jester_after_throw()
 	var health := absorb.player_hp
@@ -99,7 +105,7 @@ func _test_arm_and_mud() -> void:
 	_check(rally.size() >= 2 and rally[0]["outcome"] == "reflect" and rally[1]["target_slot"] == 0
 		and rally[1]["status"] == "stagger" and rally[1]["spell_style"] == "mud",
 		"Reflection retains the mud type and transfers the status to the jester")
-	reflected.choose(ProfessorDuel.Action.REST)
+	reflected.choose(ProfessorDuel.Action.BLOCK)
 	var skipped := _events(reflected, "stagger")
 	_check(skipped.size() == 1 and skipped[0]["source_slot"] == 0 and skipped[0]["reassembled"] == bool(rally[1].get("shatter", false)),
 		"Reflected mud costs one turn total, even if it also reaches the impact threshold")
@@ -170,7 +176,7 @@ func _live_grab() -> ShieldSkeletonDuel:
 		var duel := ShieldSkeletonDuel.new(_player(), _foe(DROWNED), seed_value)
 		duel.begin_initiative(&"player")
 		for i in range(5):
-			duel.choose(ProfessorDuel.Action.REST)
+			duel.choose(ProfessorDuel.Action.STRIKE)
 			if duel.player_grabbed():
 				_check(_events(duel, "grab")[-1]["outcome"] == "hit" and duel.professor_hp_max > 100
 					and duel.professor_stamina_max > 30, "Drowned really grabs in initiative and keeps its heavy stats")
@@ -195,7 +201,7 @@ func _test_drowned() -> void:
 	if ignored == null:
 		return
 	for i in range(3):
-		ignored.choose(ProfessorDuel.Action.REST)
+		ignored.choose(ProfessorDuel.Action.STRIKE)
 		if not _events(ignored, "slam").is_empty():
 			break
 	var slam := _events(ignored, "slam")

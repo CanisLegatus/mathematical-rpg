@@ -52,7 +52,7 @@ func _fixture(enemy_hp := 38, player_hp := 39) -> ScriptedDuel:
 
 func _active_blockade(duel: ScriptedDuel) -> void:
 	duel.blockade_next = true
-	_check(duel.choose(A.REST) and duel.last_exchange[-1]["kind"] == "blockade",
+	_check(duel.choose(A.BLOCK) and duel.last_exchange[-1]["kind"] == "blockade",
 		"Blockade spends the enemy turn telegraphing a charge")
 	duel.blockade_next = false
 
@@ -63,8 +63,8 @@ func _basics() -> void:
 	shield.bash = true
 	_check(sword.player_hp == 39 and sword.professor_hp == 38 and sword.professor_calc == 0,
 		"Actual expedition HP is used and the opponent has no magical energy")
-	sword.choose(A.REST)
-	shield.choose(A.REST)
+	sword.choose(A.STRIKE)
+	shield.choose(A.STRIKE)
 	var s: Dictionary = sword.last_exchange[-1]
 	var b: Dictionary = shield.last_exchange[-1]
 	_check(s.kind == "sword" and b.kind == "shield_bash" and s.damage > 0 and b.damage > 0,
@@ -72,7 +72,7 @@ func _basics() -> void:
 	_check(shield.choose(A.BLOCK) and shield.last_exchange[-1]["outcome"] == "block"
 		and shield.last_exchange[-1]["damage"] == 0, "One block stops an ordinary shield attack")
 	sword.player_dodges = true
-	_check(sword.choose(A.REST) and sword.last_exchange[-1]["outcome"] == "dodge",
+	_check(sword.choose(A.BLOCK) and sword.last_exchange[-1]["outcome"] == "dodge",
 		"Normal sword attacks support passive dodge")
 
 
@@ -96,8 +96,9 @@ func _ram() -> void:
 		and guarded.last_exchange[-1]["damage"] > 0 and guarded.last_exchange[-1]["damage"] < ram.damage,
 		"Player block mitigates but does not stop the ram")
 	_check(guarded.last_exchange[-1]["braced"] and guarded.wound_hp == 0
-		and guarded.player_stamina == stamina - ShieldSkeletonDuel.BRACE_COST and guarded.exposed_at(0),
-		"Without mana a paid brace prevents the wound and opens the ramming skeleton")
+		and guarded.last_exchange[-1]["player_stamina"] == stamina - ShieldSkeletonDuel.BRACE_COST
+		and guarded.player_stamina == stamina and guarded.exposed_at(0),
+		"Without mana, pay for bracing first; then defense restores stamina and leaves a counter")
 	_check(guarded.choose(A.STRIKE) and guarded.last_exchange[0].get("counter", false)
 		and guarded.last_exchange[0]["damage"] > 0 and not guarded.exposed_at(0),
 		"Opening converts the next normal strike into a counter and then expires")
@@ -105,15 +106,18 @@ func _ram() -> void:
 	_active_blockade(last_reserve)
 	last_reserve.player_stamina = ShieldSkeletonDuel.BRACE_COST
 	last_reserve.choose(A.BLOCK)
-	_check(last_reserve.player_stamina == 0 and last_reserve.choose(A.STRIKE)
-		and last_reserve.last_exchange[0].get("counter", false) and last_reserve.player_stamina == 0,
-		"The last stamina spent on bracing does not lock the earned counter")
+	_check(last_reserve.last_exchange[-1]["player_stamina"] == 0
+		and last_reserve.player_stamina == ProfessorDuel.DEFENSE_RECOVERY and last_reserve.choose(A.STRIKE)
+		and last_reserve.last_exchange[0].get("counter", false)
+		and last_reserve.player_stamina == ProfessorDuel.DEFENSE_RECOVERY - ProfessorDuel.STRIKE_COST,
+		"Last stamina is spent on the brace before recovery; the counter then uses recovered stamina")
 	var tired := _fixture()
 	_active_blockade(tired)
 	tired.player_stamina = 0
 	_check(tired.choose(A.BLOCK) and not tired.last_exchange[-1]["braced"]
-		and tired.last_exchange[-1]["damage"] < ram.damage and tired.wound_hp > 0,
-		"With no stamina stance still reduces damage but cannot guarantee no wound")
+		and tired.last_exchange[-1]["damage"] < ram.damage and tired.wound_hp > 0
+		and tired.player_stamina == ProfessorDuel.DEFENSE_RECOVERY,
+		"No stamina to brace this ram; stance still reduces damage, then recovers stamina")
 	var nimble := _fixture()
 	_active_blockade(nimble)
 	nimble.player_dodges = true
@@ -124,16 +128,17 @@ func _ram() -> void:
 	var late := _fixture()
 	_active_blockade(late)
 	late.choose(A.BLOCK)
-	late.choose(A.REST)
+	late.choose(A.BLOCK)
 	_check(not late.exposed_at(0) and late.choose(A.STRIKE)
 		and not late.last_exchange[0].get("counter", false), "Skipping the counter window consumes it")
 	var waiting := _fixture()
 	_active_blockade(waiting)
-	_check(waiting.expire_choice() and waiting.last_exchange[0]["kind"] == "pass"
-		and waiting.last_exchange[-1]["kind"] == "ram", "Choice timeout gives the skeleton its promised ram")
+	_check(waiting.phase == P.CHOOSE and waiting.professor_charged
+		and waiting.choose(A.STRIKE) and waiting.last_exchange[0]["kind"] == "strike"
+		and waiting.last_exchange[-1]["kind"] == "ram", "The armed ram waits for a deliberate player action")
 	var doomed := _fixture(38, 4)
 	_active_blockade(doomed)
-	_check(doomed.choose(A.REST) and doomed.phase == P.DEFEAT and doomed.player_hp == 0,
+	_check(doomed.choose(A.STRIKE) and doomed.phase == P.DEFEAT and doomed.player_hp == 0,
 		"A real encounter can defeat a weakened player")
 
 
