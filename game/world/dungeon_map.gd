@@ -39,6 +39,7 @@ var field_hostilities: Dictionary = {
 	&"marauders": [&"explorers", &"renegade"],
 	&"vermin": [&"explorers", &"renegade"],
 	&"renegade": [&"explorers", &"marauders", &"vermin"],
+	&"outpost": [&"marauders", &"vermin", &"renegade"],
 }
 
 var npc_battle: NpcBattle

@@ -88,13 +88,16 @@ func _run() -> void:
 	turns.phase = TurnSystem.Phase.PLAYER
 	turns.skeleton_duel = null
 	guard.neutral = true
+	guard.profile = OutpostCombat.profile_for("guard")
 	captain.neutral = true
+	captain.profile = OutpostCombat.profile_for("captain")
 	guard.cell = Vector2i(12, 8)
 	captain.cell = Vector2i(12, 9)
 	var skeleton := EnemyState.new(game.SKELETON, Vector2i(13, 8), 1, false, game.BALANCE)
 	world.enemies.append(skeleton)
 	turns.turn_count = 4
-	turns._try_outpost_clash()
+	room.outpost_populated = true
+	turns.wait_turn(0)
 	var clash := world.map.npc_battle
 	_check(clash != null and clash.locks(guard) and clash.locks(skeleton)
 		and clash.side_relations[0] == NpcBattle.Relation.NEUTRAL, "Adjacent neutral patrol and undead can start a joinable clash")

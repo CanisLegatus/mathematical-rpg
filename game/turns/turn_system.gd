@@ -15,6 +15,7 @@ var _resident_swap_turn := -1
 var _cinematic_encounters := false
 var _field_encounters := false
 var field_encounter: FieldEncounter
+var _encounter_watch: Dictionary[BattleAlly, EnemyState] = {}
 var escape_arrival: Array[Vector2i] = []
 var _math: MathEngine
 var _enemy_cursor: int = 0
@@ -441,6 +442,8 @@ func _commence_field_duel(mode: StringName) -> void:
 	var allies: Array[EnemyState] = []
 	allies.assign(encounter.roster.slice(1))
 	encounter.advance_foes()
+	_encounter_watch = encounter.field_friends
+	encounter.advance_watch()
 	for participant: EnemyState in encounter.roster:
 		_prepare_shield_skeleton(participant)
 	var seed_value := world.seed_value ^ (turn_count * 0x31a72) ^ (enemy.cell.x * 139 + enemy.cell.y * 2197)
@@ -502,18 +505,22 @@ func finish_skeleton_duel(now_ms: int) -> int:
 	# temporary knockdowns within the encounter are resolved first.
 	var clash := world.map.npc_battle
 	for friendly: BattleAlly in duel.friendly_actors:
-		if clash != null and clash.joined and clash.field_allies.has(friendly):
-			var source: EnemyState = clash.field_allies[friendly]
+		var source: EnemyState = _encounter_watch.get(friendly)
+		if source == null and clash != null and clash.joined:
+			source = clash.field_allies.get(friendly)
+		if source != null:
 			source.hp = friendly.hp
 			source.field_battle_stamina = friendly.stamina
 			if source.hp <= 0:
 				source.behavior = EnemyState.Behavior.DEAD
+			continue
 		if friendly.cell == world.map.mentor_cell:
 			world.map.mentor_battle_hp = clampi(friendly.hp, 0, friendly.max_hp)
 			if friendly.use_fatigue:
 				world.map.mentor_battle_stamina = friendly.stamina
 			if world.map.mentor_battle_hp == 0:
 				world.map.remove_defeated_mentor()
+	_encounter_watch.clear()
 	skeleton_duel = null
 	if _patrol_round != null:
 		_patrol_round.refresh_after_combat()
@@ -551,6 +558,10 @@ func _advance_enemies(now_ms: int) -> void:
 		if _patrol_round == null:
 			_patrol_round = SkeletonPatrols.new(world)
 			_patrol_round.resident_already_acted = _resident_swap_turn == turn_count
+			if not _patrol_round.watch_contact.is_empty():
+				var contact := _patrol_round.watch_contact
+				_start_watch_clash(contact["guard"], contact["foe"])
+				_patrol_round.refresh_after_combat()
 		var ambusher := _patrol_round.advance(_attacked_by_player)
 		if not _patrol_round.field_impacts.is_empty():
 			field_impacts.append_array(_patrol_round.field_impacts)
@@ -571,12 +582,6 @@ func _advance_enemies(now_ms: int) -> void:
 			_patrol_round.resident_ambush = false
 			_begin_resident_duel(false)
 			return
-		# Give real player and mentor contacts priority over optional patrol clashes.
-		# A cooldown prevents a second fight from starting at the same spot.
-		var clash := world.map.npc_battle
-		if world.map.npc_battle_cooldown == 0 and posmod(turn_count, 4) == 0 \
-				and (clash == null or not clash.is_active()):
-			_try_outpost_clash()
 		_patrol_round = null
 		_attacked_by_player = null
 		phase = Phase.PLAYER
@@ -773,46 +778,35 @@ func _tick_npc_battle() -> void:
 		return
 
 
-func _try_outpost_clash() -> void:
+func _start_watch_clash(guard: EnemyState, foe: EnemyState) -> void:
 	var sector := world.map
-	var occupancy := world.traversal_occupancy()
-	occupancy[world.player.cell] = true
-	for guard in world.enemies:
-		if not guard.neutral or guard.hp <= 0 or guard.outpost_role not in ["guard", "captain"]:
+	if sector.npc_battle != null and sector.npc_battle.is_active():
+		return
+	var anchor := OutpostCombat.as_ally(guard)
+	var allies: Array[BattleAlly] = []
+	var sources: Dictionary[BattleAlly, EnemyState] = {anchor: guard}
+	var squads := {anchor: guard.outpost_squad}
+	for member in world.enemies:
+		if member == guard or member.hp <= 0 or not member.neutral or not OutpostPopulation.is_watch(member) \
+				or not OutpostPopulation.hostile_to(world, member, foe):
 			continue
-		for foe in world.enemies:
-			if foe.hp <= 0 or foe.neutral or not foe.outpost_role.is_empty() \
-					or foe.profile.field_faction != FieldAggro.MARAUDERS or foe == _attacked_by_player \
-					or foe.behavior in [EnemyState.Behavior.CHASE, EnemyState.Behavior.FIGHT]:
-				continue
-			if EnemyFieldGeometry.contact_direction(sector, foe.cell, foe.field_footprint(), guard.cell, occupancy) == Vector2i.ZERO:
-				continue
-			var anchor := OutpostCombat.as_ally(guard)
-			var allies: Array[BattleAlly] = []
-			var source: Dictionary[BattleAlly, EnemyState] = {anchor: guard}
-			var squads := {anchor: guard.outpost_squad}
-			for member in world.enemies:
-				if member == guard or member.hp <= 0 or not member.neutral or member.outpost_squad != guard.outpost_squad:
-					continue
-				var ally := OutpostCombat.as_ally(member)
-				allies.append(ally)
-				source[ally] = member
-				squads[ally] = guard.outpost_squad
-			var battle := NpcBattle.new([anchor], [foe])
-			battle.side_relations[0] = NpcBattle.Relation.NEUTRAL
-			battle.side_names[0] = "Стража заставы"
-			var hostile_pool := world.enemies.filter(func(candidate: EnemyState) -> bool:
-				return candidate != _attacked_by_player and candidate.outpost_role.is_empty() \
-					and candidate.profile.field_faction == foe.profile.field_faction)
-			battle.gather_reinforcements(world, allies, squads, hostile_pool)
-			for ally in battle.allies:
-				battle.field_allies[ally] = source[ally]
-			battle.sync_field_allies()
-			for opponent in battle.opponents:
-				_prepare_shield_skeleton(opponent)
-			sector.npc_battle = battle
-			_catch_up_npc_battle()
-			return
+		var ally := OutpostCombat.as_ally(member)
+		allies.append(ally)
+		sources[ally] = member
+		squads[ally] = member.outpost_squad
+	var battle := NpcBattle.new([anchor], [foe])
+	battle.side_relations[0] = NpcBattle.Relation.NEUTRAL
+	battle.side_names[0] = "Стража заставы"
+	var hostile_pool := world.enemies.filter(func(candidate: EnemyState) -> bool:
+		return candidate != _attacked_by_player and candidate.profile.field_faction == foe.profile.field_faction)
+	battle.gather_reinforcements(world, allies, squads, hostile_pool)
+	for ally in battle.allies:
+		battle.field_allies[ally] = sources[ally]
+	battle.sync_field_allies()
+	for opponent in battle.opponents:
+		_prepare_shield_skeleton(opponent)
+	sector.npc_battle = battle
+	_catch_up_npc_battle()
 
 
 func _start_npc_battle(contacts: Array[EnemyState]) -> void:

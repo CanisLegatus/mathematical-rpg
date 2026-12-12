@@ -17,6 +17,7 @@ var roster: Array[EnemyState] = []
 var routes: Array = []
 var friendlies: Array[BattleAlly] = []
 var friendly_routes: Array = []
+var field_friends: Dictionary[BattleAlly, EnemyState] = {}
 var friendly_origins: Array[Vector2i] = []
 var hero_cell: Vector2i
 var player_initiated: bool
@@ -106,12 +107,35 @@ func _find_reinforcements() -> void:
 
 
 func _find_friendlies() -> void:
+	if player_initiated:
+		return
 	var sector := _world.map
-	if player_initiated or sector.mentor_hostile or not sector.is_floor(sector.mentor_cell) or sector.mentor_battle_hp == 0:
-		return
-	if sector.npc_battle != null and sector.npc_battle.locks_mentor(sector.mentor_cell):
-		return
-	_admit_friendly(mentor_snapshot(sector))
+	var battle := sector.npc_battle
+	if not sector.mentor_hostile and sector.is_floor(sector.mentor_cell) and sector.mentor_battle_hp != 0 \
+			and not (battle != null and battle.locks_mentor(sector.mentor_cell)):
+		_admit_friendly(mentor_snapshot(sector))
+	for actor: EnemyState in _world.enemies:
+		if actor.hp <= 0 or not actor.neutral or not OutpostPopulation.is_watch(actor) \
+				or not OutpostPopulation.hostile_to(_world, actor, leader) \
+				or (battle != null and battle.locks(actor)):
+			continue
+		var ally := OutpostCombat.as_ally(actor)
+		ally.use_fatigue = true
+		if _admit_friendly(ally):
+			field_friends[ally] = actor
+
+
+func advance_watch() -> void:
+	for i in range(friendlies.size()):
+		var ally := friendlies[i]
+		var actor: EnemyState = field_friends.get(ally)
+		var path: Array[Vector2i] = friendly_routes[i]
+		if actor == null or path.is_empty():
+			continue
+		actor.cell = path[-1]
+		ally.cell = actor.cell
+		actor.field_step_path.clear()
+		actor.field_step_origin = actor.cell
 
 
 static func mentor_snapshot(sector: DungeonMap, for_training := false) -> BattleAlly:
@@ -124,35 +148,39 @@ static func mentor_snapshot(sector: DungeonMap, for_training := false) -> Battle
 	return mentor
 
 
-func _admit_friendly(candidate: BattleAlly) -> void:
+func _admit_friendly(candidate: BattleAlly) -> bool:
 	# The sender of a solo attack cannot enlist anyone. An allied observer
 	# must see both people from their own tile, not borrow the HUD's fog mask.
 	var start := candidate.cell
 	if player_initiated or not _world.map.is_floor(start) or candidate.hp <= 0:
-		return
+		return false
 	var radius_squared := FRIENDLY_VIEW * FRIENDLY_VIEW
-	if (start - hero_cell).length_squared() > radius_squared or (start - leader.cell).length_squared() > radius_squared:
-		return
-	if not _world._visible_from(start, hero_cell) or not _world._visible_from(start, leader.cell):
-		return
+	if (start - hero_cell).length_squared() > radius_squared:
+		return false
+	var threat := FieldAggro.Target.new(leader.get_instance_id(), leader.cell, leader.profile.field_faction, leader)
+	if not _world._visible_from(start, hero_cell) or not FieldAggro.can_see(_world, start, 1, threat, FRIENDLY_VIEW):
+		return false
 	var occupied := _world.traversal_occupancy()
 	for gate: Vector2i in _world.map.portals:
 		occupied[gate] = true
 	occupied[_world.map.exit] = true
 	occupied[hero_cell] = true
-	for route: Array[Vector2i] in routes:
+	for i in range(routes.size()):
+		var route: Array[Vector2i] = routes[i]
 		if not route.is_empty():
-			occupied[route[-1]] = true
+			for tile in roster[i].occupied_cells(route[-1]):
+				occupied[tile] = true
 	for route: Array[Vector2i] in friendly_routes:
 		if not route.is_empty():
 			occupied[route[-1]] = true
 	occupied.erase(start)
 	var path: Array[Vector2i] = []
 	if not _friendly_approach(start, occupied, path):
-		return
+		return false
 	friendlies.append(candidate)
 	friendly_origins.append(start)
 	friendly_routes.append(path)
+	return true
 
 
 func _friendly_approach(start: Vector2i, occupied: Dictionary, path: Array[Vector2i]) -> bool:

@@ -49,6 +49,15 @@ static func can_contact(map: DungeonMap, origin: Vector2i, extent: int, target: 
 	return false
 
 
+static func can_see(world: WorldState, origin: Vector2i, extent: int, target: Target, sight: int) -> bool:
+	for aim in _target_tiles(target):
+		var source := aim.clamp(origin, origin + Vector2i.ONE * (extent - 1))
+		var delta := (aim - source).abs()
+		if aim != source and maxi(delta.x, delta.y) <= sight and world.map.is_floor(aim) and world._visible_from(source, aim):
+			return true
+	return false
+
+
 static func pick(world: WorldState, origin: Vector2i, faction: StringName, sight: int,
 		candidates: Array[Target], occupied: Dictionary, preferred := 0, extent := 1) -> Choice:
 	var sector := world.map
@@ -58,14 +67,7 @@ static func pick(world: WorldState, origin: Vector2i, faction: StringName, sight
 	for candidate in candidates:
 		if not hostile(sector.field_hostilities, faction, candidate.faction):
 			continue
-		var detected := false
-		for aim in _target_tiles(candidate):
-			var source := aim.clamp(origin, origin + Vector2i.ONE * (extent - 1))
-			var delta := (aim - source).abs()
-			if aim != source and maxi(delta.x, delta.y) <= sight and sector.is_floor(aim) and world._visible_from(source, aim):
-				detected = true
-				break
-		if detected:
+		if can_see(world, origin, extent, candidate, sight):
 			visible.append(candidate)
 	if visible.is_empty():
 		return null

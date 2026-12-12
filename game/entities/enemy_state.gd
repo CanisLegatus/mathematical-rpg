@@ -29,6 +29,7 @@ var crowd_variant := 1
 var home_bounds := Rect2i()
 var outpost_squad := 0
 var neutral := false
+var field_alarm := 0  # Brief pause in cover after civilian flight; transient.
 var outpost_pause := false
 var patrol_id := 0
 var patrol_leader := false

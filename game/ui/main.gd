@@ -78,6 +78,8 @@ var _feedback: String = ""
 var _preview_biome := -1
 var _path: Array[Vector2i] = []
 var _route_attack_target: EnemyState
+var _route_resident: EnemyState
+var _route_mentor := false
 var _route_active := false
 var _route_first := true
 var _segment_accelerates := false
@@ -1318,6 +1320,8 @@ func _cancel_route() -> void:
 	# tile, but never execute any more queued steps after an interruption.
 	_path.clear()
 	_route_attack_target = null
+	_route_resident = null
+	_route_mentor = false
 	_pending_manual = Vector2i.ZERO
 	_dungeon_view.mark_destination(ExplorationMap.INVALID)
 
@@ -1326,7 +1330,7 @@ func _refresh_walk_buttons() -> void:
 	var field_ready := _turns != null and _turns.phase == TurnSystem.Phase.PLAYER \
 		and not _stats_panel.visible and not _door_strike_pending and not _escape_animating
 	var expedition_ready := field_ready and _preview_biome < 0
-	var moving := _route_active or not _path.is_empty()
+	var moving := _route_active or not _path.is_empty() or _tracking_resident()
 	_stop_button.disabled = not field_ready or not moving
 	_wait_button.disabled = not expedition_ready or moving or _stop_pointer_held
 	_rest_button.disabled = not expedition_ready
@@ -1367,7 +1371,7 @@ func _restore_wait_after_stop() -> void:
 
 
 func _stop_walking() -> void:
-	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or (not _route_active and _path.is_empty()):
+	if _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or (not _route_active and _path.is_empty() and not _tracking_resident()):
 		return
 	_cancel_route()
 	if _route_active:
@@ -1421,13 +1425,13 @@ func _route_to(cell: Vector2i) -> void:
 		if not _turns.resident_context(cell).is_empty():
 			_show_resident_menu(cell)
 			return
-		for side: Vector2i in DungeonMap.DIRECTIONS:
-			var candidate := cell + side
-			if world.map.portals.has(candidate) or world.enemy_at(candidate) != null or candidate == world.map.mentor_cell:
-				continue
-			var approach := ExplorationMap.charted_route(world, candidate)
-			if not approach.is_empty() and (_path.is_empty() or approach.size() < _path.size()):
-				_path = approach
+		var mentor := cell == world.map.mentor_cell
+		_path = ExplorationMap.resident_route(world, cell, mentor)
+		if not _path.is_empty():
+			if mentor and not world.map.mentor_hostile:
+				_route_mentor = true
+			elif occupant != null and occupant.neutral:
+				_route_resident = occupant
 	elif door != null and not door.passable():
 		if (world.player.cell - cell).abs().x + (world.player.cell - cell).abs().y == 1:
 			return
@@ -1452,10 +1456,45 @@ func _route_to(cell: Vector2i) -> void:
 	_refresh_walk_buttons()
 
 
+func _tracking_resident() -> bool:
+	return _route_mentor or _route_resident != null
+
+
+func _refresh_resident_route() -> bool:
+	var world := _turns.world
+	var cell := ExplorationMap.INVALID
+	if _route_mentor and world.map.mentor_battle_hp != 0 and not world.map.mentor_hostile \
+			and not _mentor_in_npc_battle():
+		cell = world.map.mentor_cell
+	elif _route_resident != null and _route_resident.hp > 0 and _route_resident.neutral \
+			and world.enemies.has(_route_resident) \
+			and (world.map.npc_battle == null or not world.map.npc_battle.locks(_route_resident)):
+		cell = _route_resident.cell
+	if cell == ExplorationMap.INVALID or not _route_can_see(world, cell):
+		_cancel_route()
+		_show_toast("Путник потерял собеседника из виду.")
+		return false
+	if not _turns.resident_context(cell).is_empty():
+		_show_resident_menu(cell)
+		return false
+	_path = ExplorationMap.resident_route(world, cell, _route_mentor)
+	if _path.is_empty():
+		_cancel_route()
+		_show_toast("Не получается подойти к собеседнику.")
+		return false
+	_dungeon_view.mark_destination(_path.back())
+	return true
+
+
 func _step_route() -> void:
 	if _route_active or _dungeon_view.hero_is_tweening():
 		return
-	if _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER or _path.is_empty():
+	if _object_view.object != null or _turns == null or _turns.phase != TurnSystem.Phase.PLAYER:
+		_cancel_route()
+		return
+	if _tracking_resident() and not _refresh_resident_route():
+		return
+	if _path.is_empty():
 		_cancel_route()
 		return
 	var world := _turns.world
@@ -1471,7 +1510,8 @@ func _step_route() -> void:
 	if not map.can_step(world.player.cell, target, world.traversal_occupancy(), true):
 		_cancel_route()
 		return
-	var before := _route_visible_enemies(world) if not _path.is_empty() else {}
+	var watch_for_ambush := not _path.is_empty() or _tracking_resident()
+	var before := _route_visible_enemies(world) if watch_for_ambush else {}
 	_segment_start = _dungeon_view.hero_visual_position()
 	_segment_accelerates = _route_first
 	_route_first = false
@@ -1485,7 +1525,7 @@ func _step_route() -> void:
 		return
 	if _turns.phase != TurnSystem.Phase.PLAYER:
 		_cancel_route()
-	elif not _path.is_empty():
+	elif watch_for_ambush:
 		for threat: Variant in _route_visible_enemies(world, true):
 			if not before.has(threat):
 				_cancel_route()
@@ -1545,7 +1585,7 @@ func _advance_route(delta: float) -> void:
 		if not _route_active:
 			if _dungeon_view.hero_is_tweening():
 				return
-			if _path.is_empty():
+			if _path.is_empty() and not _tracking_resident():
 				if _pending_manual != Vector2i.ZERO:
 					var direction := _pending_manual
 					_pending_manual = Vector2i.ZERO

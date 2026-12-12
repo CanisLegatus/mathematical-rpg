@@ -23,6 +23,7 @@ var leader_old_cells: Dictionary[int, Vector2i] = {}
 var pack_sight: Dictionary[int, Vector2i] = {}
 var budgets: Dictionary[EnemyState, int] = {}
 var _budgeted := false
+var watch_contact: Dictionary = {}
 var npc_contacts: Array[EnemyState] = []
 var resident_ambush := false
 var resident_already_acted := false
@@ -40,7 +41,7 @@ static func enabled(state: WorldState) -> bool:
 func _init(state: WorldState) -> void:
 	world = state
 	world.map.patrol_turns += 1
-	OutpostPopulation.advance(world)
+	watch_contact = OutpostPopulation.advance(world)
 	# Hand-built test and showcase maps can have encounters but never
 	# receive a production population. An old save seeds once on first use.
 	if not RoomDungeon.topology(world.map).is_empty():

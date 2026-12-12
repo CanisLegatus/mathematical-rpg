@@ -123,15 +123,15 @@ func _test_procedural_approach() -> void:
 		"An adjacent hero is still prioritized over the mentor")
 
 func _test_generated_seed() -> void:
-	var world := WorldState.new(59, RULES, SETTINGS, REGULAR, ELITE, true, true)
+	var world := WorldState.new(30, RULES, SETTINGS, REGULAR, ELITE, true, true)
 	var turns := TurnSystem.new(world, MATH, true, true)
 	var post := world.map.mentor_cell
 	for i in range(3):
 		turns.wait_turn(i+1)
 	var match_ := world.map.npc_battle
 	_check(match_ != null and match_.is_active() and world.visible_cells().has(world.map.mentor_cell)
-		and world.map.mentor_cell != post and world.player.cell == Vector2i(13, 14),
-		"Generated expedition seed 59 has a visible natural battle after the resident moves into contact")
+		and world.map.mentor_cell != post and world.player.cell == Vector2i(40, 90),
+		"Generated expedition seed 30 has a visible natural battle after the resident moves into contact")
 	if match_ == null:
 		return
 	_check(not turns.npc_help_offer().is_empty() and match_.allies[0].hp < match_.allies[0].max_hp
@@ -399,21 +399,21 @@ func _test_blocked_reinforcements() -> void:
 		"A shut door blocks reinforcement of either side; actors aren't teleported through it")
 
 func _test_generated_reinforcement() -> void:
-	var world := WorldState.new(85, RULES, SETTINGS, REGULAR, ELITE, true, true)
+	var world := WorldState.new(32, RULES, SETTINGS, REGULAR, ELITE, true, true)
 	var turns := TurnSystem.new(world, MATH, true, true)
-	for i in range(4):
+	for i in range(5):
 		turns.wait_turn(i+1)
 	var match_ := world.map.npc_battle
 	# Population and pursuit alter exactly which wandering actors arrive in a
 	# given seed. Explicit earlier fixtures assert two-sided recruitment.
 	_check(match_ != null and match_.is_active() and match_.side_relations[0] == NpcBattle.Relation.ALLIED
-		and world.visible_cells().has(world.map.mentor_cell), "Seed 85 shows a generated clash involving the mentor")
+		and world.visible_cells().has(world.map.mentor_cell), "Seed 32 shows a generated clash involving the mentor")
 	if match_ == null:
 		return
 	var elapsed := match_.elapsed_turns
 	var living_foes := match_.living_foes()
 	var mentor_hp := match_.living_friends()[0].hp
-	_check(turns.accept_npc_help(5, match_) and turns.skeleton_duel != null and turns.skeleton_duel.opponents == living_foes
+	_check(turns.accept_npc_help(6, match_) and turns.skeleton_duel != null and turns.skeleton_duel.opponents == living_foes
 		and match_.elapsed_turns == elapsed and turns.skeleton_duel.friendly_actors[0].hp == mentor_hp
 		and mentor_hp < turns.skeleton_duel.friendly_actors[0].max_hp,
 		"Answering a generated call retains the living roster and actual battle damage without a bonus exchange")

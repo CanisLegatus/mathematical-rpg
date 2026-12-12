@@ -55,13 +55,13 @@ func _run() -> void:
 		quit(1)
 		return
 	_game._route_to(cell)
-	await _until(func() -> bool: return _world.near_mentor() and not _game._route_active)
-	_check(_world.near_mentor() and _game._professor_button.is_visible_in_tree(), "A tap routes next to the mentor")
+	await _until(func() -> bool: return _game._resident_menu.visible and not _game._route_active)
+	_check(_world.near_mentor() and _game._resident_menu.visible, "One tap routes next to the mentor and opens his menu")
 	await _save_frame("01-vstrecha.png")
 	var before_cell := _world.player.cell
 	var before_hp := _world.player.hp
 	var before_turn: int = _game._turns.turn_count
-	_game._professor_button.pressed.emit()
+	_game._resident_action(&"talk")
 	_check(_game._professor_dialogue.visible and not _game._game.visible and not _game._dungeon_view._input_enabled,
 		"Talk opens the actual dialogue and suspends the dungeon")
 	_game._professor_dialogue._choices.get_child(1).pressed.emit()

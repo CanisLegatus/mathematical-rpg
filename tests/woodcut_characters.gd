@@ -35,10 +35,10 @@ func _run() -> void:
 		"The classic map has the selected shield sprite")
 	game._route_to(world.map.mentor_cell)
 	for step in range(90):
-		if world.near_mentor() and not game._route_active:
+		if game._resident_menu.visible and not game._route_active:
 			break
 		await create_timer(0.03).timeout
-	game._professor_button.pressed.emit()
+	game._resident_action(&"talk")
 	var portrait := game._professor_dialogue.get_child(0) as TextureRect
 	_check(game._professor_dialogue.visible and portrait.texture.resource_path.contains("/woodcut/professor/"),
 		"Existing dialogue opens the engraved portrait")

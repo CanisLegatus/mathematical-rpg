@@ -96,37 +96,77 @@ static func charted_route(world: WorldState, target: Vector2i) -> Array[Vector2i
 	return path(world.map, world.player.cell, target, spotted, true, world.map.portals, world.explored_cells())
 
 
+# Find a legal interaction tile, not the resident's occupied tile. Only
+# currently visible actors are considered for planning; movement still checks
+# the authoritative blockers before each committed step.
+static func resident_route(world: WorldState, target: Vector2i, mentor: bool) -> Array[Vector2i]:
+	var sector := world.map
+	var visible := world.visible_cells()
+	var occupied := {target: true}
+	for enemy in world.enemies:
+		if enemy.hp <= 0:
+			continue
+		for tile in enemy.occupied_cells():
+			if world.global_map == null or visible.has(tile):
+				occupied[tile] = true
+	if sector.is_floor(sector.mentor_cell):
+		occupied[sector.mentor_cell] = true
+	var gates := {sector.exit: true}
+	for gate: Vector2i in sector.portals:
+		gates[gate] = true
+	var knowledge: Variant = world.explored_cells() if world.global_map != null else null
+	var directions := DungeonMap.DIRECTIONS if mentor else DungeonMap.MOVE_DIRECTIONS
+	var goals := {}
+	for side: Vector2i in directions:
+		var candidate := target + side
+		if occupied.has(candidate) or gates.has(candidate) or not sector.can_step(candidate, target, occupied, true):
+			continue
+		goals[candidate] = true
+	return _path_to_any(sector, world.player.cell, goals, occupied, false, gates, knowledge)
+
+
 # Each permitted step consumes one turn, diagonal or cardinal. Stable
 # direction order breaks ties; either type can be selected in a shortest route.
 static func path(map: DungeonMap, start: Vector2i, target: Vector2i, occupied: Dictionary = {},
 		allow_occupied_goal := false, forbidden_intermediate: Dictionary = {}, knowledge: Variant = null) -> Array[Vector2i]:
+	if not map.is_floor(target):
+		return []
+	return _path_to_any(map, start, {target: true}, occupied, allow_occupied_goal, forbidden_intermediate, knowledge)
+
+
+static func _path_to_any(map: DungeonMap, start: Vector2i, goals: Dictionary, occupied: Dictionary,
+		allow_occupied_goal: bool, forbidden_intermediate: Dictionary, knowledge: Variant) -> Array[Vector2i]:
 	var result: Array[Vector2i] = []
-	if target == start or not map.is_floor(target):
+	if goals.is_empty() or goals.has(start):
 		return result
 	var parent: Dictionary = {start: INVALID}
 	var queue: Array[Vector2i] = [start]
 	var cursor := 0
-	while cursor < queue.size() and not parent.has(target):
+	while cursor < queue.size():
 		var cell := queue[cursor]
 		cursor += 1
 		for dir in DungeonMap.MOVE_DIRECTIONS:
 			var next := cell + dir
+			if parent.has(next):
+				continue
 			if knowledge != null:
 				if not knowledge.has(next):
 					continue
 				if dir.x != 0 and dir.y != 0 and (not knowledge.has(cell + Vector2i(dir.x, 0))
 						or not knowledge.has(cell + Vector2i(0, dir.y))):
 					continue
-			if next != target and forbidden_intermediate.has(next):
+			var goal := goals.has(next)
+			if not goal and forbidden_intermediate.has(next):
 				continue
-			if not parent.has(next) and map.can_step(cell, next, occupied, allow_occupied_goal and next == target):
-				parent[next] = cell
-				queue.append(next)
-	if not parent.has(target):
-		return result
-	var cell := target
-	while cell != start:
-		result.append(cell)
-		cell = parent[cell]
-	result.reverse()
+			if not map.can_step(cell, next, occupied, allow_occupied_goal and goal):
+				continue
+			parent[next] = cell
+			if goal:
+				var step := next
+				while step != start:
+					result.append(step)
+					step = parent[step]
+				result.reverse()
+				return result
+			queue.append(next)
 	return result

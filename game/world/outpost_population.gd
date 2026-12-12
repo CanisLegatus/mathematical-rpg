@@ -192,49 +192,188 @@ static func _turn_hostile(map: DungeonMap, actor: EnemyState) -> void:
 		map.field_hostilities[FieldAggro.EXPLORERS].append(faction)
 
 
-static func advance(world: WorldState) -> void:
+const WATCH_SIGHT := WorldState.FOG_RADIUS
+const FLEE_LOOKAHEAD := 6
+
+
+static func is_watch(actor: EnemyState) -> bool:
+	return actor.outpost_role in WATCH
+
+
+static func hostile_to(world: WorldState, actor: EnemyState, foe: EnemyState) -> bool:
+	var relations := world.map.field_hostilities
+	return FieldAggro.hostile(relations, actor.profile.field_faction, foe.profile.field_faction)
+
+
+static func advance(world: WorldState) -> Dictionary:
 	var map := world.map
 	if not map.outpost_populated:
-		return
+		return {}
 	var occupied := world.traversal_occupancy()
 	occupied[world.player.cell] = true
+	var candidates: Array[FieldAggro.Target] = []
 	var captain: EnemyState
+	var clash := map.npc_battle
 	for actor in world.enemies:
-		if not actor.neutral or actor.hp <= 0 or (map.npc_battle != null and map.npc_battle.locks(actor)):
+		if actor.hp <= 0:
 			continue
-		if actor.outpost_role == "captain":
+		if actor.neutral and actor.outpost_role == "captain":
 			captain = actor
+		elif not actor.neutral:
+			candidates.append(FieldAggro.Target.new(actor.get_instance_id(), actor.cell, actor.profile.field_faction, actor))
+	var contact := {}
+	for actor in world.enemies:
+		if not actor.neutral or actor.hp <= 0 or actor.outpost_role.is_empty() or (clash != null and clash.locks(actor)):
+			continue
 		var budget := actor.take_field_steps()
 		if actor.outpost_pause:
 			actor.outpost_pause = false
 			continue
-		var rng := RandomNumberGenerator.new()
-		rng.seed = hash([world.seed_value, map.patrol_turns, actor.outpost_squad, actor.cell])
-		for step in budget:
-			if rng.randf() < (0.25 if actor.outpost_role in WATCH else 0.52):
+		if is_watch(actor):
+			if _advance_watch(world, actor, candidates, occupied, budget, contact):
 				continue
-			var best := actor.cell
-			var top := -INF
-			for delta in DungeonMap.DIRECTIONS:
-				var dest := actor.cell + delta
-				if occupied.has(dest) or not map.is_floor(dest) or map.portals.has(dest) or map.medkits.has(dest) \
-						or map.doors.has(dest) or map.mentor_home_floor.has(dest) or dest == map.start:
+		else:
+			var threats: Array[FieldAggro.Target] = []
+			for candidate in candidates:
+				var foe: EnemyState = candidate.body
+				if (hostile_to(world, actor, foe) or hostile_to(world, foe, actor)) \
+				and FieldAggro.can_see(world, actor.cell, 1, candidate, WATCH_SIGHT):
+					threats.append(candidate)
+			if not threats.is_empty():
+				actor.field_alarm = 3
+				for _step in budget:
+					var escape := _escape_step(world, actor, threats, occupied)
+					if escape == actor.cell:
+						break
+					_move_actor(actor, escape, occupied)
+				continue
+			if actor.field_alarm > 0:
+				actor.field_alarm -= 1
+				continue
+		_idle(world, actor, captain, occupied, budget)
+	return contact
+
+
+static func _advance_watch(world: WorldState, actor: EnemyState, candidates: Array[FieldAggro.Target],
+		occupied: Dictionary, budget: int, contact: Dictionary) -> bool:
+	var eligible: Array[FieldAggro.Target] = []
+	var clash := world.map.npc_battle
+	for candidate in candidates:
+		var foe: EnemyState = candidate.body
+		if clash != null and (clash.locks(foe) or (world.map.npc_battle_cooldown > 0 \
+				and clash.field_allies.values().has(actor) and clash.opponents.has(foe))):
+			continue
+		eligible.append(candidate)
+	for step in range(budget + 1):
+		var choice := FieldAggro.pick(world, actor.cell, actor.profile.field_faction, WATCH_SIGHT,
+			eligible, occupied, actor.field_focus)
+		if choice == null:
+			actor.field_focus = 0
+			return step > 0
+		actor.field_focus = choice.target.id
+		if choice.distance == 0:
+			var foe: EnemyState = choice.target.body
+			# Keep a direct ambush on the hero discoverable: this watchman will
+			# instead be recruited into that very encounter from the map.
+			var attacks_hero := FieldAggro.hostile(world.map.field_hostilities, foe.profile.field_faction, FieldAggro.EXPLORERS) \
+				and EnemyFieldGeometry.contact_direction(world.map, foe.cell, foe.field_footprint(), world.player.cell, occupied) != Vector2i.ZERO
+			if contact.is_empty() and not attacks_hero and (clash == null or not clash.is_active()):
+				contact["guard"] = actor
+				contact["foe"] = foe
+			return true
+		if step < budget:
+			_move_actor(actor, choice.step, occupied)
+	return true
+
+
+static func _escape_step(world: WorldState, actor: EnemyState, threats: Array[FieldAggro.Target],
+		occupied: Dictionary) -> Vector2i:
+	var map := world.map
+	var origin := actor.cell
+	var queue: Array[Vector2i] = [origin]
+	var depth: Dictionary[Vector2i, int] = {origin: 0}
+	var first: Dictionary[Vector2i, Vector2i] = {origin: origin}
+	var danger := {}
+	for threat in threats:
+		var foe: EnemyState = threat.body
+		for cell in foe.occupied_cells():
+			danger[cell] = true
+	var closest := func(tile: Vector2i) -> int:
+		var nearest := 999
+		for cell: Vector2i in danger:
+			var delta := (tile - cell).abs()
+			nearest = mini(nearest, maxi(delta.x, delta.y))
+		return nearest
+	var initial := closest.call(origin) as int
+	var head := 0
+	var best := origin
+	var best_score := -INF
+	while head < queue.size():
+		var tile := queue[head]
+		head += 1
+		var steps := depth[tile]
+		var distance := closest.call(tile) as int
+		# Prefer a reachable corner over standing exposed. Break horizon ties
+		# with usable distance, and don't run through a creature to reach it.
+		var covered := distance > 1
+		for cell: Vector2i in danger:
+			if world._visible_from(cell, tile):
+				covered = false
+				break
+		var score := 100.0 - 4.0 * steps + mini(distance, 8) if covered \
+				else 4.0 * mini(distance, 9) - 0.6 * steps
+		if tile != origin and (closest.call(first[tile]) as int) < initial:
+			score -= 35.0
+		if score > best_score:
+			best = tile
+			best_score = score
+		if steps >= FLEE_LOOKAHEAD:
+			continue
+		for delta in DungeonMap.MOVE_DIRECTIONS:
+			var next := tile + delta
+			if depth.has(next) or map.portals.has(next) or next == map.exit \
+				or (actor.is_shopkeeper() and not actor.home_bounds.has_point(next)) \
+				or not map.can_step(tile, next, occupied):
+				continue
+			depth[next] = steps + 1
+			first[next] = next if steps == 0 else first[tile]
+			queue.append(next)
+	return first[best]
+
+
+static func _move_actor(actor: EnemyState, tile: Vector2i, occupied: Dictionary) -> void:
+	occupied.erase(actor.cell)
+	occupied[tile] = true
+	actor.patrol_heading = tile - actor.cell
+	actor.move_on_field(tile)
+
+
+static func _idle(world: WorldState, actor: EnemyState, captain: EnemyState, occupied: Dictionary, budget: int) -> void:
+	var map := world.map
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([world.seed_value, map.patrol_turns, actor.outpost_squad, actor.cell])
+	for _step in budget:
+		if rng.randf() < (0.25 if is_watch(actor) else 0.52):
+			continue
+		var best := actor.cell
+		var top := -INF
+		for delta in DungeonMap.DIRECTIONS:
+			var dest := actor.cell + delta
+			if occupied.has(dest) or not map.is_floor(dest) or map.portals.has(dest) or map.medkits.has(dest) \
+				or map.doors.has(dest) or map.mentor_home_floor.has(dest) or dest == map.start:
+				continue
+			if actor.is_shopkeeper():
+				if not actor.home_bounds.has_point(dest):
 					continue
-				if actor.is_shopkeeper():
-					if not actor.home_bounds.has_point(dest):
-						continue
-				elif not map.room_index_at.has(dest) or not _open(map, dest):
-					continue
-				var score := rng.randf()
-				if delta == actor.patrol_heading:
-					score += 0.6
-				if actor.outpost_role == "guard" and captain != null:
-					score -= maxf(0, dest.distance_to(captain.cell) - 1.5)
-				if score > top:
-					top = score
-					best = dest
-			if best != actor.cell:
-				occupied.erase(actor.cell)
-				occupied[best] = true
-				actor.patrol_heading = best - actor.cell
-				actor.move_on_field(best)
+			elif not map.room_index_at.has(dest) or not _open(map, dest):
+				continue
+			var score := rng.randf()
+			if delta == actor.patrol_heading:
+				score += 0.6
+			if actor.outpost_role == "guard" and captain != null:
+				score -= maxf(0, dest.distance_to(captain.cell) - 1.5)
+			if score > top:
+				top = score
+				best = dest
+		if best != actor.cell:
+			_move_actor(actor, best, occupied)
