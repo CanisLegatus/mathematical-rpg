@@ -579,7 +579,7 @@ func _stack_members(stack: int, living_only := true) -> Array[int]:
 
 
 func _stack_anchor(stack: int) -> float:
-	return lerpf(0.49 if not _friendly_hp.is_empty() else 0.45, 0.82, float(stack) / float(maxi(1, _stack_count() - 1)))
+	return lerpf(0.52 if not _friendly_hp.is_empty() else 0.45, 0.83, float(stack) / float(maxi(1, _stack_count() - 1)))
 
 
 func _crowd_home(slot: int, fanned: bool) -> Vector2:
@@ -865,21 +865,25 @@ func _layout_stage() -> void:
 	_professor.pivot_offset = Vector2(_professor.size.x * 0.5, _professor.size.y * 0.9)
 	_shadow_home = Vector2(player_x, floor_y)
 	_player_shadow.position = _shadow_home
-	_layout_friendlies(figure_height)
+	var crowded := _friendly_hp.size() > 2 or _is_massive()
+	var fighter_height := minf(minf(figure_height * 0.94, opponent_scale_reference * 0.91),
+		w * (0.25 if crowded else 0.32))
+	_layout_friendlies(fighter_height)
 	var target := _hero_contact()
-	var skeleton_height := minf(figure_height * 0.94, opponent_scale_reference * 0.90)
-	var skeleton_size := Vector2(minf(w * 0.235, skeleton_height * 0.68), skeleton_height)
-	var opponent_columns := [0.48, 0.66, 0.835] if not _friendly_hp.is_empty() else [0.41, 0.63, 0.835]
+	var opponent_columns := [0.53, 0.69, 0.85] if not _friendly_hp.is_empty() else [0.41, 0.63, 0.835]
 	_professor.book_advance = maxf(0.0, professor_x - target.x - 247.0 * _professor.pose_unit())
 	for slot in range(_rigs.size()):
 		var rig := _rigs[slot]
-		match _foe_kind(slot):
-			EnemyProfile.Kind.RAT:
-				rig.size = Vector2(minf(w * 0.195, skeleton_height * 0.86), skeleton_height * 0.51)
-			EnemyProfile.Kind.DROWNED:
-				rig.size = Vector2(minf(w * 0.34, skeleton_height * 1.17), skeleton_height * (1.42 if group else 1.58))
-			_:
-				rig.size = skeleton_size
+		if rig.neutral_art != null:
+			rig.size = _humanoid_size(fighter_height, rig.neutral_art)
+		else:
+			match _foe_kind(slot):
+				EnemyProfile.Kind.RAT:
+					rig.size = Vector2(minf(w * 0.195, fighter_height * 0.86), fighter_height * 0.51)
+				EnemyProfile.Kind.DROWNED:
+					rig.size = Vector2(minf(w * 0.34, fighter_height * 1.17), fighter_height * 1.54)
+				_:
+					rig.size = Vector2(fighter_height * 0.66, fighter_height * 0.94)
 		var active_mass_slot := _is_massive() and slot < _slot_hp.size()
 		var anchor: float = w * opponent_columns[mini(slot, 2)] if group else (w * 0.755 if _foe_kind(slot) == EnemyProfile.Kind.DROWNED else professor_x)
 		var row_shift: float = h * [0.015, -0.10, -0.016][mini(slot, 2)] if group else 0.0
@@ -890,6 +894,14 @@ func _layout_stage() -> void:
 		rig.position = _crowd_home(slot, true) if active_mass_slot else _rig_homes[slot]
 		rig.pivot_offset = Vector2(rig.size.x * 0.57, rig.size.y * 0.965)
 		rig.book_advance = maxf(0.0, anchor - target.x - 36.0)
+
+
+func _humanoid_size(baseline: float, art: Texture2D) -> Vector2:
+	# A character's build is tied to their artwork, not their battle side.
+	var role := art.resource_path.get_base_dir().get_file() if art != null else "mentor"
+	var stature := float({"captain": 1.12, "mason": 1.04, "baker": 0.95,
+		"courier": 0.98, "haberdashery": 0.93, "mentor": 1.0}.get(role, 1.0))
+	return Vector2(0.68, 1.0) * baseline * stature
 
 
 func _friendly_depth(index: int) -> int:
@@ -918,7 +930,7 @@ func _layout_friendlies(figure_height: float) -> void:
 		var present := 0
 		for i in range(cohort, _friendly_hp.size(), cohorts):
 			var rig := _friendly_rigs[i]
-			var home := AllyFormation.home(_stage.size, figure_height, cohort, revealed.find(i) == 1, _friendly_hp.size() == 1)
+			var home := AllyFormation.home(_stage.size, _humanoid_size(figure_height, rig.neutral_art), cohort, revealed.find(i) == 1)
 			rig.size = home.size
 			rig.pivot_offset = Vector2(home.size.x * 0.5, home.size.y * 0.9)
 			_friendly_homes[i] = home.position
@@ -930,7 +942,7 @@ func _layout_friendlies(figure_height: float) -> void:
 			meter.position = Vector2(home.get_center().x - meter.size.x * 0.5, home.end.y - 2.0)
 			present += int(_friendly_hp[i] > 0)
 		if present > revealed.size():
-			var base := AllyFormation.home(_stage.size, figure_height, cohort, false, false)
+			var base := AllyFormation.home(_stage.size, _humanoid_size(figure_height, _friendly_rigs[revealed[0]].neutral_art), cohort, false)
 			var chip := _friendly_cohort_tags[cohort]
 			chip.text = "×%d" % present
 			chip.reset_size()
@@ -2290,15 +2302,19 @@ func _friendly_hit(index: int, entry: Dictionary, direction := Vector2.LEFT) -> 
 	if damage <= 0:
 		var blocked: bool = entry.get("outcome") == "block"
 		rig.play(&"guard" if blocked else &"dodge")
-		if blocked:
-			_accent(point, Vector2.LEFT, &"block", 0.85)
+		if blocked and entry.get("kind", "") != "captain_sweep":
+			_accent(point, direction, &"block", 0.85)
 		return
 	var home := _friendly_homes[index]
 	if charged:
 		_human_impact(rig, rig.position, rig.pose_origin(), direction, not down)
 		return
 	var push := direction * 12.0
-	_accent(point, direction, &"blade", 0.80)
+	var kind := str(entry.get("kind", ""))
+	var effect := &"blade" if kind == "sword" else (&"steel_bash" if kind in ["shield_bash", "ram"] else &"palm")
+	# Captain already emitted the per-target cue on the swing itself.
+	if kind != "captain_sweep":
+		_accent(point, direction, &"block" if entry.get("outcome", "") == "block" else effect, 0.80)
 	_focus(point, 0.23)
 	_kick(direction, 0.50)
 	rig.play(&"down" if down else &"hurt")

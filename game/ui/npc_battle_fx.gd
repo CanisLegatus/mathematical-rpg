@@ -11,7 +11,7 @@ const MAX_TICK_HITS := 4
 const GOLD := Color("#dab278")
 const EDGE := Color("#18131d")
 const BLUE := Color("#4eafff")
-const STEEL_IMPACT: AudioStream = preload("res://assets/sfx/professor-blade.wav")
+const STEEL_IMPACT: AudioStream = preload("res://assets/sfx/impact-steel.wav")
 const FORCE_IMPACT: AudioStream = preload("res://assets/sfx/professor-force.wav")
 
 var markers: Array[Vector2] = []
