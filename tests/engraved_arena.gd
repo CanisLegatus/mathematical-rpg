@@ -39,9 +39,15 @@ func _run() -> void:
 		extras.append(EnemyState.new(skel, Vector2i(5 + i, 5), 1, false, BALANCE))
 	var guard := OutpostCombat.as_ally(EnemyState.new(OutpostCombat.profile_for("guard"), Vector2i(3, 5), 1, false, BALANCE))
 	guard.hp = 12
+	guard.speed = 136
 	var scholar := OutpostCombat.as_ally(EnemyState.new(OutpostCombat.profile_for("merchant_magic"), Vector2i(3, 6), 1, false, BALANCE))
 	var allies: Array[BattleAlly] = [guard, scholar]
-	var duel := ShieldSkeletonDuel.new(player, EnemyState.new(skel, Vector2i(4, 5), 1, false, BALANCE), 517, 1, 2, 1, extras, allies)
+	scholar.speed = 118
+	var first := EnemyState.new(skel, Vector2i(4, 5), 1, false, BALANCE)
+	first.speed = 128
+	extras[0].speed = 109
+	extras[1].speed = 96
+	var duel := ShieldSkeletonDuel.new(player, first, 517, 1, 2, 1, extras, allies)
 	duel.round_number = 3
 	duel.begin_initiative(&"player")
 	arena.present(duel, ProfessorArena.SkeletonBackdrop.HALL)
@@ -62,6 +68,22 @@ func _run() -> void:
 	await process_frame
 	_check(arena._stage.size.is_equal_approx(stage_size), "Tab change keeps the arena at one stable size (%s → %s)" % [str(stage_size), str(arena._stage.size)])
 	_check(arena._engraved._cards.get_child_count() == 3, "All healing tiers are visible")
+	_check(arena._round.text == "03" and arena._turn_rail._cards[0].custom_minimum_size.y > arena._turn_rail._cards[1].custom_minimum_size.y,
+		"Round plate and initiative emphasis use live data")
+	_check(arena._engraved._confirm.get_theme_font_size("font_size") >= 20, "Selected spell has a display-size cast caption")
+	_check(not arena._engraved._dial._active, "No countdown shown while selecting")
+	for card_row: Button in arena._engraved._cards.get_children():
+		var card_title := card_row.get_child(0).get_child(1).get_child(0) as Label
+		var text_width := EngravedArenaStyle.SERIF.get_string_size(card_title.text, HORIZONTAL_ALIGNMENT_LEFT, -1,
+			card_title.get_theme_font_size("font_size")).x
+		_check(text_width <= card_title.size.x + 1, "Spell name fits without ellipsis")
+	arena._engraved._list.pressed.emit()
+	_check(arena._roster.visible and arena._roster.get_item_index(100) >= 0, "Inventory remains reachable through the visible List control")
+	var bag_requests := [0]
+	arena.combat_inventory_requested.connect(func() -> void: bag_requests[0] += 1)
+	arena._roster.id_pressed.emit(100)
+	arena._roster.hide()
+	_check(bag_requests[0] == 1 and arena._deadline_ms == -1, "Roster routes the inventory signal without altering turn state")
 	await _capture("magic")
 	if OS.get_cmdline_user_args().has("--capture"):
 		await create_timer(0.7).timeout
@@ -70,6 +92,7 @@ func _run() -> void:
 	_check(duel._spell_target == BattleInitiative.friendly_slot(0), "Chosen guard reached actual combat model")
 	await process_frame
 	await process_frame
+	_check(arena._engraved._dial._active, "Clock starts only for the actual problem")
 	await _capture("question")
 	if OS.get_cmdline_user_args().has("--capture"):
 		await create_timer(0.7).timeout
@@ -88,6 +111,8 @@ func _run() -> void:
 		root.size = dimensions
 		await process_frame
 		await process_frame
+		_check(arena._engraved._confirm.get_global_rect().end.x <= dimensions.x + 1,
+			"Cast tap target stays inside the viewport")
 		_check(arena._actions_panel.get_global_rect().end.y <= dimensions.y + 1
 			and arena._stage.get_global_rect().end.x <= dimensions.x + 1, "Control and stage fit %s (%s %s)" % [str(dimensions), str(arena._actions_panel.get_global_rect()), str(arena._stage.get_global_rect())])
 	arena.queue_free()

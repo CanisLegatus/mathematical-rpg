@@ -59,3 +59,29 @@ static func picture(id: String, ink_size: int) -> TextureRect:
 	result.custom_minimum_size = Vector2.ONE * ink_size
 	result.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return result
+
+# HUD-only art; the original stage border remains on frame().
+static func skin(kind: String, pad := 7) -> StyleBoxTexture:
+	var style := StyleBoxTexture.new()
+	style.texture = load("res://assets/ui/arena/concept/frame_%s.webp" % kind) as Texture2D
+	for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
+		style.set_texture_margin(side, 11)
+		style.set_content_margin(side, pad)
+	return style
+
+static func hud_button(target: Button, active := false, main := false, px := 19) -> void:
+	button(target, active, main, px)
+	target.add_theme_stylebox_override("normal", skin("cast" if main else ("chosen" if active else "button"), 5))
+	target.add_theme_stylebox_override("hover", skin("cast" if main else "chosen", 5))
+	target.add_theme_stylebox_override("pressed", skin("chosen", 5))
+	target.add_theme_stylebox_override("disabled", skin("muted", 5))
+
+static func concept_picture(id: String, dimensions: Vector2) -> TextureRect:
+	var result := TextureRect.new()
+	var path := "res://assets/ui/arena/concept/%s.webp" % id
+	result.texture = load(path) as Texture2D if ResourceLoader.exists(path) else icon(id)
+	result.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	result.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	result.custom_minimum_size = dimensions
+	result.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return result

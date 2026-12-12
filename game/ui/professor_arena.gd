@@ -191,12 +191,19 @@ func _ready() -> void:
 	_turn_rail.size_flags_horizontal = SIZE_EXPAND_FILL
 	heading.add_child(_turn_rail)
 	var round_frame := PanelContainer.new()
-	round_frame.add_theme_stylebox_override("panel", Engraving.frame("panel", 6))
+	round_frame.add_theme_stylebox_override("panel", Engraving.skin("button", 5))
+	round_frame.custom_minimum_size = Vector2(76, 52)
+	round_frame.size_flags_vertical = SIZE_SHRINK_CENTER
 	heading.add_child(round_frame)
-	_round = Engraving.label("РАУНД\n01", 15)
+	var round_lines := DungeonStyle.column(-4)
+	round_frame.add_child(round_lines)
+	var round_title := Engraving.label("РАУНД", 12, Engraving.GOLD)
+	round_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	round_lines.add_child(round_title)
+	_round = Engraving.label("01", 25, Engraving.GOLD)
 	_round.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_round.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	round_frame.add_child(_round)
+	round_lines.add_child(_round)
 	_combat_backpack = _button("", GOLD)
 	_combat_backpack.name = "CombatBackpack"
 	_combat_backpack.custom_minimum_size.x = 48
@@ -207,13 +214,13 @@ func _ready() -> void:
 	_combat_backpack.tooltip_text = "Боевой рюкзак (I)"
 	_combat_backpack.focus_mode = Control.FOCUS_NONE
 	_combat_backpack.pressed.connect(func() -> void: combat_inventory_requested.emit())
-	heading.add_child(_combat_backpack)
 	_combat_backpack.hide()
 
 	var fighters := HBoxContainer.new()
 	fighters.add_theme_constant_override("separation", 7)
 	_root.add_child(fighters)
 	fighters.hide()
+	fighters.add_child(_combat_backpack)
 	_left = _fighter(fighters, "Путник", Color("#7db7bc"))
 	_right = _fighter(fighters, "Профессор Жульбэн", Color("#d48466"))
 	_friendly_strip = HFlowContainer.new()
@@ -261,7 +268,10 @@ func _ready() -> void:
 	_build_stage()
 
 	_actions_panel = PanelContainer.new()
-	_actions_panel.add_theme_stylebox_override("panel", Engraving.frame("panel", 3))
+	var clear := StyleBoxEmpty.new()
+	for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
+		clear.set_content_margin(side, 0)
+	_actions_panel.add_theme_stylebox_override("panel", clear)
 	_actions_panel.size_flags_horizontal = SIZE_EXPAND_FILL
 	_engraved = EngravedCombatHUD.new()
 	_resources = _engraved.create_resources()
@@ -862,7 +872,7 @@ func _responsive(body: HBoxContainer, stage_panel: PanelContainer) -> void:
 		_actions_panel.reparent(_root, false)
 		_actions_panel.custom_minimum_size.x = 0.0
 		_actions_panel.size_flags_horizontal = SIZE_EXPAND_FILL
-	_engraved.compact(landscape or size.y < 760.0)
+	_engraved.compact(landscape, size.x, size.y)
 	_turn_rail._fit()
 
 
@@ -1424,12 +1434,12 @@ func _update() -> void:
 	if not _playing:
 		_sync_turn_horizon()
 		_refresh_friendly_badges()
-		_round.text = "РАУНД\n%02d" % _duel.round_number
+		_round.text = "%02d" % _duel.round_number
 		_set_stance(_duel.player_guarding, _duel.professor_guarding, _duel.professor_charged)
 		_sync_meters()
 		_result.text = _upper_result
 	_action_grid.visible = not composing and not ended
-	# Reserve the header space during reactions and playback so the scene cannot jump.
+	# Inventory is reachable through the List menu, not an extra header badge.
 	_combat_backpack.visible = _duel.combat_inventory_available()
 	_combat_backpack.disabled = not choosing or not _duel.can_open_combat_inventory()
 	for action: int in _buttons:
@@ -1456,7 +1466,8 @@ func _update() -> void:
 	_send.disabled = not (question or reacting)
 	for key: Button in _keypad_grid.get_children():
 		key.disabled = not (question or reacting)
-	_result.visible = not composing
+	_status.visible = composing or ended
+	_result.visible = ended
 	if question or reacting:
 		_question.text = _duel.question_prompt
 	if not _incoming.is_empty():
@@ -3300,6 +3311,8 @@ func _refresh_engraved_choice() -> void:
 		_healing_slot = BattleInitiative.PLAYER
 	_engraved.update_choice(_duel, _active_choice(), title)
 	_engraved.set_defense_title((_buttons[ProfessorDuel.Action.BLOCK] as Button).text)
+	var urgent := _result.text.begins_with("Таран") or _result.text.begins_with("В хватке") or "контрудар" in _result.text
+	_engraved.status(_result.text, urgent or _playing)
 	var enemy: Label = _right["name"]
 	var health: Label = _right["hp"]["amount"]
 	var stance: Label = _right["stance"]
@@ -3326,6 +3339,10 @@ func _show_engraved_roster() -> void:
 	_roster.clear()
 	var healing := _engraved.magic and _engraved.category == "heal"
 	_roster.add_separator("Выбор цели лечения" if healing else "Бойцы · здоровье")
+	if _combat_backpack.visible:
+		_roster.add_item("Боевой рюкзак", 100)
+		_roster.set_item_metadata(_roster.item_count - 1, [])
+		_roster.set_item_disabled(_roster.item_count - 1, _combat_backpack.disabled)
 	var options := _duel.healing_targets()
 	for i in options.size():
 		var option: Dictionary = options[i]
@@ -3333,12 +3350,16 @@ func _show_engraved_roster() -> void:
 		_roster.add_item("%s · %s · %d/%d" % [side[option["side"]], option["title"], option["hp"], option["cap"]], i)
 		_roster.set_item_metadata(_roster.item_count - 1, [option["slot"], healing])
 		_roster.set_item_disabled(_roster.item_count - 1, not healing and (option["side"] != "enemy" or not _is_group()))
-	_open_combat_popup(_roster, _engraved._list, mini(390, 35 * options.size() + 24))
+	_open_combat_popup(_roster, _engraved._list, mini(390, 35 * options.size() + (55 if _combat_backpack.visible else 24)))
 
 
 func _select_roster_slot(id: int) -> void:
 	var i := _roster.get_item_index(id)
 	if not _active_choice() or i < 0:
+		return
+	if id == 100:
+		if _combat_backpack.visible and not _combat_backpack.disabled:
+			combat_inventory_requested.emit()
 		return
 	var data: Array = _roster.get_item_metadata(i)
 	if data[1]:
