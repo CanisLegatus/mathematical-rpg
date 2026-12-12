@@ -66,7 +66,16 @@ func _new_fight(profile: EnemyProfile, seed_value: int, others: Array[EnemyState
 
 
 func _press(action: int) -> bool:
-	var button: Button = _arena._buttons[action]
+	if not _arena._active_choice():
+		return false
+	var button: Button
+	if action == ProfessorDuel.Action.CAST:
+		_arena._engraved._magic_tab.pressed.emit()
+		_arena._engraved._set_category(EngravedCombatHUD.spell_category(_arena._duel.spell_family))
+		button = _arena._engraved._confirm
+	else:
+		_arena._engraved._battle_tab.pressed.emit()
+		button = _arena._buttons[action]
 	if not button.is_visible_in_tree() or button.disabled:
 		return false
 	button.pressed.emit()

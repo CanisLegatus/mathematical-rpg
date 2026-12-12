@@ -2,14 +2,16 @@ class_name CombatPortraitRail
 extends HBoxContainer
 ## Short initiative horizon. Repeated entries intentionally show the same portrait.
 
-const PUTNIK := preload("res://assets/woodcut/hero/field_idle.png")
+const PUTNIK := preload("res://assets/woodcut/hero/battle_poses.webp")
 const SHIELD := preload("res://assets/woodcut/skeleton/field.webp")
 const MENTOR := preload("res://assets/woodcut/professor/mentor_portrait.webp")
+const Art = preload("res://game/ui/engraved_arena_style.gd")
 const AMBER := Color("#e8bf83")
 
 var _cards: Array[PanelContainer] = []
 var _portraits: Array[TextureRect] = []
 var _numbers: Array[Label] = []
+var _bars: Array[ProgressBar] = []
 var _slots: Array = []
 var _hero_icon: AtlasTexture
 var _shield_icon: AtlasTexture
@@ -20,20 +22,22 @@ var _foe_icons: Dictionary[int, Texture2D] = {}
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_theme_constant_override("separation", 4)
-	alignment = BoxContainer.ALIGNMENT_CENTER
-	_hero_icon = _crop(PUTNIK, Rect2(31, 14, 58, 65))
-	_shield_icon = _crop(SHIELD, Rect2(25, 7, 71, 72))
+	alignment = BoxContainer.ALIGNMENT_BEGIN
+	resized.connect(_fit)
+	_hero_icon = _crop(PUTNIK, Rect2(94, 21, 139, 137))
+	_shield_icon = _crop(SHIELD, Rect2(33, 5, 65, 66))
 	var art_size := MENTOR.get_size()
 	_mentor_icon = _crop(MENTOR, Rect2(art_size * Vector2(0.255, 0.035), art_size * Vector2(0.49, 0.49)))
 	for i in range(7):
 		var card := PanelContainer.new()
 		card.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		card.custom_minimum_size = Vector2(30, 36)
+		card.custom_minimum_size = Vector2(46, 61)
 		add_child(card)
 		_cards.append(card)
 		var portrait := TextureRect.new()
 		portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		portrait.clip_contents = true
 		portrait.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		card.add_child(portrait)
 		_portraits.append(portrait)
@@ -47,6 +51,15 @@ func _ready() -> void:
 		number.add_theme_color_override("font_color", Color("#f5dfc2"))
 		card.add_child(number)
 		_numbers.append(number)
+		var bar := DungeonStyle.bar(Art.GREEN, 3)
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar.size_flags_horizontal = SIZE_SHRINK_CENTER
+		bar.size_flags_vertical = SIZE_SHRINK_END
+		bar.custom_minimum_size.x = 28
+		bar.show_percentage = false
+		bar.max_value = 100
+		card.add_child(bar)
+		_bars.append(bar)
 	hide()
 
 
@@ -58,7 +71,7 @@ func _crop(source: Texture2D, region: Rect2) -> AtlasTexture:
 	return glyph
 
 
-func show_horizon(slots: Array, kinds: Array[int] = [], custom := {}) -> void:
+func show_horizon(slots: Array, kinds: Array[int] = [], custom := {}, health := {}) -> void:
 	_slots = slots.duplicate()
 	visible = not slots.is_empty()
 	for i in range(_cards.size()):
@@ -79,13 +92,19 @@ func show_horizon(slots: Array, kinds: Array[int] = [], custom := {}) -> void:
 			icon = _foe_icons.get(kind, _shield_icon)
 		_portraits[i].texture = _hero_icon if slot == -1 else (_mentor_icon if slot <= -3 else icon)
 		if custom.has(slot):
-			var portrait := OutpostCombatArt.texture(custom[slot], "portrait")
+			var portrait: Texture2D = OutpostCombatArt.texture(custom[slot], "portrait")
 			if portrait != null:
-				_portraits[i].texture = portrait
-		_portraits[i].modulate = Color.WHITE if current else Color("#ddd1c0")
+				var dim := portrait.get_size()
+				_portraits[i].texture = _crop(portrait, Rect2(dim * Vector2(0.17, 0.04), dim * Vector2(0.66, 0.58)))
+		_portraits[i].modulate = Color("#fff1c7") if current else Color("#ded2ae")
 		_numbers[i].text = "%d" % (slot + 1) if slot >= 0 else ""
-		var edge := AMBER if current else (Color("#68533e") if slot >= 0 else Color("#56717c"))
-		var style := DungeonStyle.box(Color("#30262b") if current else Color("#191c24"), edge, 2)
-		style.set_border_width_all(2 if current else 1)
-		style.set_corner_radius_all(5)
-		_cards[i].add_theme_stylebox_override("panel", style)
+		_bars[i].visible = health.has(slot)
+		_bars[i].value = float(health.get(slot, 0.0)) * 100.0
+		_cards[i].add_theme_stylebox_override("panel", Art.frame("chosen" if current else "panel", 2))
+	_fit()
+
+
+func _fit() -> void:
+	var visible_cards := clampi(floori((get_viewport_rect().size.x - 139.0) / 50.0), 2, 5 if get_viewport_rect().size.x < 620 else 7)
+	for i in _cards.size():
+		_cards[i].visible = i < _slots.size() and i < visible_cards
