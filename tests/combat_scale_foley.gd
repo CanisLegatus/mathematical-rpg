@@ -105,8 +105,8 @@ func _run() -> void:
 		and arena._accents._sound.playing, "Shield contact plays a separate sample")
 	var sources := [ProfessorCombatImpact.SOUNDS[&"palm"], ProfessorCombatImpact.SOUNDS[&"blade"], ProfessorCombatImpact.SOUNDS[&"block"]]
 	_check(sources[0] != sources[1] and sources[1] != sources[2] and sources[0] != sources[2]
-		and sources.all(func(clip: AudioStream) -> bool: return clip.get_length() < 0.3),
-		"Three short recordings, no extended hiss tail")
+		and sources.all(func(clip: AudioStream) -> bool: return clip.get_length() < 0.55),
+		"Three short recordings with bounded reflections")
 	if _capture:
 		await create_timer(0.66).timeout
 	else:

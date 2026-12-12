@@ -4,6 +4,7 @@ extends Control
 ## and release still use the existing combat clock and signals.
 
 signal impact(state: StringName)
+signal swing_releasing(state: StringName)
 signal force_released(state: StringName)
 signal finished(state: StringName)
 
@@ -119,6 +120,8 @@ func _process(delta: float) -> void:
 			while _frame_time >= float(dwell[_frame]):
 				_frame_time -= float(dwell[_frame])
 				_frame += 1
+				if _frame == 2 and _state in [&"sweep", &"book"]:
+					swing_releasing.emit(_state)
 				if _frame == 4 and _state in [&"book", &"sweep", &"cast", &"weak_cast"]:
 					_effect_age = 0.0
 					if _state in [&"book", &"sweep"]:

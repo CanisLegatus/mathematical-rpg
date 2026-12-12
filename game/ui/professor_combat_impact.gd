@@ -19,11 +19,10 @@ const DUST := Color("#c2a789")
 const SOUNDS := {
 	&"launch": preload("res://assets/sfx/force-release.wav"),
 	&"wall_hit": preload("res://assets/sfx/door-impact.wav"),
-	&"body_land": preload("res://assets/sfx/professor-book.wav"),
+	&"body_land": preload("res://assets/sfx/impact-body.wav"),
 	&"palm": preload("res://assets/sfx/impact-body.wav"),
 	&"book": preload("res://assets/sfx/impact-body.wav"),
-	&"captain_arc": preload("res://assets/sfx/captain-sweep.wav"),
-	&"blade": preload("res://assets/sfx/impact-steel.wav"),
+	&"blade": preload("res://assets/sfx/impact-cut.wav"),
 	&"block": preload("res://assets/sfx/impact-shield.wav"),
 	&"steel_bash": preload("res://assets/sfx/impact-shield.wav"),
 	&"force": preload("res://assets/sfx/professor-force.wav"),
@@ -32,6 +31,13 @@ const SOUNDS := {
 	&"darkness": preload("res://assets/sfx/professor-force.wav"),
 	&"mud": preload("res://assets/sfx/professor-book.wav"),
 }
+
+const SWISHES: Array[AudioStream] = [
+	preload("res://assets/sfx/blade-swing-1.wav"),
+	preload("res://assets/sfx/blade-swing-2.wav"),
+	preload("res://assets/sfx/blade-swing-3.wav"),
+]
+const PHYSICAL_FOLEY := [&"palm", &"book", &"blade", &"block", &"steel_bash"]
 
 class Mote:
 	var motion: Vector2
@@ -53,7 +59,8 @@ class Contact:
 
 var _contacts: Array[Contact] = []
 var _sound: AudioStreamPlayer
-var _sweep_sound: AudioStreamPlayer
+var _swish_sound: AudioStreamPlayer
+var _swish_index := 0
 var _rng := RandomNumberGenerator.new()
 
 
@@ -64,10 +71,17 @@ func _ready() -> void:
 	_sound = AudioStreamPlayer.new()
 	_sound.max_polyphony = 2
 	add_child(_sound)
-	_sweep_sound = AudioStreamPlayer.new()
-	_sweep_sound.stream = SOUNDS[&"captain_arc"]
-	_sweep_sound.volume_db = -6.0
-	add_child(_sweep_sound)
+	_swish_sound = AudioStreamPlayer.new()
+	_swish_sound.volume_db = 0.5
+	add_child(_swish_sound)
+
+
+func play_swing() -> void:
+	# Separate voice: contact does not cut off the swing's natural tail.
+	if _swish_sound != null:
+		_swish_sound.stream = SWISHES[_swish_index]
+		_swish_index = (_swish_index + 1) % SWISHES.size()
+		_swish_sound.play()
 
 
 func strike(point: Vector2, incoming: Vector2, kind: StringName, strength: float = 1.0) -> void:
@@ -81,12 +95,15 @@ func strike(point: Vector2, incoming: Vector2, kind: StringName, strength: float
 	if _contacts.size() >= MAX_CONTACTS:
 		_contacts.pop_front()
 	_contacts.append(contact)
-	if kind == &"captain_arc" and _sweep_sound != null:
-		_sweep_sound.play()
-	elif _sound != null and SOUNDS.has(kind):
+	if _sound != null and SOUNDS.has(kind):
 		_sound.stream = SOUNDS[kind]
 		_sound.volume_db = linear_to_db(clampf(contact.strength, 0.4, 1.0)) - (8.0 if kind in [&"wall_hit", &"body_land"] else 3.0)
 		_sound.pitch_scale = (1.09 if contact.forward.x > 0 else 0.92) if kind == &"launch" else _rng.randf_range(0.97, 1.04)
+		if kind in PHYSICAL_FOLEY:
+			# Preserve the auditioned mix on ordinary hits; open up only the
+			# strong impacts, leaving headroom for parries and room reflections.
+			_sound.volume_db = lerpf(-0.2, 1.9, inverse_lerp(0.55, 1.35, clampf(contact.strength, 0.55, 1.35)))
+			_sound.pitch_scale = 1.0
 		if kind == &"body_land":
 			_sound.pitch_scale = lerpf(0.86, 0.72, inverse_lerp(0.80, 1.35, clampf(contact.strength, 0.80, 1.35)))
 		_sound.play()
@@ -98,8 +115,9 @@ func clear() -> void:
 	_contacts.clear()
 	if _sound != null:
 		_sound.stop()
-	if _sweep_sound != null:
-		_sweep_sound.stop()
+	if _swish_sound != null:
+		_swish_sound.stop()
+		_swish_index = 0
 	set_process(false)
 	queue_redraw()
 

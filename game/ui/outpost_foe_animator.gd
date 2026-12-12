@@ -92,6 +92,7 @@ func play(state: StringName, hold_at_windup: bool = false) -> void:
 		_state = state if OutpostCombatArt.CLIPS.has(state) or state == &"brace" else &"idle"
 		_time = 0.0
 		_sent = false
+		_swing_sent = false
 		_pause = 0.0
 		_blocked = hold_at_windup
 		_striding = false
@@ -206,6 +207,8 @@ func _process_neutral(delta: float) -> void:
 		if not (_blocked and _time >= 0.17):
 			_time += step
 		var contact: float = clip[1]
+		if contact > 0.0:
+			_release_swing(contact)
 		if not _sent and contact >= 0.0 and _time >= contact:
 			_sent = true
 			if _state in [&"cast", &"weak_cast"]:

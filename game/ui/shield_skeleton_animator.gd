@@ -3,6 +3,7 @@ extends Control
 ## Cutout woodblock rig. Contact timing, bone impacts and snap-back are visual;
 ## turn resolution and world position stay with the combat controller.
 signal impact(state: StringName)
+signal swing_releasing(state: StringName)
 signal force_released(state: StringName)
 signal finished(state: StringName)
 signal shatter_finished
@@ -68,6 +69,7 @@ var _clock := 0.0
 var _pause := 0.0
 var _blocked := false
 var _sent := false
+var _swing_sent := false
 var _alive := true
 var _breaking := false
 var _returns := true
@@ -118,6 +120,7 @@ func play(state: StringName, hold_at_windup: bool = false) -> void:
 	_time = 0.0
 	_pause = 0.0
 	_sent = false
+	_swing_sent = false
 	_blocked = hold_at_windup
 	queue_redraw()
 
@@ -236,6 +239,12 @@ func _simulate_fragments(dt: float) -> void:
 				f.spin *= exp(-12.0 * dt)
 
 
+func _release_swing(contact_time: float) -> void:
+	if not _swing_sent and _state in [&"sword", &"sweep"] and _time >= contact_time - 0.15:
+		_swing_sent = true
+		swing_releasing.emit(_state)
+
+
 func _process(delta: float) -> void:
 	if not is_visible_in_tree() or not _alive:
 		return
@@ -265,6 +274,8 @@ func _process(delta: float) -> void:
 		_pause = maxf(0.0, _pause - delta)
 		if not (_blocked and _time >= 0.18):
 			_time += effective
+		if CONTACT.has(_state):
+			_release_swing(float(CONTACT[_state]))
 		if not _sent and CONTACT.has(_state) and _time >= CONTACT[_state]:
 			_sent = true
 			impact.emit(_state)

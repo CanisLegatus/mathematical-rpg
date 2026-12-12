@@ -11,7 +11,7 @@ const MAX_TICK_HITS := 4
 const GOLD := Color("#dab278")
 const EDGE := Color("#18131d")
 const BLUE := Color("#4eafff")
-const STEEL_IMPACT: AudioStream = preload("res://assets/sfx/impact-steel.wav")
+const CONTACT_SFX: AudioStream = preload("res://assets/sfx/impact-body.wav")
 const FORCE_IMPACT: AudioStream = preload("res://assets/sfx/professor-force.wav")
 
 var markers: Array[Vector2] = []
@@ -144,8 +144,8 @@ func _process(delta: float) -> void:
 func _pose() -> void:
 	if not _contact_played and _age >= CONTACT:
 		_contact_played = true
-		if is_visible_in_tree() and DisplayServer.get_name() != "headless":
-			_sound.stream = FORCE_IMPACT if bool(_current.get("magic", false)) else STEEL_IMPACT
+		if is_visible_in_tree() and DisplayServer.get_name() != "headless" and int(_current.get("damage", 0)) > 0:
+			_sound.stream = FORCE_IMPACT if bool(_current.get("magic", false)) else CONTACT_SFX
 			_sound.pitch_scale = 1.0 if bool(_current.get("magic", false)) else 0.94 + fmod(float(exchange_count) * 0.031, 0.10)
 			_sound.play()
 	var p: Vector2 = _current["from"]

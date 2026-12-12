@@ -1,0 +1,20 @@
+KRPG combat foley, mix B
+
+dklon — “Body Hitting Ground”
+https://opengameart.org/content/body-hitting-ground
+Creative Commons Attribution 3.0: https://creativecommons.org/licenses/by/3.0/
+The source is a field recording of a thick book wrapped in a towel.
+Edits: takes at 0.530, 2.265, and 4.050 s; trim, EQ, layered takes, gain,
+and short delayed reflections. Used in impact-body.wav and impact-cut.wav.
+
+Ben Jaszczak & Brian Nelson (Still North Media) — “Medieval sound effects: Weapon impacts”
+https://opengameart.org/node/146863
+CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
+Edits from the collection preview at 28.260 s and 13.110 s: trim, filter,
+gain, layering and reflections. Used in impact-shield.wav.
+
+artisticdude — “Swishes Sound Pack”
+https://opengameart.org/content/swishes-sound-pack
+CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
+Swishes 9, 6, and 3, trimmed and level/EQ adjusted. Used in blade-swing-1.wav,
+blade-swing-2.wav and blade-swing-3.wav.

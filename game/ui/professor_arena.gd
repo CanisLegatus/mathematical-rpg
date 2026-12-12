@@ -446,6 +446,7 @@ func _add_rig(slot: int) -> void:
 	rig.hide()
 	_scene.add_child(rig)
 	rig.impact.connect(_on_skeleton_impact)
+	rig.swing_releasing.connect(func(_state: StringName) -> void: _accents.play_swing())
 	rig.wall_impact.connect(_on_skeleton_bones_hit_wall)
 	rig.reassembly_started.connect(_on_skeleton_reassembly_started)
 	rig.shatter_finished.connect(func() -> void:
@@ -470,6 +471,7 @@ func _add_friendly_rig() -> void:
 	rig.scale.x = -1.0
 	_scene.add_child(rig)
 	rig.impact.connect(_on_friendly_book)
+	rig.swing_releasing.connect(_on_friendly_release)
 	_friendly_rigs.append(rig)
 	_friendly_homes.append(Vector2.ZERO)
 	var hp := ProgressBar.new()
@@ -733,7 +735,7 @@ func _play_captain(entry: Dictionary) -> void:
 	var dodged: bool = entry.outcome == "dodge"
 	var blocked: bool = entry.outcome == "block"
 	if not dodged:
-		_accent(point, direction, &"block" if blocked else &"steel_bash", 1.08)
+		_accent(point, direction, &"block" if blocked else &"palm", 1.08)
 	if target <= -3 and BattleInitiative.friendly_index(target) < _friendly_rigs.size():
 		_friendly_hit(BattleInitiative.friendly_index(target), entry, direction)
 	else:
@@ -1882,6 +1884,15 @@ func _play_friendly_book(entry: Dictionary) -> void:
 	rig.set_neutral_stride(false)
 
 
+func _on_friendly_release(state: StringName) -> void:
+	if state == &"sweep":
+		_accents.play_swing()
+	elif not _friendly_swing.is_empty():
+		var ally := BattleInitiative.friendly_index(int(_friendly_swing.get("source_slot", -1)))
+		if ally >= 0 and (_duel as ShieldSkeletonDuel).friendly_actors[ally].role_id == "guard":
+			_accents.play_swing()
+
+
 func _on_friendly_book(kind: StringName) -> void:
 	if kind != &"book" or _friendly_swing.is_empty():
 		return
@@ -2306,15 +2317,15 @@ func _friendly_hit(index: int, entry: Dictionary, direction := Vector2.LEFT) -> 
 			_accent(point, direction, &"block", 0.85)
 		return
 	var home := _friendly_homes[index]
-	if charged:
-		_human_impact(rig, rig.position, rig.pose_origin(), direction, not down)
-		return
-	var push := direction * 12.0
 	var kind := str(entry.get("kind", ""))
 	var effect := &"blade" if kind == "sword" else (&"steel_bash" if kind in ["shield_bash", "ram"] else &"palm")
 	# Captain already emitted the per-target cue on the swing itself.
 	if kind != "captain_sweep":
 		_accent(point, direction, &"block" if entry.get("outcome", "") == "block" else effect, 0.80)
+	if charged:
+		_human_impact(rig, rig.position, rig.pose_origin(), direction, not down)
+		return
+	var push := direction * 12.0
 	_focus(point, 0.23)
 	_kick(direction, 0.50)
 	rig.play(&"down" if down else &"hurt")
