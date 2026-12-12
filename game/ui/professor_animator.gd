@@ -14,6 +14,10 @@ const SUPPORT_SHEET := "res://assets/woodcut/professor/support.webp"
 const IMPACT_SHEET := "res://assets/woodcut/professor/impact.webp"
 const CELL := Vector2(448.0, 448.0)
 const FOOT := Vector2(252.0, 416.0)
+const FIT_BOX := Vector2(254.0, 405.0)
+# Measured from the idle engraving, not the transparent atlas cell.
+const STANDING_INK_HEIGHT := 390.0
+const RELATIVE_STATURE := 1.04
 const BOOK_DWELL := [0.105, 0.070, 0.125, 0.048, 0.083, 0.140, 0.095, 0.080]
 const SWEEP_DWELL := [0.07, 0.14, 0.08, 0.06, 0.085, 0.13, 0.10, 0.055]
 const CAST_DWELL := [0.165, 0.140, 0.180, 0.100, 0.110, 0.180, 0.110, 0.095]
@@ -162,8 +166,12 @@ func _send_impact() -> void:
 		impact.emit(_state)
 
 
+static func box_for_stature(painted_height: float) -> Vector2:
+	return FIT_BOX * (painted_height / STANDING_INK_HEIGHT)
+
+
 func pose_unit() -> float:
-	return minf(size.y / 405.0, size.x / 254.0)
+	return minf(size.y / FIT_BOX.y, size.x / FIT_BOX.x)
 
 
 func pose_origin() -> Vector2:

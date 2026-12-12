@@ -843,33 +843,23 @@ func _layout_stage() -> void:
 	_artwork.size = art_size * maxf(w / art_size.x, h / art_size.y)
 	_artwork.position = Vector2((w - _artwork.size.x) * 0.055, (h - _artwork.size.y) * 0.75)
 	var group := _is_group()
-	# Hidden target buttons give the stage more pixels, not taller actors.
-	var figure_space := h
-	if _skeleton_mode and (not group or _is_massive()):
-		figure_space -= _target_buttons[0].custom_minimum_size.y + _root.get_theme_constant("separation")
-	var figure_height := minf(maxf(1.0, figure_space) * 0.77, w * 0.62)
-	if _skeleton_mode:
-		figure_height = minf(figure_height * 0.72, w * 0.38)
-	var hero_ratio: float = _hero.texture.get_size().aspect() if _hero.texture != null else 1.0
-	_hero.size.y = minf(figure_height * (1.04 if _skeleton_mode else 0.98), w * (0.32 if _skeleton_mode else 0.37) / hero_ratio)
-	var opponent_scale_reference := _hero.size.y
-	if _friendly_hp.size() >= 3:
-		_hero.size.y *= 0.91
-	_hero.size.x = _hero.size.y * hero_ratio
+	var crowded := _friendly_hp.size() > 2 or _is_massive()
+	# One shared display unit for the entire tableau. A narrower viewport or
+	# crowded roster can shrink the whole cast, never one side or one sprite.
+	var width_share := 0.26 if crowded else (0.32 if group else 0.38)
+	var fighter_height := maxf(1.0, minf(h * 0.52, w * width_share))
+	_hero.size = WoodcutHeroAnimator.box_for_stature(fighter_height)
 	var player_x := w * (0.14 if not _friendly_hp.is_empty() else (0.17 if group else (0.25 if _skeleton_mode else PLAYER_X)))
 	var professor_x := w * PROFESSOR_X
-	_hero_home = Vector2(player_x - _hero.size.x * 0.5, floor_y - _hero.size.y * 0.985)
+	_hero_home = Vector2(player_x - _hero.size.x * 0.5, floor_y - _hero.soles_y())
 	_hero.position = _hero_home
 	_hero.pivot_offset = Vector2(_hero.size.x * 0.5, _hero.size.y * 0.9)
-	_professor.size = Vector2(minf(w * 0.49, figure_height * 0.85), figure_height)
-	_professor_home = Vector2(professor_x - _professor.size.x * 0.54, floor_y - figure_height * 0.965)
+	_professor.size = _humanoid_size(fighter_height, null)
+	_professor_home = Vector2(professor_x, floor_y) - _professor.pose_origin()
 	_professor.position = _professor_home
-	_professor.pivot_offset = Vector2(_professor.size.x * 0.5, _professor.size.y * 0.9)
+	_professor.pivot_offset = _professor.pose_origin()
 	_shadow_home = Vector2(player_x, floor_y)
 	_player_shadow.position = _shadow_home
-	var crowded := _friendly_hp.size() > 2 or _is_massive()
-	var fighter_height := minf(minf(figure_height * 0.94, opponent_scale_reference * 0.91),
-		w * (0.25 if crowded else 0.32))
 	_layout_friendlies(fighter_height)
 	var target := _hero_contact()
 	var opponent_columns := [0.53, 0.69, 0.85] if not _friendly_hp.is_empty() else [0.41, 0.63, 0.835]
@@ -881,9 +871,9 @@ func _layout_stage() -> void:
 		else:
 			match _foe_kind(slot):
 				EnemyProfile.Kind.RAT:
-					rig.size = Vector2(minf(w * 0.195, fighter_height * 0.86), fighter_height * 0.51)
+					rig.size = Vector2(0.86, 0.51) * fighter_height
 				EnemyProfile.Kind.DROWNED:
-					rig.size = Vector2(minf(w * 0.34, fighter_height * 1.17), fighter_height * 1.54)
+					rig.size = Vector2(1.01, 1.54) * fighter_height
 				_:
 					rig.size = Vector2(fighter_height * 0.66, fighter_height * 0.94)
 		var active_mass_slot := _is_massive() and slot < _slot_hp.size()
@@ -903,7 +893,9 @@ func _humanoid_size(baseline: float, art: Texture2D) -> Vector2:
 	var role := art.resource_path.get_base_dir().get_file() if art != null else "mentor"
 	var stature := float({"captain": 1.12, "mason": 1.04, "baker": 0.95,
 		"courier": 0.98, "haberdashery": 0.93, "mentor": 1.0}.get(role, 1.0))
-	return Vector2(0.68, 1.0) * baseline * stature
+	if art == null:
+		return ProfessorAnimator.box_for_stature(baseline * ProfessorAnimator.RELATIVE_STATURE)
+	return OutpostCombatArt.box_for_stature(baseline * stature, art)
 
 
 func _friendly_depth(index: int) -> int:

@@ -5,6 +5,9 @@ extends TextureRect
 
 const SHEET := preload("res://assets/woodcut/hero/battle_poses.webp")
 const FRAME_SIZE := Vector2(340, 400)
+# Idle cel boots land on y=394; the visible figure starts at y=26.
+const SOLE_Y := 394.0
+const STANDING_INK_HEIGHT := 368.0
 const COLUMNS := 4
 const IMPACT_SHEET := "res://assets/woodcut/hero/impact.webp"
 # Each pair is a start phase and atlas index. The last step in a held pose stays
@@ -78,6 +81,14 @@ func paint_impact_cel(cel: int) -> void:
 	_impact_pose = pose_index if not _impact_frames.is_empty() else -1
 	frame_index = -1
 	_apply_pose_frame()
+
+
+static func box_for_stature(painted_height: float) -> Vector2:
+	return FRAME_SIZE * (painted_height / STANDING_INK_HEIGHT)
+
+
+func soles_y() -> float:
+	return size.y * (SOLE_Y / FRAME_SIZE.y)
 
 
 func palm_origin() -> Vector2:

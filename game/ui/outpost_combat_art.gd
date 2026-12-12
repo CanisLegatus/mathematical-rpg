@@ -62,6 +62,19 @@ static func frame_at(state: StringName, elapsed: float, clock: float, striding :
 	return frames[clampi(floori(frames.size() * elapsed / float(clip[0])), 0, frames.size() - 1)]
 
 
+static func box_for_stature(painted_height: float, art: Texture2D) -> Vector2:
+	const SHAPE := Vector2(0.68, 1.0)
+	var dim := art.get_size()
+	if not ResourceLoader.exists("res://assets/woodcut/neutrals/%s/combat.webp" % art.resource_path.get_base_dir().get_file()):
+		return SHAPE * (painted_height / minf(0.96, SHAPE.x * 1.32 / dim.aspect()))
+	# The standardized atlas uses a 164px painted idle; the separately
+	# authored captain sheet has a 156px idle on the same foot rail.
+	var ink := 156.0 if art.resource_path.get_base_dir().get_file() == "captain" else 164.0
+	var pixels_per_box := minf(0.96, SHAPE.x * 1.32 / dim.aspect())
+	var registered := roundf(dim.y * minf(164.0 / dim.y, 154.0 / dim.x))
+	return SHAPE * (painted_height * registered / (pixels_per_box * ink))
+
+
 static func paint_extent(rig: Control, art: Texture2D) -> Vector2:
 	var dim := art.get_size()
 	return dim * minf(rig.size.y * 0.96 / dim.y, rig.size.x * 1.32 / dim.x)
