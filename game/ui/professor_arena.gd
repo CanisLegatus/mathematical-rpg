@@ -681,17 +681,17 @@ func _set_wards(snapshot: Dictionary) -> void:
 func _play_captain(entry: Dictionary) -> void:
 	var source := int(entry.source_slot)
 	var target := int(entry.target_slot)
-	var point := _outpost_contact(entry)
 	var ward: bool = entry.kind == "ward"
 	var direction := Vector2.LEFT if source >= 0 else Vector2.RIGHT
-	if ward or entry.first:
-		if source >= 0:
-			_rigs[source].play(&"ward" if ward else &"sweep")
-		else:
-			_friendly_rigs[BattleInitiative.friendly_index(source)].play(&"ward" if ward else &"sweep")
-		_status.text = "ПРИКРЫТИЕ" if ward else "КРУГОВОЙ УДАР"
-		await get_tree().create_timer(0.22 if ward else (0.35 if source >= 0 else 0.348)).timeout
+	var rig: Control = _rigs[source] if source >= 0 else _friendly_rigs[BattleInitiative.friendly_index(source)]
+	var token := _session
+	var point := _outpost_contact(entry)
 	if ward:
+		rig.play(&"ward")
+		_status.text = "ПРИКРЫТИЕ"
+		await get_tree().create_timer(0.22).timeout
+		if token != _session:
+			return
 		_set_wards(entry.wards)
 		_focus(point, 0.35)
 		_accent(point, Vector2.UP, &"absorb", 1.2)
@@ -699,23 +699,56 @@ func _play_captain(entry: Dictionary) -> void:
 		await get_tree().create_timer(0.27).timeout
 		await _ease_focus(_stage.size * 0.5, 0.0, 0.14)
 		return
+	_hud_phase = "КРУГОВОЙ УДАР"
+	_status.text = _hud_phase
+	if entry.first:
+		var home := rig.position
+		var feet: Vector2 = rig.get_transform() * rig.pose_origin()
+		var step := direction * minf(_stage.size.x * 0.07, rig.size.x * 0.37)
+		var origin := feet + Vector2.UP * rig.size.y * 0.44
+		_focus(origin.lerp(point, 0.30), 0.32)
+		# A planted wind-up, short step through the swing, then weight back on
+		# the rear foot. Never rotate or scale the painted body.
+		_stop_body_motion(rig)
+		var sweep := create_tween().bind_node(rig)
+		_body_motions[rig] = sweep
+		sweep.tween_property(rig, "position", home - step * 0.22, 0.16).set_trans(Tween.TRANS_SINE)
+		sweep.tween_property(rig, "position", home + step, 0.19).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+		sweep.tween_interval(0.11)
+		sweep.tween_property(rig, "position", home, 0.25).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		rig.play(&"sweep")
+		# Both team rigs emit impact on the full-extension cel. Damage UI
+		# never outruns the arm, even under a variable frame rate.
+		if rig.is_visible_in_tree() and rig.neutral_art != null:
+			await rig.impact
+		else:
+			await get_tree().create_timer(0.35).timeout
+		if token != _session:
+			return
+		rig.hold_contact(0.055)
+		var front := origin + step * 0.82
+		_accent(front, direction, &"captain_arc", 1.23)
+		_kick(direction, 0.70)
 	var damage := int(entry.damage)
-	_accent(point, direction, &"steel_bash" if damage else &"block", 1.15)
-	_kick(direction, 0.59 if damage else 0.20)
+	var dodged: bool = entry.outcome == "dodge"
+	var blocked: bool = entry.outcome == "block"
+	if not dodged:
+		_accent(point, direction, &"block" if blocked else &"steel_bash", 1.08)
 	if target <= -3 and BattleInitiative.friendly_index(target) < _friendly_rigs.size():
-		_friendly_hit(BattleInitiative.friendly_index(target), entry)
+		_friendly_hit(BattleInitiative.friendly_index(target), entry, direction)
 	else:
-		var caption := "Уворот" if entry.outcome == "dodge" else "Блок"
-		_float_feedback("−%d" % damage if damage else caption, 0, GOLD, point)
+		var caption := "Уворот" if dodged else ("Блок · −%d" % damage if blocked and damage else ("Блок" if blocked else "−%d" % damage))
+		_float_feedback("−%d" % damage if damage > 0 and not blocked else caption, 0, GOLD, point)
 		if target == BattleInitiative.PLAYER and damage:
 			_change_visible_hp("player", -damage)
+			_show_wound(entry)
 			if _powerful_reaction(entry):
 				_human_impact(_hero, _hero_home, _shadow_home - _hero_home, direction, bool(entry.get("target_alive", true)))
 			else:
 				_hero.play_pose(&"hit", 0.32)
 				_body_recoil("player", direction, &"physical")
 		elif target == BattleInitiative.PLAYER:
-			_hero.play_pose(&"dodge" if entry.outcome == "dodge" else &"block", 0.30)
+			_hero.play_pose(&"dodge" if dodged else &"block", 0.30)
 		elif target >= 0:
 			if _is_group():
 				_slot_hp[target] = entry.enemy_hp[target]
@@ -725,8 +758,16 @@ func _play_captain(entry: Dictionary) -> void:
 			if damage > 0:
 				_foe_reaction(target, direction, entry)
 			elif _rigs[target].neutral_art != null:
-				_rigs[target].play(&"dodge" if entry.outcome == "dodge" else &"guard")
-	await get_tree().create_timer(0.29 if entry.last else 0.07).timeout
+				_rigs[target].play(&"dodge" if dodged else &"guard")
+	if entry.last:
+		# A solo target still sees the entire follow-through and recovery.
+		var sweep: Tween = _body_motions.get(rig)
+		if sweep != null and sweep.is_running():
+			await sweep.finished
+		if token == _session and rig._state == &"sweep":
+			await rig.finished
+	else:
+		await get_tree().create_timer(0.057).timeout
 
 
 func _set_turn_horizon(slots: Array) -> void:
@@ -2256,7 +2297,7 @@ func _friendly_hit(index: int, entry: Dictionary, direction := Vector2.LEFT) -> 
 	if charged:
 		_human_impact(rig, rig.position, rig.pose_origin(), direction, not down)
 		return
-	var push := Vector2.LEFT * 12.0
+	var push := direction * 12.0
 	_accent(point, direction, &"blade", 0.80)
 	_focus(point, 0.23)
 	_kick(direction, 0.50)

@@ -10,6 +10,10 @@ const METEOR_SECONDS := 1.55
 const METEOR_FIRST_CONTACT := 0.32
 const METEOR_LAST_CONTACT := 0.78
 const METEOR_FLIGHT_SECONDS := 0.19
+const METEOR_DESCENT: AudioStream = preload("res://assets/sfx/starfall-descent.wav")
+const METEOR_IMPACT: AudioStream = preload("res://assets/sfx/starfall-impact.wav")
+const METEOR_IMPACT_GAP := 0.075
+const METEOR_VOICES := 3
 const _GLOW_CORE := Color("#deffc8")
 const _HEAL_GREEN := Color("#76f37c")
 const _HEAL_DEEP := Color("#17ae79")
@@ -32,9 +36,17 @@ var _density_gain := PackedFloat32Array()
 var _next_impact := 0
 var _generation := 0
 var _radial: GradientTexture2D
+var _descent_sound: AudioStreamPlayer
+var _impact_sounds: Array[AudioStreamPlayer] = []
+var _impact_voice := 0
+var _descent_started := false
+var _last_impact_audio := -1.0
 
 
 func _ready() -> void:
+	_descent_sound = _audio_player("MeteorDescent", METEOR_DESCENT, -8.0)
+	for i in METEOR_VOICES:
+		_impact_sounds.append(_audio_player("MeteorImpact%d" % i, METEOR_IMPACT, -6.0))
 	var glow := Gradient.new()
 	glow.offsets = PackedFloat32Array([0.0, 0.18, 0.42, 0.72, 1.0])
 	glow.colors = PackedColorArray([
@@ -52,6 +64,15 @@ func _ready() -> void:
 	light_pass.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
 	material = light_pass
 	set_process(_kind != _Kind.NONE)
+
+
+func _audio_player(label: String, clip: AudioStream, level: float) -> AudioStreamPlayer:
+	var voice := AudioStreamPlayer.new()
+	voice.name = label
+	voice.stream = clip
+	voice.volume_db = level
+	add_child(voice)
+	return voice
 
 
 func heal(point: Vector2, width_scale: float = 1.0) -> void:
@@ -95,6 +116,13 @@ func clear() -> void:
 	_beams.clear()
 	_density_gain.clear()
 	_next_impact = 0
+	_descent_started = false
+	_last_impact_audio = -1.0
+	_impact_voice = 0
+	if _descent_sound != null:
+		_descent_sound.stop()
+	for voice in _impact_sounds:
+		voice.stop()
 	set_process(false)
 	queue_redraw()
 
@@ -103,9 +131,22 @@ func _process(delta: float) -> void:
 	_elapsed += delta
 	if _kind == _Kind.METEOR:
 		var generation := _generation
+		if not _descent_started and _elapsed >= _landings[0] - METEOR_FLIGHT_SECONDS:
+			_descent_started = true
+			_descent_sound.play()
+		var sounded := false
 		while _next_impact < _landings.size() and _elapsed >= _landings[_next_impact]:
 			var index := _next_impact
 			_next_impact += 1
+			var landing := float(_landings[index])
+			if not sounded and landing - _last_impact_audio >= METEOR_IMPACT_GAP:
+				var voice := _impact_sounds[_impact_voice]
+				_impact_voice = (_impact_voice + 1) % METEOR_VOICES
+				_last_impact_audio = landing
+				voice.pitch_scale = [0.96, 1.05, 0.90, 1.02][index % 4]
+				voice.volume_db = -4.5 if index == 0 else -8.0
+				voice.play()
+				sounded = true
 			meteor_impact.emit(index, _points[index])
 			if generation != _generation:
 				return

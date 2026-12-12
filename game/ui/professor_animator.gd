@@ -14,6 +14,7 @@ const IMPACT_SHEET := "res://assets/woodcut/professor/impact.webp"
 const CELL := Vector2(448.0, 448.0)
 const FOOT := Vector2(252.0, 416.0)
 const BOOK_DWELL := [0.105, 0.070, 0.125, 0.048, 0.083, 0.140, 0.095, 0.080]
+const SWEEP_DWELL := [0.07, 0.14, 0.08, 0.06, 0.085, 0.13, 0.10, 0.055]
 const CAST_DWELL := [0.165, 0.140, 0.180, 0.100, 0.110, 0.180, 0.110, 0.095]
 const WEAK_DWELL := [0.145, 0.120, 0.155, 0.115, 0.075, 0.180, 0.110, 0.085]
 const BOOK_SEQUENCE := [0, 1, 2, 2, 3, 4, 1, 0]
@@ -83,7 +84,7 @@ func hold_contact(seconds: float) -> void:
 func _dwell() -> Array:
 	match _state:
 		&"ward": return [0.08, 0.14, 0.21, 0.12]
-		&"sweep": return BOOK_DWELL
+		&"sweep": return SWEEP_DWELL
 		&"book": return BOOK_DWELL
 		&"cast": return CAST_DWELL
 		&"weak_cast": return WEAK_DWELL
@@ -118,9 +119,9 @@ func _process(delta: float) -> void:
 			while _frame_time >= float(dwell[_frame]):
 				_frame_time -= float(dwell[_frame])
 				_frame += 1
-				if _frame == 4 and _state in [&"book", &"cast", &"weak_cast"]:
+				if _frame == 4 and _state in [&"book", &"sweep", &"cast", &"weak_cast"]:
 					_effect_age = 0.0
-					if _state == &"book":
+					if _state in [&"book", &"sweep"]:
 						_send_impact()
 						if _contact_hold > 0.0:
 							_frame_time = 0.0

@@ -22,6 +22,7 @@ const SOUNDS := {
 	&"body_land": preload("res://assets/sfx/professor-book.wav"),
 	&"palm": preload("res://assets/sfx/professor-book.wav"),
 	&"book": preload("res://assets/sfx/professor-book.wav"),
+	&"captain_arc": preload("res://assets/sfx/captain-sweep.wav"),
 	&"blade": preload("res://assets/sfx/professor-blade.wav"),
 	&"block": preload("res://assets/sfx/professor-block.wav"),
 	&"steel_bash": preload("res://assets/sfx/professor-book.wav"),
@@ -52,6 +53,7 @@ class Contact:
 
 var _contacts: Array[Contact] = []
 var _sound: AudioStreamPlayer
+var _sweep_sound: AudioStreamPlayer
 var _rng := RandomNumberGenerator.new()
 
 
@@ -62,6 +64,10 @@ func _ready() -> void:
 	_sound = AudioStreamPlayer.new()
 	_sound.max_polyphony = 2
 	add_child(_sound)
+	_sweep_sound = AudioStreamPlayer.new()
+	_sweep_sound.stream = SOUNDS[&"captain_arc"]
+	_sweep_sound.volume_db = -6.0
+	add_child(_sweep_sound)
 
 
 func strike(point: Vector2, incoming: Vector2, kind: StringName, strength: float = 1.0) -> void:
@@ -75,7 +81,9 @@ func strike(point: Vector2, incoming: Vector2, kind: StringName, strength: float
 	if _contacts.size() >= MAX_CONTACTS:
 		_contacts.pop_front()
 	_contacts.append(contact)
-	if _sound != null and SOUNDS.has(kind):
+	if kind == &"captain_arc" and _sweep_sound != null:
+		_sweep_sound.play()
+	elif _sound != null and SOUNDS.has(kind):
 		_sound.stream = SOUNDS[kind]
 		_sound.volume_db = linear_to_db(clampf(contact.strength, 0.4, 1.0)) - (8.0 if kind in [&"wall_hit", &"body_land"] else 3.0)
 		_sound.pitch_scale = (1.09 if contact.forward.x > 0 else 0.92) if kind == &"launch" else _rng.randf_range(0.97, 1.04)
@@ -90,6 +98,8 @@ func clear() -> void:
 	_contacts.clear()
 	if _sound != null:
 		_sound.stop()
+	if _sweep_sound != null:
+		_sweep_sound.stop()
 	set_process(false)
 	queue_redraw()
 
@@ -122,6 +132,7 @@ func _draw() -> void:
 func _lifetime(kind: StringName) -> float:
 	match kind:
 		&"palm", &"book", &"blade", &"block", &"steel_bash": return 0.38
+		&"captain_arc": return 0.27
 		&"bone": return 0.49
 		&"dodge", &"miss": return 0.26
 		&"force", &"counter": return 0.54
@@ -150,6 +161,7 @@ func _spawn_motes(c: Contact) -> void:
 		&"blade": count = 12
 		&"block": count = 12
 		&"steel_bash": count = 16
+		&"captain_arc": count = 8
 		&"bone": count = 8
 		&"force": count = 24
 		&"launch": count = 11
@@ -291,6 +303,10 @@ func _draw_contact(c: Contact) -> void:
 		&"blade":
 			_bloom(p, (10.0 + speed * 10.0) * u, IVORY, alpha * 0.52)
 			_ribbon(p, f, u * (1.0 + speed * 0.30), alpha, IVORY, true)
+		&"captain_arc":
+			# Thin, low arc follows the fists rather than covering the sprite.
+			_ellipse(p + f * (12.0 + 24.0 * speed) * u, f, (25.0 + 20.0 * speed) * u, 0.30, BRASS, alpha * 0.75, 4.0 * u)
+			_ribbon(p + f * 18.0 * u, f, u * 1.35, alpha * 0.84, IVORY, true)
 		&"wall_hit":
 			_bloom(p, (12.0 + speed * 22.0) * u, DUST, alpha * 0.62)
 			_burst_rays(p + f * 3.0 * u, f, 5, (8.0 + speed * 25.0) * u, alpha * 0.61, DUST)
