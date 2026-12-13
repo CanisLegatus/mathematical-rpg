@@ -418,6 +418,19 @@ func _step(actor: EnemyState, destination: Vector2i) -> void:
 
 
 func _wander(actor: EnemyState) -> Vector2i:
+	var map := world.map
+	if not map.district_type.is_empty():
+		# A provoked local is still a local when not chasing anyone.
+		if not actor.outpost_role.is_empty():
+			var next := DistrictRoutines.routine_step(world, actor, occupied)
+			var door := map.door_at(next)
+			if door != null and door.allows(DungeonDoor.Action.OPEN):
+				door.state = DungeonDoor.State.OPEN
+				return actor.cell
+			return next
+		var habitat := DistrictRoutines.habitat(actor.profile.kind)
+		if not DistrictRoutines.footprint_allowed(map, actor.cell, actor.field_footprint(), habitat):
+			return DistrictRoutines.home_step(map, actor, occupied, habitat, false)
 	var leader: EnemyState = leaders.get(actor.patrol_id)
 	var follows := leader != null and leader != actor and leader.hp > 0
 	var target := leader.cell if follows else actor.cell
@@ -435,7 +448,7 @@ func _wander(actor: EnemyState) -> Vector2i:
 	rng.seed = world.seed_value ^ (world.map.patrol_turns * 2113) ^ (world.map.index(actor.cell) * 157)
 	for d: Vector2i in DungeonMap.MOVE_DIRECTIONS:
 		var next := actor.cell + d
-		if not EnemyFieldGeometry.can_step(world.map, actor.cell, next, actor.field_footprint(), occupied):
+		if not _routine_step(actor, actor.cell, next):
 			continue
 		var score := rng.randf_range(-0.2, 0.9)
 		if follows:
@@ -458,11 +471,11 @@ func _wander(actor: EnemyState) -> Vector2i:
 			score_best = score
 			best = next
 	if follows and best == actor.cell and initial > 5:
-		return _follow_corner(actor.cell, previous if previous != actor.cell else target)
+		return _follow_corner(actor, previous if previous != actor.cell else target, true)
 	if best == actor.cell and actor.patrol_leader and actor.patrol_id != 0:
 		_yield_dead_end(actor)
 		for d: Vector2i in DungeonMap.DIRECTIONS:
-			if EnemyFieldGeometry.can_step(world.map, actor.cell, actor.cell + d, actor.field_footprint(), occupied):
+			if _routine_step(actor, actor.cell, actor.cell + d):
 				return actor.cell + d
 	return best
 
@@ -485,7 +498,7 @@ func _yield_dead_end(leader: EnemyState) -> void:
 		for d: Vector2i in DungeonMap.MOVE_DIRECTIONS:
 			var next := follower.cell + d
 			var separation := (next - leader.cell).length_squared()
-			if separation > distance and world.map.can_step(follower.cell, next, occupied):
+			if separation > distance and _routine_step(follower, follower.cell, next):
 				best = next
 				distance = separation
 		if best != follower.cell:
@@ -493,7 +506,13 @@ func _yield_dead_end(leader: EnemyState) -> void:
 			_step(follower, best)
 
 
-func _follow_corner(start: Vector2i, target: Vector2i) -> Vector2i:
+func _routine_step(actor: EnemyState, start: Vector2i, goal: Vector2i) -> bool:
+	return DistrictRoutines.step_allowed(world.map, start, goal, actor.field_footprint(),
+		DistrictRoutines.habitat(actor.profile.kind), occupied)
+
+
+func _follow_corner(actor: EnemyState, target: Vector2i, routine := false) -> Vector2i:
+	var start := actor.cell
 	# Only a small local search to round a corner behind the group, not a
 	# floor-long route. An occupied leader tile is an anchor, never a step.
 	var queue: Array[Vector2i] = [start]
@@ -509,7 +528,7 @@ func _follow_corner(start: Vector2i, target: Vector2i) -> Vector2i:
 			continue
 		for d: Vector2i in DungeonMap.MOVE_DIRECTIONS:
 			var next := cell + d
-			if visited.has(next) or not world.map.can_step(cell, next, occupied):
+			if visited.has(next) or not (_routine_step(actor, cell, next) if routine else world.map.can_step(cell, next, occupied)):
 				continue
 			visited[next] = int(visited[cell]) + 1
 			first[next] = next if cell == start else first[cell]
@@ -585,7 +604,7 @@ func _chase(actor: EnemyState) -> Vector2i:
 			fields.clear()
 			rat_fields.clear()
 			return actor.cell
-	return _follow_corner(actor.cell, target)
+	return _follow_corner(actor, target)
 
 
 func _pursuit_distances(origin: Vector2i, bash := true) -> PackedInt32Array:
@@ -671,16 +690,32 @@ func _spawn_batch(budget: int, stream: int, ensure_group := false, forced_kind :
 		return 0
 	var taken := world.traversal_occupancy()
 	var spots: Array[Vector2i] = []
+	var district_sites: Array[Vector2i] = []
+	if not sector.district_type.is_empty():
+		for tile: Vector2i in sector.district_at:
+			if _safe_spawn(tile, taken, kind):
+				district_sites.append(tile)
+		if district_sites.is_empty():
+			return 0
 	for n in range(120):
-		var anchor := Vector2i(rng.randi_range(1, maxi(1, sector.size.x - 2)), rng.randi_range(1, maxi(1, sector.size.y - 2)))
-		if not _safe_spawn(anchor, taken):
+		var anchor := Vector2i.ZERO
+		if sector.district_type.is_empty():
+			anchor = Vector2i(rng.randi_range(1, maxi(1, sector.size.x - 2)), rng.randi_range(1, maxi(1, sector.size.y - 2)))
+		else:
+			if district_sites.is_empty():
+				break
+			var index := rng.randi() % district_sites.size()
+			anchor = district_sites[index]
+			district_sites[index] = district_sites[-1]
+			district_sites.pop_back()
+		if not _safe_spawn(anchor, taken, kind):
 			continue
 		if kind == EnemyProfile.Kind.DROWNED:
 			if _drowned_site(anchor, taken):
 				spots.append(anchor)
 				break
 			continue
-		spots = _spawn_group_cells(anchor, wanted, taken)
+		spots = _spawn_group_cells(anchor, wanted, taken, kind)
 		if spots.size() == wanted:
 			break
 		spots.clear()
@@ -717,14 +752,15 @@ func _spawn_batch(budget: int, stream: int, ensure_group := false, forced_kind :
 
 func _drowned_site(anchor: Vector2i, taken: Dictionary) -> bool:
 	for tile in EnemyFieldGeometry.cells(anchor, 2):
-		if not _safe_spawn(tile, taken):
+		if not _safe_spawn(tile, taken, EnemyProfile.Kind.DROWNED):
 			return false
 	# Spawn only in halls or a corridor wide enough to start an actual run.
 	for direction in DungeonMap.MOVE_DIRECTIONS:
 		var spot := anchor
 		var clear := 0
 		for _step_index in range(4):
-			if not EnemyFieldGeometry.can_step(world.map, spot, spot + direction, 2, taken):
+			if not DistrictRoutines.step_allowed(world.map, spot, spot + direction, 2,
+					DistrictRoutines.DROWNED, taken):
 				break
 			spot += direction
 			clear += 1
@@ -733,8 +769,10 @@ func _drowned_site(anchor: Vector2i, taken: Dictionary) -> bool:
 	return false
 
 
-func _safe_spawn(cell: Vector2i, taken: Dictionary) -> bool:
+func _safe_spawn(cell: Vector2i, taken: Dictionary, kind := EnemyProfile.Kind.SHIELD) -> bool:
 	var sector := world.map
+	if not DistrictRoutines.footprint_allowed(sector, cell, 1, DistrictRoutines.habitat(kind)):
+		return false
 	if not sector.is_floor(cell) or taken.has(cell) or world.visible_cells().has(cell) 			or sector.doors.has(cell) or cell == sector.exit:
 		return false
 	if sector.mentor_home_floor.has(cell):
@@ -748,7 +786,7 @@ func _safe_spawn(cell: Vector2i, taken: Dictionary) -> bool:
 	return true
 
 
-func _spawn_group_cells(anchor: Vector2i, count: int, taken: Dictionary) -> Array[Vector2i]:
+func _spawn_group_cells(anchor: Vector2i, count: int, taken: Dictionary, kind := EnemyProfile.Kind.SHIELD) -> Array[Vector2i]:
 	var result: Array[Vector2i] = [anchor]
 	var seen := {anchor: true}
 	var head := 0
@@ -759,7 +797,7 @@ func _spawn_group_cells(anchor: Vector2i, count: int, taken: Dictionary) -> Arra
 		for d: Vector2i in DungeonMap.MOVE_DIRECTIONS:
 			var next := cell + d
 			var offset := (anchor - next).abs()
-			if seen.has(next) or maxi(offset.x, offset.y) > reach or not _safe_spawn(next, taken) 					or not world.map.can_step(cell, next):
+			if seen.has(next) or maxi(offset.x, offset.y) > reach or not _safe_spawn(next, taken, kind) 					or not DistrictRoutines.step_allowed(world.map, cell, next, 1, DistrictRoutines.habitat(kind), {}):
 				continue
 			seen[next] = true
 			result.append(next)

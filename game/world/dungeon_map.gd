@@ -49,6 +49,9 @@ var doors: Dictionary[Vector2i, DungeonDoor] = {}
 var patrol_turns := 0
 var patrols_initialized := false
 var outpost_populated := false
+var district_type := ""
+var district_at: Dictionary[Vector2i, String] = {}
+var district_anchors: Dictionary = {}
 var medkits: Dictionary[Vector2i, bool] = {}
 var medkits_generated := false
 

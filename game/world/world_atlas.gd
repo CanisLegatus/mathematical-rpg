@@ -29,6 +29,7 @@ const SITE_NAMES = [
 var seed_value: int
 var _links: Dictionary[Vector3i, Array] = {}
 var _biomes: Dictionary[Vector3i, int] = {}
+var _outpost_types: Dictionary[Vector3i, String] = {}
 
 
 func _init(run_seed: int) -> void:
@@ -47,6 +48,35 @@ func _init(run_seed: int) -> void:
 				_biomes[at] = _assigned_biome(at, rng)
 		_build_layer(z, rng)
 	_build_shafts(rng)
+	_assign_outpost()
+
+
+func province_at(at: Vector3i) -> String:
+	var biome := biome_at(at)
+	return ExplorationMap.NAMES[biome] if biome >= 0 else ""
+
+
+func district_type_at(at: Vector3i) -> String:
+	return _outpost_types.get(at, "")
+
+
+func _assign_outpost() -> void:
+	_outpost_types[ORIGIN] = "barracks"
+	var sites: Array[Vector3i] = []
+	for at: Vector3i in _biomes:
+		if at != ORIGIN and _biomes[at] == 0:
+			sites.append(at)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([seed_value, &"outpost_province_types"])
+	for i in range(sites.size() - 1, 0, -1):
+		var other := rng.randi_range(0, i)
+		var cached := sites[i]
+		sites[i] = sites[other]
+		sites[other] = cached
+	var required := ["village", "market", "approach", "undercroft", "archive", "convoy", "waterworks"]
+	for i in sites.size():
+		var at := sites[i]
+		_outpost_types[at] = required[i] if i < required.size() else OutpostDistricts.type_for(at, local_seed(at))
 
 
 func contains(at: Vector3i) -> bool:

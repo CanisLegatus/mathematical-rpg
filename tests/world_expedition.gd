@@ -223,7 +223,7 @@ func _assert_exterior_door_placement() -> void:
 					continue
 				var layout: DungeonMap = local["map"]
 				var original := SectorLayouts.generate(layout.biome, 1 + z * 2,
-					world.global_map.local_seed(sector), sector == WorldAtlas.ORIGIN)
+					world.global_map.local_seed(sector), sector == WorldAtlas.ORIGIN, layout.district_type)
 				var interior := _assert_doors_in_sector(layout, original, sector)
 				with_internal += int(interior > 0)
 				incount += interior

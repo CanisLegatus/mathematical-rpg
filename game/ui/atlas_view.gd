@@ -33,6 +33,13 @@ var _heading: Label
 var _name: Label
 var _coordinates: Label
 var _faction: Label
+var _province: Label
+var _cell_type: Label
+var _district_heading: Label
+var _card_scroll: ScrollContainer
+var _district_rows: VBoxContainer
+var _district_key := ""
+var _detail_density := 1.0
 var _connections: Label
 var _legend: Label
 
@@ -129,9 +136,16 @@ func _ready() -> void:
 	_details = DungeonStyle.column(7)
 	_details.mouse_filter = MOUSE_FILTER_IGNORE
 	_body.add_child(_details)
+	_card_scroll = ScrollContainer.new()
+	_card_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_card_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_card_scroll.follow_focus = true
+	_card_scroll.size_flags_vertical = SIZE_EXPAND_FILL
+	_details.add_child(_card_scroll)
 	_card = PanelContainer.new()
+	_card.size_flags_horizontal = SIZE_EXPAND_FILL
 	_card.add_theme_stylebox_override("panel", Engraving.skin("panel", 16))
-	_details.add_child(_card)
+	_card_scroll.add_child(_card)
 	var records := DungeonStyle.column(4)
 	_card.add_child(records)
 	_name = Engraving.label("", 26)
@@ -140,12 +154,23 @@ func _ready() -> void:
 	_coordinates.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	records.add_child(_coordinates)
 	records.add_child(_name)
+	_province = DungeonStyle.label("", 13, PAPER)
+	_province.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	records.add_child(_province)
+	_cell_type = DungeonStyle.label("", 13, PAPER)
+	_cell_type.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	records.add_child(_cell_type)
 	_faction = DungeonStyle.label("", 14, PAPER)
 	_faction.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	records.add_child(_faction)
 	_connections = DungeonStyle.label("", 11, MUTED)
 	_connections.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	records.add_child(_connections)
+	_district_heading = Engraving.label("РАЙОНЫ КЛЕТКИ", 11, GOLD)
+	records.add_child(_district_heading)
+	_district_rows = DungeonStyle.column(2)
+	_district_rows.size_flags_horizontal = SIZE_EXPAND_FILL
+	records.add_child(_district_rows)
 	_legend = DungeonStyle.label("", 11, MUTED)
 	_legend.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_legend.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -241,6 +266,17 @@ func _refresh() -> void:
 	var status := int(sector.get("status", 0))
 	var title := str(sector.get("title", ""))
 	var coord_text := "X %d   Y %d   Z %d" % [position.x, position.y, position.z]
+	var province := str(sector.get("province", "")) if status != 0 else ""
+	var cell_type := str(sector.get("cell_type", "")) if status != 0 else ""
+	var local_district := str(OutpostDistricts.NAMES.get(
+		_world.map.district_at.get(_world.player.cell, ""), "")) if _local else ""
+	_province.text = "Провинция: " + province
+	_province.visible = not province.is_empty()
+	_cell_type.text = "Тип клетки: " + cell_type
+	if not local_district.is_empty():
+		_cell_type.text += "\nСейчас: " + local_district
+	_cell_type.visible = not cell_type.is_empty()
+	_show_districts(sector.get("districts", []) if status == WorldState.VISITED and not _local else [])
 	if status == 0:
 		_name.text = "Неизвестный сектор"
 		_coordinates.text = coord_text
@@ -256,7 +292,7 @@ func _refresh() -> void:
 		var biome_name := ExplorationMap.NAMES[biome] if biome >= 0 and biome < ExplorationMap.NAMES.size() else ""
 		var faction := str(sector.get("faction", ""))
 		var reading := PackedStringArray()
-		if biome_name != title and not biome_name.is_empty():
+		if province.is_empty() and cell_type.is_empty() and biome_name != title and not biome_name.is_empty():
 			reading.append(biome_name)
 		if not faction.is_empty():
 			reading.append("Фракция: %s" % faction)
@@ -272,6 +308,52 @@ func _refresh() -> void:
 	)
 
 
+func _show_districts(districts: Array) -> void:
+	var visible_rows := PackedStringArray()
+	for district: Dictionary in districts:
+		var district_name := str(district.get("name", "")).strip_edges()
+		if district_name.is_empty():
+			continue
+		var level := str(district.get("level", "")).strip_edges()
+		if not level.is_empty():
+			district_name += " · " + level
+		var share := " %d%%" % roundi(float(district["percent"])) if district.has("percent") else ""
+		visible_rows.append(district_name + "\t" + share)
+	var key := "\n".join(visible_rows)
+	_district_heading.visible = not key.is_empty()
+	_district_rows.visible = _district_heading.visible
+	if key == _district_key:
+		return
+	_district_key = key
+	for child in _district_rows.get_children():
+		_district_rows.remove_child(child)
+		child.queue_free()
+	for formatted in visible_rows:
+		var parts := formatted.split("\t", true, 1)
+		var entry := HBoxContainer.new()
+		_district_rows.add_child(entry)
+		var caption := DungeonStyle.label(parts[0], 12, PAPER)
+		caption.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		caption.size_flags_horizontal = SIZE_EXPAND_FILL
+		entry.add_child(caption)
+		var percentage := Engraving.label(parts[1], 12, GOLD)
+		entry.add_child(percentage)
+	_card_scroll.set_deferred("scroll_vertical", 0)
+	_fit_card_height()
+	_fit_district_rows()
+
+
+func _fit_district_rows() -> void:
+	for row in _district_rows.get_children():
+		for label: Label in row.get_children():
+			_scale_label(label, 12, _detail_density)
+
+
+func _fit_card_height() -> void:
+	# The whole information card scrolls as one unit; the map and footer stay fixed.
+	_card_scroll.custom_minimum_size.y = clampf(size.y * 0.305, 150.0, 265.0) if _body.vertical else 105.0
+
+
 func _fit_layout() -> void:
 	var landscape := size.x >= size.y * 1.15
 	_body.vertical = not landscape
@@ -280,12 +362,18 @@ func _fit_layout() -> void:
 	var display_scale := get_viewport().get_final_transform().get_scale().y
 	var density := clampf(1.0 / maxf(0.01, display_scale), 1.0, 1.62) if landscape else 1.0
 	_details.custom_minimum_size.x = clampf(size.x * 0.252, 183.0, 382.0) if landscape else 0.0
-	_details.size_flags_vertical = SIZE_SHRINK_CENTER if landscape else SIZE_FILL
+	_details.size_flags_vertical = SIZE_FILL
 	_scale_label(_eyebrow, 11, density)
 	_scale_label(_heading, 26 if landscape else 29, density)
 	_scale_label(_name, 20 if landscape else 26, density)
 	_scale_label(_coordinates, 12, density)
 	_scale_label(_faction, 14, density)
+	_scale_label(_province, 13, density)
+	_scale_label(_cell_type, 13, density)
+	_scale_label(_district_heading, 11, density)
+	_detail_density = density
+	_fit_card_height()
+	_fit_district_rows()
 	_scale_label(_connections, 11, density)
 	_scale_label(_legend, 11, density)
 	_scale_label(_depth_heading, 11, density)

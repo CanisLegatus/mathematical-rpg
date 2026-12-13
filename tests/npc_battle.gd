@@ -123,7 +123,7 @@ func _test_procedural_approach() -> void:
 		"An adjacent hero is still prioritized over the mentor")
 
 func _test_generated_seed() -> void:
-	var world := WorldState.new(30, RULES, SETTINGS, REGULAR, ELITE, true, true)
+	var world := WorldState.new(30, RULES, SETTINGS, REGULAR, ELITE, true, true, true, false)
 	var turns := TurnSystem.new(world, MATH, true, true)
 	var post := world.map.mentor_cell
 	for i in range(3):
@@ -399,7 +399,7 @@ func _test_blocked_reinforcements() -> void:
 		"A shut door blocks reinforcement of either side; actors aren't teleported through it")
 
 func _test_generated_reinforcement() -> void:
-	var world := WorldState.new(32, RULES, SETTINGS, REGULAR, ELITE, true, true)
+	var world := WorldState.new(32, RULES, SETTINGS, REGULAR, ELITE, true, true, true, false)
 	var turns := TurnSystem.new(world, MATH, true, true)
 	for i in range(5):
 		turns.wait_turn(i+1)

@@ -17,12 +17,13 @@ const WATCH := ["captain", "guard"]
 
 static func install(world: WorldState) -> void:
 	var map := world.map
-	if world.coordinates != WorldAtlas.ORIGIN or map.biome != RoomCatalog.Biome.STARTER \
+	if (world.coordinates != WorldAtlas.ORIGIN and map.district_type.is_empty()) or map.biome != RoomCatalog.Biome.STARTER \
 			or map.outpost_populated or RoomDungeon.topology(map).is_empty():
 		return
 	map.outpost_populated = true
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash([world.seed_value, &"outpost_streets"])
+	rng.seed = hash([world.seed_value, &"outpost_streets"]) if map.district_type.is_empty() \
+		else hash([world.seed_value, world.coordinates, &"outpost_streets"])
 	var reserved := world.traversal_occupancy()
 	reserved[world.player.cell] = true
 	for gate in map.portals:
@@ -31,27 +32,41 @@ static func install(world: WorldState) -> void:
 			reserved[gate + delta] = true
 	var sites: Array[Vector2i] = []
 	var near: Array[Vector2i] = []
+	var markets: Array[Vector2i] = []
+	var wardens: Array[Vector2i] = []
 	var distances := map.distances(map.start)
 	for tile in map.room_index_at:
 		if reserved.has(tile) or map.medkits.has(tile) or tile.distance_squared_to(map.start) < 16 \
 				or not _open(map, tile):
 			continue
+		var district: String = map.district_at.get(tile, "")
+		if not map.district_type.is_empty():
+			if district == "military":
+				wardens.append(tile)
+			if district == "market":
+				markets.append(tile)
+			if district not in ["homes", "market", "library", "convoy"]:
+				continue
 		sites.append(tile)
 		var walk := distances[map.index(tile)]
 		if walk >= 4 and walk <= 20:
 			near.append(tile)
-	if sites.is_empty():
-		return
 	# A single patrol of two or three. Keep it together and in walking distance
 	# when the start room is large enough; never create a one-man patrol.
 	var places := near if not near.is_empty() else sites
-	var offset := rng.randi() % places.size()
+	if not map.district_type.is_empty():
+		places = wardens
+	var offset := rng.randi() % maxi(1, places.size())
 	for i in places.size():
 		var origin := places[(offset + i) % places.size()]
 		var escorts: Array[Vector2i] = []
 		for delta in DungeonMap.MOVE_DIRECTIONS:
-			if origin + delta in sites and map.can_step(origin, origin + delta, reserved):
-				escorts.append(origin + delta)
+			var fellow := origin + delta
+			if map.district_type.is_empty():
+				if fellow in sites and map.can_step(origin, fellow, reserved):
+					escorts.append(fellow)
+			elif fellow in wardens and DistrictRoutines.step_allowed(map, origin, fellow, 1, ["military"], reserved):
+				escorts.append(fellow)
 		if escorts.is_empty():
 			continue
 		_spawn(world, origin, "captain", 1)
@@ -61,7 +76,7 @@ static func install(world: WorldState) -> void:
 			sites.erase(escorts[j])
 		break
 	var residents := LOCALS.duplicate()
-	var named_count := rng.randi_range(1, 3)
+	var named_count := rng.randi_range(1, 3) if world.coordinates == WorldAtlas.ORIGIN else 0
 	var variant := rng.randi_range(0, 3)
 	for i in mini(sites.size(), named_count + rng.randi_range(2, 4)):
 		var tile: Vector2i = sites.pop_at(rng.randi() % sites.size())
@@ -70,7 +85,30 @@ static func install(world: WorldState) -> void:
 		else:
 			_spawn(world, tile, "citizen", i + 2, 1 + (variant + i) % 4)
 	if rng.randf() < SHOP_CHANCE:
-		_install_shop(world, sites, rng)
+		if map.district_type.is_empty():
+			_install_shop(world, sites, rng)
+		else:
+			_stock_district_shop(world, markets, rng)
+
+
+static func _stock_district_shop(world: WorldState, markets: Array[Vector2i], rng: RandomNumberGenerator) -> void:
+	var map := world.map
+	var occupied := world.traversal_occupancy()
+	var offset := rng.randi() % maxi(1, markets.size())
+	for i in markets.size():
+		var tile := markets[(i + offset) % markets.size()]
+		# Merchants use an actual generated room. A market square/road
+		# without a suitable enclosed shop doesn't guarantee a vendor.
+		var room: int = map.room_index_at.get(tile, -1)
+		if room < 0 or room >= map.room_bounds.size() or occupied.has(tile):
+			continue
+		var bounds := map.room_bounds[room]
+		if bounds.size.x < 4 or bounds.size.y < 4:
+			continue
+		var choices := SHOPS.keys()
+		var trader := _spawn(world, tile, choices[rng.randi() % choices.size()], 10)
+		trader.home_bounds = bounds
+		return
 
 
 static func _open(map: DungeonMap, tile: Vector2i) -> bool:
@@ -168,7 +206,8 @@ static func can_swap(world: WorldState, actor: EnemyState) -> bool:
 	var map := world.map
 	var from := world.player.cell
 	if map.portals.has(from) or map.portals.has(actor.cell) or map.exit in [from, actor.cell] \
-			or (actor.is_shopkeeper() and not actor.home_bounds.has_point(from)) \
+			or (actor.is_shopkeeper() and (not actor.home_bounds.has_point(from) \
+			or (not map.district_type.is_empty() and map.district_at.get(from, "") != "market"))) \
 			or (map.npc_battle != null and map.npc_battle.locks(actor)):
 		return false
 	var occupied := world.traversal_occupancy()
@@ -322,6 +361,8 @@ static func _escape_step(world: WorldState, actor: EnemyState, threats: Array[Fi
 				break
 		var score := 100.0 - 4.0 * steps + mini(distance, 8) if covered \
 				else 4.0 * mini(distance, 9) - 0.6 * steps
+		if covered and map.district_at.get(tile, "") in ["homes", "military"]:
+			score += 8.0
 		if tile != origin and (closest.call(first[tile]) as int) < initial:
 			score -= 35.0
 		if score > best_score:
@@ -332,7 +373,10 @@ static func _escape_step(world: WorldState, actor: EnemyState, threats: Array[Fi
 		for delta in DungeonMap.MOVE_DIRECTIONS:
 			var next := tile + delta
 			if depth.has(next) or map.portals.has(next) or next == map.exit \
-				or (actor.is_shopkeeper() and not actor.home_bounds.has_point(next)) \
+				or (actor.is_shopkeeper() and (not actor.home_bounds.has_point(next) \
+					or (not map.district_type.is_empty() and map.district_at.get(next, "") != "market"))) \
+				or (not map.district_type.is_empty() and not actor.is_shopkeeper() \
+					and not DistrictRoutines.step_allowed(map, tile, next, 1, DistrictRoutines.CIVIL, occupied)) \
 				or not map.can_step(tile, next, occupied):
 				continue
 			depth[next] = steps + 1
@@ -355,6 +399,15 @@ static func _idle(world: WorldState, actor: EnemyState, captain: EnemyState, occ
 	for _step in budget:
 		if rng.randf() < (0.25 if is_watch(actor) else 0.52):
 			continue
+		if not map.district_type.is_empty() and not actor.is_shopkeeper():
+			var next := DistrictRoutines.routine_step(world, actor, occupied)
+			if next != actor.cell:
+				var door := map.door_at(next)
+				if door != null and door.allows(DungeonDoor.Action.OPEN):
+					door.state = DungeonDoor.State.OPEN
+				else:
+					_move_actor(actor, next, occupied)
+			continue
 		var best := actor.cell
 		var top := -INF
 		for delta in DungeonMap.DIRECTIONS:
@@ -363,7 +416,7 @@ static func _idle(world: WorldState, actor: EnemyState, captain: EnemyState, occ
 				or map.doors.has(dest) or map.mentor_home_floor.has(dest) or dest == map.start:
 				continue
 			if actor.is_shopkeeper():
-				if not actor.home_bounds.has_point(dest):
+				if not actor.home_bounds.has_point(dest) or (not map.district_type.is_empty() and map.district_at.get(dest, "") != "market"):
 					continue
 			elif not map.room_index_at.has(dest) or not _open(map, dest):
 				continue

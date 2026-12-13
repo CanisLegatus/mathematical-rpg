@@ -15,6 +15,16 @@ const BIOME_TINTS: Array[Color] = [
 	Color("#7caabd"), Color("#c7b372"), Color("#e0bd88"), Color("#b794b3"),
 ]
 const FONT: Font = DungeonStyle.SERIF
+const DISTRICT_INKS := {
+	"military": Color("#958165"), "homes": Color("#9f754d"), "market": Color("#a18c58"),
+	"library": Color("#9b9863"), "catacombs": Color("#688577"), "crypt": Color("#82718f"),
+	"convoy": Color("#968367"), "cistern": Color("#5b8b92"), "pasture": Color("#777d51"),
+	"waste": Color("#856753"), "ruins": Color("#89877e"),
+}
+const CELL_CAPTIONS := {
+	"village": "Село", "market": "Торг", "approach": "Рубеж", "undercroft": "Ходы",
+	"archive": "Архив", "convoy": "Обоз", "waterworks": "Вода",
+}
 
 var _world: WorldState
 var _local := false
@@ -175,7 +185,11 @@ func _draw_sector_badge(rect: Rect2, at: Vector3i, sector: Dictionary) -> void:
 	var plaque := _octagon(center, radius)
 	draw_colored_polygon(plaque, Color("#252416"))
 	_outline(plaque, Color("#e1bd79"), 1.25)
-	_biome_mark(center, radius * 0.58, biome, PALE)
+	var short_type := str(CELL_CAPTIONS.get(sector.get("district_kind", ""), ""))
+	if short_type.is_empty():
+		_biome_mark(center, radius * 0.58, biome, PALE)
+	else:
+		_center_text(center, short_type, clampi(int(unit * 0.16), 8, 14), PALE)
 	var main := at == _world.coordinates
 	if main:
 		_diamond(rect.position + Vector2(unit * 0.80, unit * 0.21), maxf(3.0, unit * 0.088), Color("#ffde94"))
@@ -213,6 +227,9 @@ func _draw_local() -> void:
 		if not cell_rect.grow(12).intersects(Rect2(Vector2.ZERO, size)):
 			continue
 		var fill := tint if map.room_index_at.has(cell) else Color("#303735")
+		var district: String = map.district_at.get(cell, "")
+		if DISTRICT_INKS.has(district):
+			fill = fill.lerp(DISTRICT_INKS[district], 0.40)
 		if map.object_at(cell) != null:
 			fill = fill.darkened(0.18)
 		draw_rect(cell_rect, fill.lightened(0.21) if _in_sight.has(cell) else fill)

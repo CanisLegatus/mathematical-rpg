@@ -20,6 +20,7 @@ var elite_profile: EnemyProfile
 var coordinates: Vector3i = WorldAtlas.ORIGIN
 var global_map: WorldAtlas
 var _themed_run := false
+var _district_generation := true
 var _residents: Dictionary[Vector3i, Dictionary] = {}
 var _snapshots: Dictionary[Vector3i, Dictionary] = {}
 var _charted: Dictionary[Vector3i, int] = {}
@@ -34,8 +35,9 @@ var _arrival_hold := NO_EXIT
 
 
 func _init(run_seed: int, rules: GameBalance, settings: DungeonSettings, regular: EnemyProfile, elite: EnemyProfile,
-		themed_run: bool = false, global_expedition: bool = false, bootstrap: bool = true) -> void:
+		themed_run: bool = false, global_expedition: bool = false, bootstrap: bool = true, district_generation: bool = true) -> void:
 	seed_value = run_seed
+	_district_generation = district_generation
 	balance = rules
 	dungeon_settings = settings
 	regular_profile = regular
@@ -132,9 +134,20 @@ func atlas_sector(at: Vector3i) -> Dictionary:
 		if _charted.get(neighbor, UNKNOWN) != UNKNOWN:
 			links.append(neighbor)
 	var biome := global_map.biome_at(at)
+	var district_type := global_map.district_type_at(at) if _district_generation else ""
+	var districts: Array[Dictionary] = []
+	if status == VISITED:
+		if _residents.has(at):
+			var layout: DungeonMap = _residents[at]["map"]
+			districts = OutpostDistricts.breakdown(layout.district_at)
+		elif _snapshots.has(at):
+			districts = OutpostDistricts.breakdown(_snapshots[at].get("district_at", {}))
 	return {
 		"status": status, "biome": biome, "title": global_map.site_title(at),
 		"faction": global_map.faction_at(at), "links": links,
+		"province": global_map.province_at(at), "district_kind": district_type,
+		"cell_type": OutpostDistricts.TYPES.get(district_type, global_map.province_at(at)),
+		"districts": districts,
 	}
 
 
@@ -410,11 +423,15 @@ func _get_sector(at: Vector3i) -> Dictionary:
 		if biome < 0:
 			return {}
 		var local_seed := global_map.local_seed(at)
-		var layout := SectorLayouts.generate(biome, 1 + at.z * 2, local_seed, at == WorldAtlas.ORIGIN)
+		var level := 1 + at.z * 2
+		var intro := at == WorldAtlas.ORIGIN
+		var kind := global_map.district_type_at(at) if _district_generation else ""
+		var layout := SectorLayouts.generate(biome, level, local_seed, intro, kind)
 		_install_portals(layout, at)
 		var home_approach: Dictionary[Vector2i, bool] = {}
 		if at == WorldAtlas.ORIGIN and biome == RoomCatalog.Biome.STARTER:
 			home_approach = MentorHome.install(layout, local_seed)
+		OutpostDistricts.complete_surface(layout)
 		_install_internal_doors(layout, local_seed, home_approach)
 		local = {"map": layout, "enemies": _new_enemies(layout, at.z + 1, local_seed)}
 	_seed_medkit(local["map"], local["enemies"], global_map.local_seed(at))
@@ -669,7 +686,8 @@ func _install_internal_doors(layout: DungeonMap, local_seed: int,
 			# No keys yet: a rare lock can be forced, never a hard gate.
 			if rng.randf() < 0.095:
 				state = DungeonDoor.State.LOCKED
-		if home_approach.has(cell):
+		var inside := cell + candidate["axis"] as Vector2i
+		if home_approach.has(cell) or (not layout.district_type.is_empty() 				and layout.district_at.get(inside, "") in OutpostDistricts.CIVIC):
 			state = DungeonDoor.State.OPEN
 		if layout.add_door(DungeonDoor.new(cell, candidate["axis"], state)):
 			placed.append(cell)
@@ -718,6 +736,7 @@ func save_expedition(turn_count: int, path: String = DEFAULT_SAVE_PATH) -> Error
 		locals[at] = ExpeditionSave.encode_local(local["map"], local["enemies"])
 	return ExpeditionSave.write(path, {
 		"seed": seed_value, "coordinates": coordinates, "turn_count": turn_count,
+		"district_generation": _district_generation,
 		"player": ExpeditionSave.encode_player(player), "locals": locals,
 		"charted": _charted, "links": _known_links, "known_cells": _known_cells, "known_doors": _known_doors,
 	})
@@ -740,6 +759,7 @@ static func load_expedition(rules: GameBalance, settings: DungeonSettings, regul
 		if not data.get(key) is Dictionary:
 			return {}
 	var world := WorldState.new(data["seed"], rules, settings, regular, elite, true, true, false)
+	world._district_generation = data.get("district_generation", false) == true
 	var at: Vector3i = data["coordinates"]
 	if world.global_map.biome_at(at) == -1 or not data["locals"].has(at):
 		return {}

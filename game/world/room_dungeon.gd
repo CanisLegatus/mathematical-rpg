@@ -50,15 +50,25 @@ static func topology(map: DungeonMap) -> Dictionary:
 
 
 static func generate(biome: int, floor_number: int, seed: int, showcase: bool = false,
-		dice: Dictionary = {}) -> DungeonMap:
+		dice: Dictionary = {}, district_type := "") -> DungeonMap:
 	biome = clampi(biome, 0, RoomCatalog.KEYS.size() - 1)
 	var catalog: Array = RoomCatalog.get_rooms(biome)
 	var phase := phase_for_floor(floor_number)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed ^ ((biome + 1) * 0x5d588b65) ^ (floor_number * 0x6c078965)
 	var mixed := not showcase and not dice.is_empty()
+	var lots: Array[Dictionary] = []
 	var types: Array[int] = []
-	if showcase:
+	if not district_type.is_empty():
+		lots = OutpostDistricts.lots(district_type, seed, bool(dice.get("introductory", false)))
+		for lot in lots:
+			types.append(lot["type"])
+		dice = dice.duplicate()
+		dice["spacing"] = minf(0.27, float(dice["spacing"]))
+		dice["vacant"] = 0
+		dice["junctions"] = 0
+		dice["civic_rooms"] = lots.filter(func(lot: Dictionary) -> bool: return lot["id"] in OutpostDistricts.CIVIC).size()
+	elif showcase:
 		for type_id in range(catalog.size()):
 			types.append(type_id)
 	else:
@@ -87,7 +97,7 @@ static func generate(biome: int, floor_number: int, seed: int, showcase: bool = 
 			profile = _mixed_hall_profile(dice, rng) if mixed else _hall_profile(halls.get(i, "open_hall"), rng)
 		else:
 			profile = RoomCatalog.geometry_profile(catalog[type_id])
-		var plan := RoomGeometry.sample(profile, rng)
+		var plan := RoomGeometry.sample(profile, rng) if lots.is_empty() else OutpostDistricts.plan(profile, lots[i]["area"], rng)
 		plans.append(plan)
 		sector = sector.max(plan["size"])
 	# Showcases keep their stable 4×4 reading order.
@@ -95,7 +105,7 @@ static func generate(biome: int, floor_number: int, seed: int, showcase: bool = 
 	var rows := ceili(float(count) / float(columns))
 	var nodes: Array[Dictionary] = plans
 	var order: Array[int] = []
-	if mixed:
+	if mixed and lots.is_empty():
 		# Place room footprints and corridor junctions in a common shuffled
 		# growth order; an aisle anchor does not masquerade as an empty room.
 		nodes = []
@@ -196,6 +206,8 @@ static func generate(biome: int, floor_number: int, seed: int, showcase: bool = 
 			var motif := String(row[MOTIF])
 			_place_feature(map, i, cells, motif, doors, room_lanes[i], int(plans[i]["clearance"]), rng)
 			_apply_room_motif(map, type_id, bounds, cells, motif, float(row[COVERAGE]), rng)
+		if not lots.is_empty() and lots[i]["id"] in ["library", "homes", "market"]:
+			_furnish_outpost_lot(map, int(i), str(lots[i]["id"]), cells, room_lanes[i], doors, rng)
 		map.rooms.append(_representative(map, cells, bounds.get_center()))
 	if mixed:
 		map.start = map.rooms[order[0]] if order[0] >= 0 else expedition["node_cells"][0]
@@ -203,7 +215,10 @@ static func generate(biome: int, floor_number: int, seed: int, showcase: bool = 
 		map.start = map.rooms[0]
 	var distances := map.distances(map.start)
 	map.exit = _pick_exit(map, distances)
-	if not showcase:
+	if not lots.is_empty():
+		OutpostDistricts.classify(map, district_type, lots, expedition)
+		_place_district_enemies(map, room_cells, distances, rng)
+	elif not showcase:
 		_place_enemies(map, room_cells, distances, order[0], phase, rng)
 	if mixed and map.rooms.is_empty():
 		_seed_corridor_encounters(map, distances, rng)
@@ -754,3 +769,40 @@ static func _place_enemies(map: DungeonMap, room_cells: Array[Array], distances:
 				positions.append(p)
 		if not positions.is_empty():
 			map.enemy_spawns.append(positions[rng.randi_range(0, positions.size() - 1)])
+
+
+static func _place_district_enemies(map: DungeonMap, rooms: Array[Array], distances: PackedInt32Array,
+		rng: RandomNumberGenerator) -> void:
+	for cells in rooms:
+		var positions: Array[Vector2i] = []
+		for tile: Vector2i in cells:
+			if map.district_at.get(tile, "") in DistrictRoutines.SKELETON and map.is_floor(tile) \
+					and tile != map.exit and distances[map.index(tile)] >= 6:
+				positions.append(tile)
+		if not positions.is_empty():
+			map.enemy_spawns.append(positions[rng.randi_range(0, positions.size() - 1)])
+
+
+static func _furnish_outpost_lot(map: DungeonMap, index: int, district: String, cells: Array,
+		lane: Dictionary, doors: Dictionary, rng: RandomNumberGenerator) -> void:
+	var kind := FieldObject.HOME_BOOKSHELF if district == "library" else (
+		FieldObject.HOME_BENCH if district == "market" else FieldObject.HOME_CHAIR)
+	var free: Array[Vector2i] = []
+	var membership: Dictionary[Vector2i, bool] = {}
+	for cell: Vector2i in cells:
+		if map.is_floor(cell):
+			free.append(cell)
+			membership[cell] = true
+	var candidates := free.duplicate()
+	while not candidates.is_empty():
+		var tile: Vector2i = candidates.pop_at(rng.randi_range(0, candidates.size() - 1))
+		if lane.has(tile) or doors.has(tile) or tile == map.room_bounds[index].get_center():
+			continue
+		var wall := false
+		for delta in DungeonMap.DIRECTIONS:
+			if not map.is_surface(tile + delta):
+				wall = true
+		if not wall or not _stays_connected(free, membership, Rect2i(tile, Vector2i.ONE)):
+			continue
+		map.add_object(FieldObject.new(map.biome, -1, kind, Rect2i(tile, Vector2i.ONE)))
+		break

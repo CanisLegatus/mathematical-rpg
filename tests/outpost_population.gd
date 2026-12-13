@@ -103,7 +103,7 @@ func _test_shop(world: WorldState, actor: EnemyState) -> void:
 		var copy: DungeonMap = decoded.map
 		for door in copy.doors.values():
 			door.state = DungeonDoor.State.OPEN
-		_check(copy.distances(copy.start)[copy.index(centre)] >= 0, "reachable after opening doors")
+		_check(copy.distances(copy.start)[copy.index(actor.cell)] >= 0, "reachable after opening doors")
 	saved.enemies[-1].outpost.bounds = Rect2i()
 	_check(ExpeditionSave.decode_local(saved, REGULAR, ELITE, BALANCE).is_empty(), "invalid merchant bounds rejected")
 

@@ -118,6 +118,8 @@ static func encode_local(map: DungeonMap, enemies: Array[EnemyState]) -> Diction
 	return {
 		"size": map.size, "tiles": map.tiles, "start": map.start,
 		"outpost_populated": map.outpost_populated,
+		"district_type": map.district_type, "district_at": map.district_at,
+		"district_anchors": map.district_anchors,
 		"biome": map.biome, "rooms": map.rooms, "spawns": map.enemy_spawns, "mentor_cell": map.mentor_cell,
 		"mentor_battle_hp": map.mentor_battle_hp, "mentor_battle_stamina": map.mentor_battle_stamina,
 		"mentor_hostile": map.mentor_hostile,
@@ -159,6 +161,24 @@ static func decode_local(data: Variant, regular: EnemyProfile, elite: EnemyProfi
 	map.patrol_turns = clampi(patrol_age, 0, 1000000000) if patrol_age is int else 0
 	map.patrols_initialized = data.get("patrols_initialized", false) == true
 	map.outpost_populated = data.get("outpost_populated", false) == true
+	var district_type: Variant = data.get("district_type", "")
+	if district_type != "":
+		var labels: Variant = data.get("district_at")
+		var anchors: Variant = data.get("district_anchors")
+		if not district_type is String or not OutpostDistricts.TYPES.has(district_type) 				or not _dictionary_of(labels, TYPE_VECTOR2I, TYPE_STRING) or not anchors is Dictionary:
+			return {}
+		for tile: Vector2i in labels:
+			if not map.is_surface(tile) or not OutpostDistricts.NAMES.has(labels[tile]):
+				return {}
+		for id in anchors:
+			if not OutpostDistricts.NAMES.has(id) or not _array_of(anchors[id], TYPE_VECTOR2I):
+				return {}
+			for tile: Vector2i in anchors[id]:
+				if labels.get(tile) != id:
+					return {}
+		map.district_type = district_type
+		map.district_at.assign(labels)
+		map.district_anchors = anchors
 	map.biome = data["biome"]
 	map.exit = Vector2i(-1, -1)
 	map.rooms.assign(data["rooms"])

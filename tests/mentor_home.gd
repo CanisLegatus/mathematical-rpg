@@ -57,7 +57,7 @@ func _run() -> void:
 		four += int(lounge)
 		var furniture := {}
 		for prop in map.objects:
-			if not prop.is_household() or prop.kind == FieldObject.CAMPFIRE:
+			if not prop.is_household() or prop.kind == FieldObject.CAMPFIRE or not map.mentor_home_floor.has(prop.footprint.position):
 				continue
 			furniture[prop.kind] = true
 			var approach := false
@@ -119,7 +119,7 @@ func _test_routine(seed: int) -> void:
 		if map.mentor_home_activity >= 0:
 			var item: FieldObject
 			for object in map.objects:
-				if object.kind == map.mentor_home_activity:
+				if object.kind == map.mentor_home_activity and map.mentor_home_floor.has(object.footprint.position):
 					item = object
 					break
 			_check(item != null and item.is_adjacent(map.mentor_cell), "Each observed task occurs at its matching furnishing")

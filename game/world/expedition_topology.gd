@@ -28,7 +28,7 @@ static func plan(geometry: Array[Dictionary], biome_key: String, phase: int,
 		loop_rate = clampf(loop_rate * 0.26 + float(dice["braid"]) * 0.79, 0.05, 0.92)
 	# A deliberately closed detour may span 4, 6 or 8 chambers in either
 	# orientation, then the growth algorithm adds offshoots on any side.
-	if (count >= 6 and count - reserved_leaves >= 4
+	if (not dice.has("civic_rooms") and count >= 6 and count - reserved_leaves >= 4
 			and (style == "detour" or rng.randf() < loop_rate * (0.50 if mixed else 0.45))):
 		var dim_a := rng.randi_range(1, 2)
 		var dim_b := rng.randi_range(1, 2)

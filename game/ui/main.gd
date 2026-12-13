@@ -2100,6 +2100,11 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		if world.global_map != null:
 			_floor_label.text = "%s · глубина %d" % [ExplorationMap.NAMES[shown_biome], world.coordinates.z]
 			_floor_label.tooltip_text = "X %d · Y %d · Z %d" % [world.coordinates.x, world.coordinates.y, world.coordinates.z]
+			var district := str(OutpostDistricts.NAMES.get(world.map.district_at.get(player.cell, ""), ""))
+			if not district.is_empty():
+				_floor_label.text = district
+				_floor_label.tooltip_text += "\n%s · %s" % [world.global_map.province_at(world.coordinates),
+					OutpostDistricts.TYPES.get(world.map.district_type, "")]
 		else:
 			_floor_label.tooltip_text = ""
 		_atlas_button.visible = world.global_map != null

@@ -38,5 +38,5 @@ static func roll(seed: int, floor_number: int, introductory: bool = false) -> Di
 	}
 
 
-static func generate(biome: int, floor_number: int, seed: int, introductory: bool = false) -> DungeonMap:
-	return RoomDungeon.generate(biome, floor_number, seed, false, roll(seed, floor_number, introductory))
+static func generate(biome: int, floor_number: int, seed: int, introductory: bool = false, district_type := "") -> DungeonMap:
+	return RoomDungeon.generate(biome, floor_number, seed, false, roll(seed, floor_number, introductory), district_type)

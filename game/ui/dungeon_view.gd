@@ -14,6 +14,22 @@ const WOODCUT_SKELETON := "res://assets/woodcut/skeleton/field"
 const WOODCUT_MENTOR := "res://assets/woodcut/professor/mentor_field.png"
 const FOE: Texture2D = preload("res://assets/skeleton.png")
 const ELITE: Texture2D = preload("res://assets/elite.png")
+const DISTRICT_MATERIALS := {
+	"military": ["starter", Color("#ffffff")],
+	"market": ["lumber", Color("#d3ba97")],
+	"homes": ["beaver", Color("#d3bdac")],
+	"waste": ["outcast", Color("#ad9582")],
+	"ruins": ["starter", Color("#a7a48a")],
+	"catacombs": ["salt", Color("#94aaa6")],
+	"crypt": ["salt", Color("#b2a1b4")],
+	"library": ["archive", Color("#d7c6a2")],
+	"convoy": ["lumber", Color("#baa99a")],
+	"cistern": ["copper", Color("#9eadae")],
+	"road": ["starter", Color("#b8af98")],
+	"pasture": ["outcast", Color("#93a087")],
+}
+const DISTRICT_SOURCE := 30
+
 const ART_CELL := 128
 const ART_SCALE := float(CELL) / ART_CELL
 const RASTER := 2.0
@@ -932,6 +948,21 @@ func _set_tileset(biome: int) -> void:
 		for i in range(16):
 			floors.create_tile(Vector2i(i % 4, i / 4))
 		base.add_source(floors, 2)
+	if biome == RoomCatalog.Biome.STARTER and base_frames:
+		var list := DISTRICT_MATERIALS.keys()
+		for i in list.size():
+			var material: Array = DISTRICT_MATERIALS[list[i]]
+			var texture := _load_art("res://assets/rooms/%s-base.png" % material[0])
+			if texture == null or texture.get_width() < 5 * ART_CELL:
+				continue
+			var source := TileSetAtlasSource.new()
+			source.texture = texture
+			source.texture_region_size = base.tile_size
+			for x in range(2, 5):
+				var tile := Vector2i(x, 0)
+				source.create_tile(tile)
+				source.get_tile_data(tile, 0).modulate = material[1]
+			base.add_source(source, DISTRICT_SOURCE + i)
 	_tiles.tile_set = base
 
 	_motifs.scale = Vector2.ONE * ART_SCALE
@@ -1004,7 +1035,11 @@ func _rebuild(world: WorldState) -> void:
 				if map.biome == RoomCatalog.Biome.SPACEX and _base_texture_cell == ART_CELL:
 					coords = _space_floor_tile(map, cell, variation, coords)
 				var terrain := _local_floor_index(map, cell, variation)
-				if terrain >= 0 and _tiles.tile_set.has_source(2):
+				var district: String = map.district_at.get(cell, "")
+				var district_source := DISTRICT_SOURCE + DISTRICT_MATERIALS.keys().find(district) if not district.is_empty() else -1
+				if district_source >= DISTRICT_SOURCE and _tiles.tile_set.has_source(district_source):
+					_tiles.set_cell(cell, district_source, coords)
+				elif terrain >= 0 and _tiles.tile_set.has_source(2):
 					_tiles.set_cell(cell, 2, Vector2i(terrain % 4, terrain / 4))
 				else:
 					_tiles.set_cell(cell, 0, coords)

@@ -333,7 +333,7 @@ static func idle_step(map: DungeonMap, occupied: Dictionary, may_move: bool) -> 
 	for attempt in range(ROUTINE.size()):
 		var kind := ROUTINE[map.mentor_home_stage]
 		for item in map.objects:
-			if item.kind == kind:
+			if item.kind == kind and map.mentor_home_floor.has(item.footprint.position):
 				useful = item
 				break
 		if useful != null:
