@@ -4,9 +4,9 @@
   <p><strong>Knowledge is power.</strong></p>
   <p>Пошаговое подземелье, где знание превращается в магию.</p>
   <p>
-    <a href="https://github.com/CanisLegatus/mathematical-rpg/releases/download/v0.10.16/MathematicalRPG-0.10.16-Preview.apk">Скачать APK</a> ·
-    <a href="https://github.com/CanisLegatus/mathematical-rpg/releases/download/v0.10.16/MathematicalRPG-0.10.16-Linux-x86_64.zip">Скачать для Linux</a> ·
-    <a href="https://github.com/CanisLegatus/mathematical-rpg/releases/tag/v0.10.16">Релиз 0.10.16</a>
+    <a href="https://github.com/CanisLegatus/mathematical-rpg/releases/download/v0.10.17/MathematicalRPG-0.10.17-Preview.apk">Скачать APK</a> ·
+    <a href="https://github.com/CanisLegatus/mathematical-rpg/releases/download/v0.10.17/MathematicalRPG-0.10.17-Linux-x86_64.zip">Скачать для Linux</a> ·
+    <a href="https://github.com/CanisLegatus/mathematical-rpg/releases/tag/v0.10.17">Релиз 0.10.17</a>
   </p>
 </div>
 
@@ -48,7 +48,7 @@
 
 ## Состояние проекта
 
-**0.10.16 — публичное превью, не финальный релиз.** [Дорожная карта](ROADMAP.md) фиксирует оставшуюся работу без обещаний по датам. [История версий](CHANGELOG.md) показывает, что уже выпущено.
+**0.10.17 — публичное превью, не финальный релиз.** [Дорожная карта](ROADMAP.md) фиксирует оставшуюся работу без обещаний по датам. [История версий](CHANGELOG.md) показывает, что уже выпущено.
 
 ### Для разработчиков
 
