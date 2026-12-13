@@ -1,6 +1,8 @@
 class_name BattleView
 extends Control
 
+const Engraving = preload("res://game/ui/engraved_arena_style.gd")
+
 signal action_chosen(action: CombatSystem.Action)
 signal submitted(answer: String)
 signal combat_inventory_requested
@@ -55,11 +57,12 @@ func _ready() -> void:
 	content.add_child(_header)
 	var title := HBoxContainer.new()
 	_header.add_child(title)
-	_enemy_name = DungeonStyle.label("", 28, DungeonStyle.PAPER, true)
+	_enemy_name = Engraving.label("", 28)
 	_enemy_name.size_flags_horizontal = SIZE_EXPAND_FILL
 	_enemy_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title.add_child(_enemy_name)
 	_combat_backpack = DungeonStyle.button("", 46, 15)
+	Engraving.hud_button(_combat_backpack, false, false, 15)
 	_combat_backpack.name = "CombatBackpack"
 	_combat_backpack.custom_minimum_size.x = 48
 	_combat_backpack.icon = preload("res://assets/ui/inventory/backpack.png")
@@ -98,19 +101,19 @@ func _ready() -> void:
 	_portrait.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	_panel = PanelContainer.new()
-	_panel.add_theme_stylebox_override("panel", DungeonStyle.art_panel())
+	_panel.add_theme_stylebox_override("panel", Engraving.skin("panel", 10))
 	content.add_child(_panel)
 	var controls := DungeonStyle.column(8)
 	_panel.add_child(controls)
 	var hint_row := HBoxContainer.new()
 	controls.add_child(hint_row)
-	_hint = DungeonStyle.label("", 14, DungeonStyle.GOLD)
+	_hint = Engraving.label("", 14, Engraving.GOLD)
 	_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hint_row.add_child(_hint)
-	_clock = DungeonStyle.label("", 14, DungeonStyle.GOLD)
+	_clock = Engraving.label("", 14, Engraving.GOLD)
 	hint_row.add_child(_clock)
 
-	_prompt = DungeonStyle.label("", 34, DungeonStyle.PAPER, true)
+	_prompt = Engraving.label("", 34)
 	_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_prompt.custom_minimum_size.y = 52
 	controls.add_child(_prompt)
@@ -124,6 +127,7 @@ func _ready() -> void:
 	var tooltips: PackedStringArray = ["Обычная атака", "Заклинание Исчисления — решить задачу", "Защитная стойка вместо атаки · до +5 выносливости"]
 	for i in range(ACTIONS.size()):
 		var option: Button = DungeonStyle.button(captions[i], 45, 15)
+		Engraving.hud_button(option, false, false, 15)
 		option.tooltip_text = tooltips[i]
 		option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		option.pressed.connect(action_chosen.emit.bind(ACTIONS[i]))
@@ -136,6 +140,7 @@ func _ready() -> void:
 	controls.add_child(_keypad)
 	for digit in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "⌫", "0", "−", "↵"]:
 		var key: Button = DungeonStyle.button(digit, 48, 21)
+		Engraving.hud_button(key, false, digit == "↵", 21)
 		key.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_keypad.add_child(key)
 		match digit:

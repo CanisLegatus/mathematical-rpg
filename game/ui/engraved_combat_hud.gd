@@ -7,6 +7,7 @@ signal roster_requested
 signal mode_changed
 
 const Art = preload("res://game/ui/engraved_arena_style.gd")
+const TapScroll = preload("res://game/ui/tap_scroll.gd")
 const CATEGORIES := ["damage", "heal", "shield", "control"]
 const TITLES := ["Урон", "Лечение", "Защита", "Контроль"]
 
@@ -23,6 +24,7 @@ var _opponent_hp: Label
 var _opponent_stance: Label
 var _categories: Dictionary
 var _cards: VBoxContainer
+var _spell_scroll: TapScroll
 var _confirm: Button
 var _values: Array[Label] = []
 var _dial: CombatTurnDial
@@ -92,7 +94,8 @@ func setup(physical: Control) -> void:
 	page.size_flags_horizontal = SIZE_EXPAND_FILL
 	page.add_theme_stylebox_override("panel", Art.skin("panel", 3))
 	_book.add_child(page)
-	var scroll := ScrollContainer.new()
+	var scroll := TapScroll.new()
+	_spell_scroll = scroll
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.custom_minimum_size.y = 205
 	scroll.size_flags_vertical = SIZE_EXPAND_FILL
@@ -103,6 +106,7 @@ func setup(physical: Control) -> void:
 	_page_footer = _footer()
 	_card_rail.add_child(_page_footer)
 	_cards = VBoxContainer.new()
+	_cards.mouse_filter = MOUSE_FILTER_IGNORE
 	_cards.size_flags_horizontal = SIZE_EXPAND_FILL
 	_cards.add_theme_constant_override("separation", 4)
 	scroll.add_child(_cards)
@@ -283,6 +287,7 @@ func _spell_card(spec: Dictionary) -> void:
 	Art.hud_button(card, active, false, 13)
 	card.disabled = not _choice
 	card.pressed.connect(func() -> void: selected.emit(spec))
+	_spell_scroll.register_tap(card)
 	var caption := HBoxContainer.new()
 	caption.add_theme_constant_override("separation", 6)
 	caption.mouse_filter = Control.MOUSE_FILTER_IGNORE

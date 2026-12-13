@@ -109,6 +109,11 @@ var _question: Label
 var _answer: LineEdit
 var _result: Label
 var _exit: Button
+var _outcome_panel: PanelContainer
+var _outcome_title: Label
+var _outcome_note: Label
+var _outcome_resources: Label
+var _outcome_exit: Button
 var _professor: ProfessorAnimator
 var _skeleton: ShieldSkeletonAnimator
 var _rigs: Array[ShieldSkeletonAnimator] = []
@@ -392,6 +397,33 @@ func _ready() -> void:
 	_exit = _button("Остановить спарринг", GOLD)
 	_exit.pressed.connect(_leave)
 	controls.add_child(_exit)
+	_outcome_panel = PanelContainer.new()
+	_outcome_panel.name = "BattleOutcome"
+	_outcome_panel.add_theme_stylebox_override("panel", Engraving.skin("panel", 13))
+	controls.add_child(_outcome_panel)
+	var report := DungeonStyle.column(8)
+	_outcome_panel.add_child(report)
+	var folio := Engraving.label("ИТОГ БОЯ", 12, Engraving.GOLD)
+	folio.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	report.add_child(folio)
+	_outcome_title = Engraving.label("", 28)
+	_outcome_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	report.add_child(_outcome_title)
+	_outcome_note = Engraving.label("", 13, Engraving.MUTED)
+	_outcome_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_outcome_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	report.add_child(_outcome_note)
+	_outcome_resources = Engraving.label("", 14)
+	_outcome_resources.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_outcome_resources.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	report.add_child(_outcome_resources)
+	_outcome_exit = _button("Вернуться", GOLD)
+	Engraving.hud_button(_outcome_exit, false, true, 18)
+	_outcome_exit.custom_minimum_size.y = 48
+	_outcome_exit.pressed.connect(_leave)
+	report.add_child(_outcome_exit)
+	_outcome_panel.hide()
+
 	resized.connect(_responsive.bind(body, stage_panel))
 	_responsive(body, stage_panel)
 
@@ -1444,8 +1476,8 @@ func _update() -> void:
 	_send.disabled = not (question or reacting)
 	for key: Button in _keypad_grid.get_children():
 		key.disabled = not (question or reacting)
-	_status.visible = composing or ended
-	_result.visible = ended
+	_status.visible = composing
+	_result.hide()
 	if question or reacting:
 		_question.text = _duel.question_prompt
 	if not _incoming.is_empty():
@@ -1457,7 +1489,14 @@ func _update() -> void:
 	var live := _skeleton_mode or _duel is HostileResidentDuel
 	_exit.text = ("Продолжить" if ended else "") if live else ("Вернуться к заставе" if ended else "Остановить спарринг")
 	_exit.disabled = _playing
-	_exit.visible = not composing and (ended or not live)
+	_exit.visible = not composing and not ended and not live
+	_outcome_panel.visible = ended
+	if ended:
+		_outcome_title.text = "Победа" if _duel.phase == ProfessorDuel.Phase.VICTORY else ("Путник пал" if live else "Спарринг окончен")
+		_outcome_title.add_theme_color_override("font_color", Engraving.GOLD if _duel.phase == ProfessorDuel.Phase.VICTORY else Engraving.RED)
+		_outcome_note.text = _status_text() if _upper_result.is_empty() else _upper_result
+		_outcome_resources.text = "Здоровье  %s     Исчисление  %s" % [(_left["hp"]["amount"] as Label).text, (_left["calc"]["amount"] as Label).text]
+		_outcome_exit.text = _exit.text
 	var defense := _buttons[ProfessorDuel.Action.BLOCK] as Button
 	defense.text = "Защита"
 	defense.tooltip_text = "Блок и повышенный шанс уворота. После обмена: до +%d выносливости." % ProfessorDuel.DEFENSE_RECOVERY

@@ -4,6 +4,8 @@ extends Control
 signal closed
 signal inspected
 signal practice_requested
+
+const Chrome := preload("res://game/ui/engraved_story_chrome.gd")
 var object: FieldObject
 var _title_label: Label
 var _room_label: Label
@@ -17,8 +19,7 @@ var _ambient: Node2D
 
 func _ready() -> void:
 	mouse_filter = MOUSE_FILTER_STOP
-	var backdrop := ColorRect.new()
-	backdrop.color = Color("#10151d")
+	var backdrop := DungeonStyle.shade(Color("#11140e"))
 	add_child(backdrop)
 	backdrop.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 
@@ -26,42 +27,52 @@ func _ready() -> void:
 	add_child(margin)
 	margin.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	for side in ["top", "bottom", "left", "right"]:
-		margin.add_theme_constant_override("margin_" + side, 22)
-	var column := DungeonStyle.column(14)
+		margin.add_theme_constant_override("margin_" + side, 14)
+	var column := DungeonStyle.column(9)
 	margin.add_child(column)
-	column.add_child(DungeonStyle.label("ВЗАИМОДЕЙСТВИЕ", 13, DungeonStyle.GOLD))
-	_title_label = DungeonStyle.label("", 30, DungeonStyle.PAPER, true)
+	var figure := PanelContainer.new()
+	Chrome.panel(figure, 14)
+	figure.size_flags_vertical = SIZE_EXPAND_FILL
+	column.add_child(figure)
+	var stage := DungeonStyle.column(7)
+	figure.add_child(stage)
+	stage.add_child(Chrome.caption("ВЗАИМОДЕЙСТВИЕ"))
+	_title_label = EngravedArenaStyle.label("", 27)
 	_title_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	column.add_child(_title_label)
-	_room_label = DungeonStyle.label("", 15, DungeonStyle.MUTED)
-	column.add_child(_room_label)
-
-	var frame := PanelContainer.new()
-	frame.add_theme_stylebox_override("panel", DungeonStyle.box(DungeonStyle.PANEL, DungeonStyle.LINE, 10))
-	frame.size_flags_vertical = SIZE_EXPAND_FILL
-	column.add_child(frame)
-	_art = TextureRect.new()
-	_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_art.custom_minimum_size = Vector2(192, 230)
-	_art.mouse_filter = MOUSE_FILTER_IGNORE
-	frame.add_child(_art)
+	stage.add_child(_title_label)
+	stage.add_child(Chrome.divider())
+	_art = DungeonStyle.image_rect(null, false)
+	_art.custom_minimum_size = Vector2(110, 82)
+	_art.size_flags_vertical = SIZE_EXPAND_FILL
+	stage.add_child(_art)
 	_art.resized.connect(_refresh_ambient)
-	_description = DungeonStyle.label("", 15, DungeonStyle.PAPER)
-	_description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_description.custom_minimum_size.y = 56
-	column.add_child(_description)
-	_inspect = DungeonStyle.button("Осмотреть", 50, 17)
-	_inspect.focus_mode = Control.FOCUS_ALL
-	_inspect.pressed.connect(inspect)
-	column.add_child(_inspect)
-	_practice = DungeonStyle.button("Практика", 50, 17)
+
+	var folio := PanelContainer.new()
+	Chrome.panel(folio, 13)
+	column.add_child(folio)
+	var actions := DungeonStyle.column(7)
+	folio.add_child(actions)
+	_room_label = Chrome.caption("", EngravedArenaStyle.GOLD)
+	_room_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	actions.add_child(_room_label)
+	_description = Chrome.prose()
+	_description.custom_minimum_size.y = 47
+	actions.add_child(_description)
+	_practice = Chrome.button("Учиться по книгам", true)
 	_practice.pressed.connect(func() -> void: practice_requested.emit())
-	column.add_child(_practice)
-	_back = DungeonStyle.button("Вернуться к карте", 50, 17)
-	_back.focus_mode = Control.FOCUS_ALL
+	actions.add_child(_practice)
+	var choices := HBoxContainer.new()
+	choices.add_theme_constant_override("separation", 6)
+	actions.add_child(choices)
+	_inspect = Chrome.button("Осмотреть", false)
+	_inspect.size_flags_horizontal = SIZE_EXPAND_FILL
+	_inspect.pressed.connect(inspect)
+	choices.add_child(_inspect)
+	_back = Chrome.button("К карте")
+	_back.tooltip_text = "Вернуться к карте"
+	_back.size_flags_horizontal = SIZE_EXPAND_FILL
 	_back.pressed.connect(func() -> void: closed.emit())
-	column.add_child(_back)
+	choices.add_child(_back)
 	hide()
 
 

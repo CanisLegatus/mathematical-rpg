@@ -28,6 +28,30 @@ func _run() -> void:
 	_check(book_tab.button_pressed and _named(sheet, "SpellbookResults") != null, "book opens from folio UI")
 	for id in ["force", "starfall", "heal"]:
 		_check(_named(sheet, "SpellFamily_" + id) != null, "known spell family %s" % id)
+	# A physical viewport swipe that starts on a tier card must move the
+	# scroll, not select that tier. A short release on the same card selects.
+	var force_two := _named(sheet, "SpellTierTab_force_2") as Control
+	var scroll := sheet._scroll as ScrollContainer
+	if force_two != null:
+		var point := force_two.get_global_transform_with_canvas() * (force_two.size * 0.5)
+		_check(scroll.get_global_rect().has_point(point), "tier card is a visible touch target")
+		_touch(point, true)
+		var travel := Vector2(0, -68)
+		var drag := InputEventScreenDrag.new()
+		drag.index = 0
+		drag.position = point + travel
+		drag.relative = travel
+		root.push_input(drag, true)
+		_touch(point + travel, false)
+		await _frames()
+		_check(scroll.scroll_vertical >= 60 and _named(sheet, "SpellTier_force_1") != null
+			and _named(sheet, "SpellTier_force_2") == null, "viewport swipe scrolls without activating the tier")
+		scroll.scroll_vertical = 0
+		await _frames()
+		_touch(point, true)
+		_touch(point, false)
+		await _frames()
+		_check(_named(sheet, "SpellTier_force_2") != null, "short touchscreen tap changes the selected tier")
 	var school := _named(sheet, "SpellSchoolFilter") as OptionButton
 	_check(school != null and school.item_count == 2 and school.get_item_metadata(1) == Knowledge.MATH,
 		"only used schools are offered")
@@ -105,6 +129,14 @@ func _click(control: Control) -> void:
 		event.position = position
 		event.pressed = pressed
 		root.push_input(event, true)
+
+func _touch(at: Vector2, down: bool) -> void:
+	var event := InputEventScreenTouch.new()
+	event.index = 0
+	event.position = at
+	event.pressed = down
+	root.push_input(event, true)
+
 
 func _check(condition: bool, why: String) -> void:
 	_checks += 1

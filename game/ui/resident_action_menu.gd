@@ -5,6 +5,8 @@ extends Control
 signal action_selected(action: StringName)
 signal dismissed
 
+const Chrome := preload("res://game/ui/engraved_story_chrome.gd")
+
 var _heading: Label
 var _hint: Label
 var _talk: Button
@@ -20,7 +22,7 @@ var _can_swap := false
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	theme = DungeonStyle.make_theme()
-	var shade := DungeonStyle.shade(Color("#05080d74"))
+	var shade := DungeonStyle.shade(Chrome.SHADE)
 	add_child(shade)
 	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
@@ -39,22 +41,21 @@ func _ready() -> void:
 
 	var card := PanelContainer.new()
 	card.custom_minimum_size.x = 288
-	var frame := DungeonStyle.box(Color("#101820"), DungeonStyle.GOLD, 16)
-	frame.set_corner_radius_all(10)
-	card.add_theme_stylebox_override("panel", frame)
+	Chrome.panel(card, 14)
+	resized.connect(func() -> void:
+		card.custom_minimum_size.x = minf(444, maxf(1, size.x - 34)))
 	center.add_child(card)
 	var column := DungeonStyle.column(8)
 	card.add_child(column)
 
-	_heading = DungeonStyle.label("", 20, DungeonStyle.PAPER, true)
-	_heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_heading = EngravedArenaStyle.label("", 24)
+	_heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	column.add_child(_heading)
-	_hint = DungeonStyle.label("", 13, DungeonStyle.MUTED)
-	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_hint = Chrome.prose("", EngravedArenaStyle.MUTED, 13)
 	column.add_child(_hint)
+	column.add_child(Chrome.divider())
 
-	_talk = _add_button(column, "Поговорить", DungeonStyle.GOLD)
+	_talk = _add_button(column, "Говорить", EngravedArenaStyle.GOLD)
 	_talk.pressed.connect(action_selected.emit.bind(&"talk"))
 	_swap = _add_button(column, "Поменяться местами", DungeonStyle.STEEL)
 	_swap.pressed.connect(action_selected.emit.bind(&"swap"))
@@ -68,10 +69,9 @@ func _ready() -> void:
 
 
 func _add_button(parent: VBoxContainer, title: String, edge: Color) -> Button:
-	var button := DungeonStyle.button(title, 44, 15)
-	var face := DungeonStyle.box(Color("#19232d"), edge, 9)
-	face.set_corner_radius_all(6)
-	button.add_theme_stylebox_override("normal", face)
+	var button := Chrome.button(title, edge == EngravedArenaStyle.GOLD)
+	if edge == DungeonStyle.RED:
+		button.add_theme_color_override("font_color", EngravedArenaStyle.RED)
 	parent.add_child(button)
 	return button
 
@@ -109,7 +109,7 @@ func _sync_choices() -> void:
 	_attack.visible = not _confirming
 	_confirm.visible = _confirming
 	_back.text = "Отмена" if _confirming else "Закрыть"
-	_hint.visible = _hostile or _confirming or not _can_swap
+	_hint.show()
 	_hint.text = "Это сделает персонажа и его отряд враждебными." if _confirming else (
-		"Враждебен" if _hostile else "Здесь нельзя поменяться местами.")
-	_hint.add_theme_color_override("font_color", DungeonStyle.RED if _hostile or _confirming else DungeonStyle.MUTED)
+		"ВРАЖДЕБЕН" if _hostile else ("РЯДОМ" if _can_swap else "Здесь нельзя поменяться местами."))
+	_hint.add_theme_color_override("font_color", EngravedArenaStyle.RED if _hostile or _confirming else EngravedArenaStyle.GOLD)

@@ -4,12 +4,14 @@ extends ColorRect
 signal closed
 signal trade_requested
 
+const Chrome := preload("res://game/ui/engraved_story_chrome.gd")
 const Stories := preload("res://game/ui/outpost_stories.gd")
 
 var _art: TextureRect
 var _title: Label
 var _line: Label
 var _choices: VBoxContainer
+var _scroll: ScrollContainer
 var _story: Dictionary
 var _key: String
 var _merchant: bool
@@ -19,37 +21,12 @@ var _heard := {}
 
 func _ready() -> void:
 	hide()
-	color = DungeonStyle.INK
-	mouse_filter = Control.MOUSE_FILTER_STOP
-	_art = DungeonStyle.image_rect(null, false)
-	add_child(_art)
-	_art.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	_art.offset_bottom = -421
-
-	var frame := PanelContainer.new()
-	var style := DungeonStyle.box(Color("#101720fa"), Color("#96754b"), 14)
-	style.set_corner_radius_all(11)
-	frame.add_theme_stylebox_override("panel", style)
-	add_child(frame)
-	frame.set_anchors_and_offsets_preset(PRESET_BOTTOM_WIDE)
-	frame.offset_left = 12
-	frame.offset_right = -12
-	frame.offset_bottom = -12
-	frame.offset_top = -428
-	frame.grow_vertical = GROW_DIRECTION_BEGIN
-	frame.resized.connect(func() -> void: _art.offset_bottom = -frame.size.y - 5)
-	var content := DungeonStyle.column(7)
-	frame.add_child(content)
-	content.add_child(DungeonStyle.label("СТАРАЯ ЗАСТАВА", 11, DungeonStyle.GOLD))
-	_title = DungeonStyle.label("", 24, DungeonStyle.PAPER, true)
-	_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	content.add_child(_title)
-	_line = DungeonStyle.label("", 16)
-	_line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_line.custom_minimum_size.y = 80
-	content.add_child(_line)
-	_choices = DungeonStyle.column(5)
-	content.add_child(_choices)
+	var book := Chrome.portrait_book(self, "СТАРАЯ ЗАСТАВА", dismiss)
+	_art = book["art"]
+	_title = book["title"]
+	_line = book["line"]
+	_choices = book["choices"]
+	_scroll = book["scroll"]
 
 
 func present(role: String, variant: int = 1, display_name: String = "") -> void:
@@ -73,6 +50,7 @@ func dismiss() -> void:
 
 
 func _page(line: String) -> void:
+	_scroll.scroll_vertical = 0
 	_line.text = line
 	for child in _choices.get_children():
 		_choices.remove_child(child)
@@ -80,10 +58,9 @@ func _page(line: String) -> void:
 
 
 func _option(title: String, action: Callable, heard := false) -> void:
-	var button := DungeonStyle.button(title, 44, 15)
-	button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var button := Chrome.option(title, _choices.get_child_count() == 0 and not heard)
 	if heard:
-		button.add_theme_color_override("font_color", DungeonStyle.MUTED)
+		button.add_theme_color_override("font_color", EngravedArenaStyle.MUTED)
 	button.pressed.connect(action)
 	_choices.add_child(button)
 

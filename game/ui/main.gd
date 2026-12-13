@@ -1,5 +1,11 @@
 extends Control
 
+const Engraving = preload("res://game/ui/engraved_arena_style.gd")
+const MENU_COVER: Texture2D = preload("res://assets/ui/expedition/threshold.webp")
+const MENU_ICON: Texture2D = preload("res://assets/ui/expedition/menu.svg")
+const COMBAT_INVENTORY_Z := 32
+const TapScroll = preload("res://game/ui/tap_scroll.gd")
+
 const CharacterSheet = preload("res://game/ui/character_sheet.gd")
 const InventoryPanel = preload("res://game/ui/inventory_panel.gd")
 const BALANCE: GameBalance = preload("res://data/balance.tres")
@@ -69,6 +75,14 @@ var _save_path := "user://expedition.save"
 var _dungeon_view: DungeonView
 var _seed_input: LineEdit
 var _menu_title: Label
+var _menu_cover: TextureRect
+var _menu_home: VBoxContainer
+var _menu_setup: VBoxContainer
+var _menu_cases: VBoxContainer
+var _cases_scroll: TapScroll
+var _new_menu_run: Button
+var _field_stamina_label: Label
+var _field_mana_label: Label
 var _menu_summary: Label
 var _floor_label: Label
 var _health_label: Label
@@ -194,72 +208,135 @@ func _ready() -> void:
 
 
 func _build_menu() -> void:
-	_menu = DungeonStyle.column(12)
+	_menu = DungeonStyle.column(8)
+	_menu.name = "ExpeditionMenu"
 	add_child(_menu)
 	_menu.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	_menu.offset_left = 30
-	_menu.offset_right = -30
-	_menu.offset_top = 34
-	_menu.offset_bottom = -36
-	var brand: Label = DungeonStyle.label("MATHEMATICAL RPG   /   %s" % ProjectSettings.get_setting("application/config/version"), 14, DungeonStyle.GOLD)
-	_menu.add_child(brand)
-	_menu_title = DungeonStyle.label("Первое\nподземелье", 44, DungeonStyle.PAPER, true)
-	_menu_title.add_theme_constant_override("line_spacing", -8)
+	_menu.offset_top = 18
+	_menu.offset_bottom = -13
+	var masthead := Engraving.label("ЗНАНИЕ — СИЛА", 12, Engraving.GOLD)
+	masthead.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_menu.add_child(masthead)
+	_menu_title = Engraving.label("KRPG", 53)
+	_menu_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_menu.add_child(_menu_title)
-	var illustration: TextureRect = DungeonStyle.image_rect(BattleView.ELITE_PORTRAIT, false)
-	illustration.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_menu.add_child(illustration)
+
+	_menu_cover = DungeonStyle.image_rect(MENU_COVER, false)
+	_menu_cover.size_flags_vertical = SIZE_EXPAND_FILL
+	_menu_cover.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_menu_cover.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_menu_cover.clip_contents = true
+	_menu_cover.mouse_filter = MOUSE_FILTER_IGNORE
+	_menu.add_child(_menu_cover)
+
 	var frame := PanelContainer.new()
-	frame.add_theme_stylebox_override("panel", DungeonStyle.art_panel())
+	frame.add_theme_stylebox_override("panel", Engraving.skin("panel", 13))
 	_menu.add_child(frame)
-	var entry: VBoxContainer = DungeonStyle.column(12)
+	var entry := DungeonStyle.column(7)
 	frame.add_child(entry)
-	_menu_summary = DungeonStyle.label("Исследуйте соседние подземелья и спускайтесь глубже.", 16, DungeonStyle.PAPER)
+	_menu_summary = Engraving.label("", 14, Engraving.MUTED)
 	_menu_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	entry.add_child(_menu_summary)
+	_menu_home = DungeonStyle.column(7)
+	_menu_setup = DungeonStyle.column(7)
+	_menu_cases = DungeonStyle.column(6)
+	for page in [_menu_home, _menu_setup, _menu_cases]:
+		entry.add_child(page)
+
+	_resume_button = _overlay_button("Продолжить экспедицию", 52, 18, true)
+	_resume_button.pressed.connect(_resume_run)
+	_menu_home.add_child(_resume_button)
+	_new_menu_run = _overlay_button("Новая экспедиция", 49, 18)
+	_new_menu_run.pressed.connect(_show_menu_page.bind(1))
+	_menu_home.add_child(_new_menu_run)
+	var showcase := _overlay_button("Витрины биомов", 48, 16)
+	showcase.pressed.connect(_show_menu_page.bind(2))
+	_menu_home.add_child(showcase)
+
 	_seed_input = LineEdit.new()
+	_seed_input.name = "DungeonSeed"
 	_seed_input.placeholder_text = "Код подземелья (необязательно)"
 	_seed_input.max_length = 11
 	_seed_input.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER
 	_seed_input.custom_minimum_size.y = 48
+	_seed_input.add_theme_stylebox_override("normal", Engraving.skin("button", 10))
+	_seed_input.add_theme_stylebox_override("focus", Engraving.skin("chosen", 10))
+	_seed_input.add_theme_color_override("font_color", Engraving.IVORY)
 	_seed_input.text_submitted.connect(func(_value: String) -> void: _request_start())
-	entry.add_child(_seed_input)
-	_resume_button = DungeonStyle.button("Продолжить экспедицию", 46, 16)
-	_resume_button.pressed.connect(_resume_run)
-	entry.add_child(_resume_button)
-	_resume_button.visible = WorldState.has_saved_expedition(_save_path)
+	_menu_setup.add_child(_seed_input)
+	var start := _overlay_button("Начать экспедицию", 54, 18, true)
+	start.pressed.connect(_request_start)
+	_menu_setup.add_child(start)
+	var setup_back := _overlay_button("Назад", 44, 16)
+	setup_back.pressed.connect(_show_menu_page.bind(0))
+	_menu_setup.add_child(setup_back)
+
+	_cases_scroll = TapScroll.new()
+	_cases_scroll.name = "ShowcaseScroller"
+	_cases_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_cases_scroll.scroll_deadzone = 9
+	_menu_cases.add_child(_cases_scroll)
+	var biomes := DungeonStyle.column(4)
+	biomes.size_flags_horizontal = SIZE_EXPAND_FILL
+	biomes.mouse_filter = MOUSE_FILTER_IGNORE
+	_cases_scroll.add_child(biomes)
+	var biome_keys := ["starter", "salt", "archive", "copper", "spacex", "beaver", "lumber", "outcast"]
+	for biome in range(ExplorationMap.NAMES.size()):
+		var button := _overlay_button(ExplorationMap.NAMES[biome], 48, 15)
+		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		button.expand_icon = true
+		button.add_theme_constant_override("icon_max_width", 32)
+		var tile := AtlasTexture.new()
+		tile.atlas = load("res://assets/rooms/%s-base.png" % biome_keys[biome]) as Texture2D
+		tile.region = Rect2(256, 0, 128, 128)
+		button.icon = tile
+		button.clip_text = true
+		button.tooltip_text = "16 комнат · не затрагивает сохранённую экспедицию"
+		button.pressed.connect(_start_preview.bind(biome))
+		biomes.add_child(button)
+		_cases_scroll.register_tap(button)
+	var cases_back := _overlay_button("В главное меню", 44, 16)
+	cases_back.pressed.connect(_show_menu_page.bind(0))
+	_menu_cases.add_child(cases_back)
+
+	var version := Engraving.label("ПРЕВЬЮ  " + str(ProjectSettings.get_setting("application/config/version")), 11, Engraving.MUTED)
+	version.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_menu.add_child(version)
 	_new_confirmation = ConfirmationDialog.new()
 	_new_confirmation.title = "Начать новую экспедицию?"
 	_new_confirmation.dialog_text = "Новый забег заменит сохранение текущей экспедиции."
 	_new_confirmation.ok_button_text = "Начать заново"
 	_new_confirmation.cancel_button_text = "Отмена"
 	_new_confirmation.confirmed.connect(_start)
+	_new_confirmation.add_theme_stylebox_override("embedded_border", Engraving.skin("panel", 10))
 	add_child(_new_confirmation)
-	var start: Button = DungeonStyle.button("Начать забег", 56, 20)
-	start.add_theme_stylebox_override("normal", DungeonStyle.box(Color("#4b3224"), DungeonStyle.GOLD))
-	start.pressed.connect(_request_start)
-	entry.add_child(start)
-	entry.add_child(DungeonStyle.label("ВИТРИНЫ · ПО 16 КОМНАТ", 12, DungeonStyle.GOLD))
-	var biomes := GridContainer.new()
-	biomes.columns = 2
-	biomes.add_theme_constant_override("h_separation", 6)
-	biomes.add_theme_constant_override("v_separation", 6)
-	entry.add_child(biomes)
-	for biome in range(ExplorationMap.NAMES.size()):
-		var button := DungeonStyle.button(ExplorationMap.NAMES[biome], 46, 13)
-		button.size_flags_horizontal = SIZE_EXPAND_FILL
-		button.pressed.connect(_start_preview.bind(biome))
-		biomes.add_child(button)
-	var keys: Label = DungeonStyle.label("Тап по клетке · свайп и щипок для камеры", 13, DungeonStyle.MUTED)
-	keys.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_menu.add_child(keys)
+	_show_menu_page(0)
 
+
+func _show_menu_page(page: int) -> void:
+	_menu_home.visible = page == 0
+	_menu_setup.visible = page == 1
+	_menu_cases.visible = page == 2
+	_menu_cover.visible = page != 2
+	_menu_title.text = ["KRPG", "Новый забег", "Витрины биомов"][page]
+	_menu_summary.text = ["ЭКСПЕДИЦИЯ · СТАРАЯ ЗАСТАВА",
+		"Пустой код создаёт новое подземелье. Свой код позволит повторить знакомый маршрут.",
+		"Восемь биомов · по 16 комнат · без сохранения"][page]
+	if page == 0:
+		_resume_button.visible = WorldState.has_saved_expedition(_save_path)
+		Engraving.hud_button(_new_menu_run, false, not _resume_button.visible, 18)
+	if page != 1:
+		_seed_input.release_focus()
+	_fit_menu()
 
 
 func _fit_menu() -> void:
-	var side := maxf(30.0, (size.x - 510.0) * 0.5)
+	var side := maxf(17.0, (size.x - 477.0) * 0.5)
 	_menu.offset_left = side
 	_menu.offset_right = -side
+	var short := size.y < 555
+	_menu_title.add_theme_font_size_override("font_size", 32 if short or _menu_cases.visible else (53 if _menu_home.visible else 38))
+	_cases_scroll.custom_minimum_size.y = minf(415.0, maxf(106.0, size.y - 227.0))
 
 
 func _build_exploration() -> void:
@@ -298,35 +375,48 @@ func _build_exploration() -> void:
 	_hud_chip = _overlay_button("", 72)
 	_hud_chip.tooltip_text = "Лист персонажа (C)"
 	_hud.add_child(_hud_chip)
-	_hud_chip.set_anchor_and_offset(SIDE_LEFT, 0, 12)
-	_hud_chip.set_anchor_and_offset(SIDE_TOP, 0, 12)
-	_hud_chip.set_anchor_and_offset(SIDE_RIGHT, 0, 213)
-	_hud_chip.set_anchor_and_offset(SIDE_BOTTOM, 0, 84)
+	_hud_chip.set_anchors_and_offsets_preset(PRESET_TOP_WIDE)
+	_hud_chip.offset_left = 12
+	_hud_chip.offset_right = -65
+	_hud_chip.offset_top = 12
+	_hud_chip.offset_bottom = 84
 	_hud_chip.pressed.connect(func() -> void: _set_stats(not _stats_panel.visible))
 	var vitals := DungeonStyle.column(3)
 	_hud_chip.add_child(vitals)
 	vitals.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	vitals.offset_left = 10
-	vitals.offset_right = -10
-	vitals.offset_top = 7
-	vitals.offset_bottom = -7
-	_floor_label = DungeonStyle.label("", 13, DungeonStyle.PAPER, true)
-	_floor_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	vitals.add_child(_floor_label)
-	var hp_line := HBoxContainer.new()
-	vitals.add_child(hp_line)
-	hp_line.add_child(DungeonStyle.label("♥", 16, Color("#f29280")))
-	_health_label = DungeonStyle.label("", 16, DungeonStyle.PAPER, true)
-	_health_label.size_flags_horizontal = SIZE_EXPAND_FILL
-	hp_line.add_child(_health_label)
-	hp_line.add_child(DungeonStyle.label("⌄", 14, DungeonStyle.GOLD))
-	_health = HealthMeter.make(Color("#e67b6e"), 7)
-	vitals.add_child(_health)
+	vitals.offset_left = 9
+	vitals.offset_right = -9
+	vitals.offset_top = 6
+	vitals.offset_bottom = -6
 	vitals.mouse_filter = MOUSE_FILTER_IGNORE
-	hp_line.mouse_filter = MOUSE_FILTER_IGNORE
+	var identity := HBoxContainer.new()
+	identity.mouse_filter = MOUSE_FILTER_IGNORE
+	identity.add_theme_constant_override("separation", 6)
+	var portrait := Engraving.concept_picture("portrait_hero", Vector2(26, 23))
+	identity.add_child(portrait)
+	_floor_label = Engraving.label("", 13)
+	_floor_label.size_flags_horizontal = SIZE_EXPAND_FILL
+	_floor_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_floor_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	identity.add_child(_floor_label)
+	vitals.add_child(identity)
+	var values := HBoxContainer.new()
+	values.mouse_filter = MOUSE_FILTER_IGNORE
+	values.add_theme_constant_override("separation", 4)
+	vitals.add_child(values)
+	_health_label = _field_resource(values, "heart", Engraving.RED, "Здоровье")
+	_field_stamina_label = _field_resource(values, "stamina", Engraving.GREEN, "Выносливость")
+	_field_mana_label = _field_resource(values, "mana", Engraving.CYAN, "Исчисление")
+	_health = HealthMeter.make(Engraving.RED, 4)
+	vitals.add_child(_health)
 	_health.mouse_filter = MOUSE_FILTER_IGNORE
 
-	_menu_button = _overlay_button("☰", 46, 22)
+	_menu_button = _overlay_button("", 46, 22)
+	_menu_button.icon = MENU_ICON
+	_menu_button.expand_icon = true
+	_menu_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_menu_button.add_theme_constant_override("icon_max_width", 27)
+	_menu_button.accessibility_name = "Главное меню"
 	_menu_button.tooltip_text = "Вернуться в главное меню"
 	_hud.add_child(_menu_button)
 	_menu_button.set_anchors_and_offsets_preset(PRESET_TOP_RIGHT)
@@ -336,14 +426,14 @@ func _build_exploration() -> void:
 	_menu_button.offset_bottom = 58
 	_menu_button.pressed.connect(_return_to_menu)
 
-	_atlas_button = _overlay_button("Карта", 46, 14)
+	_atlas_button = _overlay_button("Атлас", 44, 14)
 	_atlas_button.tooltip_text = "Атлас экспедиции (M)"
 	_hud.add_child(_atlas_button)
 	_atlas_button.set_anchors_and_offsets_preset(PRESET_TOP_RIGHT)
-	_atlas_button.offset_left = -137
-	_atlas_button.offset_right = -65
-	_atlas_button.offset_top = 12
-	_atlas_button.offset_bottom = 58
+	_atlas_button.offset_left = -102
+	_atlas_button.offset_right = -12
+	_atlas_button.offset_top = 92
+	_atlas_button.offset_bottom = 136
 	_atlas_button.pressed.connect(_open_atlas)
 	_atlas_button.hide()
 
@@ -355,7 +445,7 @@ func _build_exploration() -> void:
 	_room_bar.add_child(previous)
 	var room_badge := PanelContainer.new()
 	room_badge.size_flags_horizontal = SIZE_EXPAND_FILL
-	room_badge.add_theme_stylebox_override("panel", _overlay_box(Color("#11191de8"), Color("#80633b"), 5))
+	room_badge.add_theme_stylebox_override("panel", Engraving.skin("panel", 5))
 	_room_bar.add_child(room_badge)
 	_room_label = DungeonStyle.label("", 13, DungeonStyle.GOLD, true)
 	_room_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -382,8 +472,13 @@ func _build_exploration() -> void:
 	_field_footer.set_anchors_and_offsets_preset(PRESET_BOTTOM_WIDE)
 	_field_footer.offset_left = 12
 	_field_footer.offset_right = -12
-	_field_footer.offset_top = -62
+	_field_footer.offset_top = -68
 	_field_footer.offset_bottom = -14
+	var dock_back := Panel.new()
+	dock_back.mouse_filter = MOUSE_FILTER_IGNORE
+	dock_back.add_theme_stylebox_override("panel", Engraving.skin("panel", 4))
+	_field_footer.add_child(dock_back)
+	dock_back.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	var dock := HBoxContainer.new()
 	dock.name = "FieldActionDock"
 	dock.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -391,6 +486,10 @@ func _build_exploration() -> void:
 	dock.add_theme_constant_override("separation", 6)
 	_field_footer.add_child(dock)
 	dock.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	dock.offset_left = 4
+	dock.offset_right = -4
+	dock.offset_top = 2
+	dock.offset_bottom = 0
 
 	_stop_button = _field_action_button("Stop", STOP_ICON, "Стоп · отменить маршрут", true)
 	_stop_button.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
@@ -427,7 +526,7 @@ func _build_exploration() -> void:
 	_context.mouse_filter = MOUSE_FILTER_IGNORE
 	_context.size_flags_horizontal = SIZE_SHRINK_CENTER
 	_context.custom_minimum_size.x = 220
-	_context.add_theme_stylebox_override("panel", _overlay_box(Color("#11191de8"), Color("#6a5132"), 6))
+	_context.add_theme_stylebox_override("panel", Engraving.skin("panel", 6))
 	_field_context_layer.add_child(_context)
 	_status = DungeonStyle.label("", 13, DungeonStyle.PAPER)
 	_status.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -469,19 +568,23 @@ func _build_exploration() -> void:
 	_door_actions.add_child(_npc_join_button)
 	_npc_join_button.hide()
 	_npc_side_menu = PopupMenu.new()
+	_npc_side_menu.add_theme_stylebox_override("panel", Engraving.skin("panel", 8))
+	_npc_side_menu.add_theme_stylebox_override("hover", Engraving.skin("chosen", 5))
+	_npc_side_menu.add_theme_font_override("font", Engraving.SERIF)
+	_npc_side_menu.add_theme_color_override("font_color", Engraving.IVORY)
 	_npc_side_menu.id_pressed.connect(_commit_npc_join)
 	add_child(_npc_side_menu)
 	_door_actions.hide()
 	_context.hide()
 	_toast = PanelContainer.new()
 	_toast.mouse_filter = MOUSE_FILTER_IGNORE
-	_toast.add_theme_stylebox_override("panel", _overlay_box(Color("#10171be8"), Color("#80633b"), 7))
+	_toast.add_theme_stylebox_override("panel", Engraving.skin("panel", 7))
 	_hud.add_child(_toast)
 	_toast.set_anchors_and_offsets_preset(PRESET_CENTER_TOP)
 	_toast.offset_left = -158
 	_toast.offset_right = 158
-	_toast.offset_top = 92
-	_toast.offset_bottom = 122
+	_toast.offset_top = 143
+	_toast.offset_bottom = 173
 	_toast_label = DungeonStyle.label("", 13, DungeonStyle.PAPER)
 	_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -505,7 +608,7 @@ func _build_exploration() -> void:
 func _build_npc_help_panel() -> void:
 	_npc_help_panel = PanelContainer.new()
 	_npc_help_panel.mouse_filter = MOUSE_FILTER_STOP
-	_npc_help_panel.add_theme_stylebox_override("panel", _overlay_box(Color("#12212af5"), Color("#7799a6"), 8))
+	_npc_help_panel.add_theme_stylebox_override("panel", Engraving.skin("panel", 8))
 	_field_context_layer.add_child(_npc_help_panel)
 	var content := DungeonStyle.column(5)
 	_npc_help_panel.add_child(content)
@@ -659,32 +762,52 @@ func _restore_field_after_stats() -> void:
 	_queue_save()
 
 
-static func _overlay_box(fill: Color, stroke: Color, padding: int) -> StyleBoxFlat:
-	var style := DungeonStyle.box(fill, stroke, padding)
-	style.set_corner_radius_all(10)
-	return style
-
-
 static func _overlay_button(caption: String, height: int, font_size: int = 15, accent: bool = false) -> Button:
 	var button := DungeonStyle.button(caption, height, font_size)
 	button.custom_minimum_size.x = 44
-	button.add_theme_stylebox_override("normal", _overlay_box(Color("#39281aef") if accent else Color("#10171bed"), Color("#b58d57") if accent else Color("#98764b"), 6))
-	button.add_theme_stylebox_override("hover", _overlay_box(Color("#473221"), DungeonStyle.GOLD, 6))
-	button.add_theme_stylebox_override("pressed", _overlay_box(Color("#573d26"), DungeonStyle.GOLD, 6))
+	Engraving.hud_button(button, false, accent, font_size)
 	return button
 
+
+static func _field_resource(row: HBoxContainer, id: String, tone: Color, hint: String) -> Label:
+	var unit := HBoxContainer.new()
+	unit.mouse_filter = MOUSE_FILTER_IGNORE
+	unit.add_theme_constant_override("separation", 3)
+	unit.size_flags_horizontal = SIZE_EXPAND_FILL
+	row.add_child(unit)
+	var pic := Engraving.concept_picture(id, Vector2(13, 13))
+	pic.size_flags_vertical = SIZE_SHRINK_CENTER
+	unit.add_child(pic)
+	var result := Engraving.label("", 11, tone)
+	result.tooltip_text = hint
+	unit.add_child(result)
+	return result
 
 
 static func _field_action_button(id: String, icon: Texture2D, caption: String, accent := false) -> Button:
 	var button := _overlay_button("", 48, 15, accent)
 	button.name = id
-	button.custom_minimum_size.x = 48
+	button.custom_minimum_size.x = 44
+	button.size_flags_horizontal = SIZE_EXPAND_FILL
 	button.icon = icon
 	button.expand_icon = true
 	button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	button.add_theme_constant_override("icon_max_width", 29)
-	button.add_theme_color_override("icon_disabled_color", Color("#ffffff61"))
-	button.add_theme_stylebox_override("disabled", _overlay_box(Color("#12171bde"), Color("#665640"), 6))
+	button.add_theme_constant_override("icon_max_width", 22)
+	button.add_theme_color_override("icon_disabled_color", Color("#ffffff72"))
+	for state in ["normal", "hover", "pressed", "disabled"]:
+		var panel := button.get_theme_stylebox(state).duplicate() as StyleBox
+		panel.set_content_margin(SIDE_BOTTOM, 17)
+		panel.set_content_margin(SIDE_TOP, 3)
+		button.add_theme_stylebox_override(state, panel)
+	var legend := Engraving.label({"Stop": "Стоп", "Wait": "Ждать", "Rest": "Отдых",
+		"Meditate": "Медитация", "FieldBackpack": "Рюкзак"}.get(id, ""), 9, Engraving.MUTED)
+	legend.name = "Legend"
+	legend.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	legend.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	button.add_child(legend)
+	legend.set_anchors_and_offsets_preset(PRESET_BOTTOM_WIDE)
+	legend.offset_top = -17
+	legend.offset_bottom = -3
 	button.tooltip_text = caption
 	button.accessibility_name = caption
 	return button
@@ -949,7 +1072,8 @@ func _open_combat_inventory() -> void:
 		return
 	_combat_inventory_open = true
 	_inventory_field_index = _inventory_panel.get_index()
-	move_child(_inventory_panel, -1) # Draw above the arena and block battle pointer input.
+	move_child(_inventory_panel, -1) # Last for pointer input; explicit canvas order for arena rigs.
+	_inventory_panel.z_index = COMBAT_INVENTORY_Z
 	_inventory_panel.present(_combat_inventory_rows(), {}, "bag", true)
 
 
@@ -978,6 +1102,7 @@ func _close_inventory() -> void:
 	if _combat_inventory_open:
 		_combat_inventory_open = false
 		move_child(_inventory_panel, _inventory_field_index)
+		_inventory_panel.z_index = 0
 		_professor_arena.resume_from_combat_inventory()
 		return
 	_dungeon_view.frame_inventory_window(0.0)
@@ -1288,6 +1413,7 @@ func _close_atlas() -> void:
 
 
 func _return_to_menu() -> void:
+	var from_showcase := _preview_biome >= 0
 	_restore_wait_after_stop()
 	_inventory_panel.dismiss()
 	_dungeon_view.frame_inventory_window(0.0)
@@ -1309,9 +1435,7 @@ func _return_to_menu() -> void:
 	_battle.dismiss()
 	_game.hide()
 	_turns = null
-	_menu_title.text = "Первое\nподземелье"
-	_menu_summary.text = "Исследуйте соседние подземелья и спускайтесь глубже."
-	_resume_button.visible = WorldState.has_saved_expedition(_save_path)
+	_show_menu_page(2 if from_showcase else 0)
 	_menu.show()
 
 
@@ -1339,6 +1463,7 @@ func _refresh_walk_buttons() -> void:
 	var rest_icon := WAKE_ICON if _turns != null and _turns.resting else REST_ICON
 	if _rest_button.icon != rest_icon:
 		_rest_button.icon = rest_icon
+		(_rest_button.get_node("Legend") as Label).text = "Проснуться" if rest_icon == WAKE_ICON else "Отдых"
 		_rest_button.tooltip_text = "Прервать отдых (R)" if rest_icon == WAKE_ICON else "Отдых · восстановить здоровье (R)"
 		_rest_button.accessibility_name = _rest_button.tooltip_text
 
@@ -1716,7 +1841,10 @@ func _notification(what: int) -> void:
 		elif _object_view.object != null:
 			_close_object()
 		elif _menu.visible:
-			get_tree().quit()
+			if not _menu_home.visible:
+				_show_menu_page(0)
+			else:
+				get_tree().quit()
 		elif _turns != null and _turns.phase == TurnSystem.Phase.PLAYER:
 			_return_to_menu()
 
@@ -1934,7 +2062,8 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 		_dungeon_view.set_input_enabled(false)
 		_battle.dismiss()
 		_game.hide()
-		_menu_title.text = "Забег\nокончен"
+		_show_menu_page(0)
+		_menu_title.text = "Забег окончен"
 		_menu_summary.text = "Этаж %d · Уровень %d · Ходов %d\nКод подземелья %d" % [
 			world.floor_number, player.level, _turns.turn_count, world.seed_value
 		]
@@ -1983,7 +2112,9 @@ func _refresh(striker_origin := ExplorationMap.INVALID) -> void:
 				_focus_room = world.map.room_types.find(current_type)
 			var title := RoomCatalog.title(shown_biome, current_type)
 			_room_label.text = "%02d/16  %s" % [_focus_room + 1, title if not title.is_empty() else "Коридор"]
-		_health_label.text = " " + HealthMeter.amount_text(player.hp, player.max_hp, player.recoverable_hp())
+		_health_label.text = HealthMeter.amount_text(player.hp, player.max_hp, player.recoverable_hp())
+		_field_stamina_label.text = "%d/%d" % [player.field_stamina(), player.field_stamina_max()]
+		_field_mana_label.text = "%d/%d" % [player.knowledge.energy(Knowledge.MATH, player.intellect), player.knowledge.capacity(Knowledge.MATH, player.intellect)]
 		_health_label.tooltip_text = "Тяжёлые ранения: −%d к максимуму. Устраняет аптечка." % player.wound_hp if player.wound_hp > 0 else "Здоровье"
 		_health.set_health(player.hp, player.max_hp, player.recoverable_hp())
 		if _stats_panel.visible:
@@ -2078,8 +2209,14 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if _menu.visible:
-		if key.keycode in [KEY_ENTER, KEY_KP_ENTER] and not key.echo:
-			_request_start()
+		if key.keycode == KEY_ESCAPE and not _menu_home.visible:
+			_show_menu_page(0)
+			get_viewport().set_input_as_handled()
+		elif key.keycode in [KEY_ENTER, KEY_KP_ENTER] and not key.echo and not _menu_cases.visible:
+			if _menu_setup.visible:
+				_request_start()
+			else:
+				_show_menu_page(1)
 			get_viewport().set_input_as_handled()
 		return
 	if _turns.phase == TurnSystem.Phase.COMBAT:

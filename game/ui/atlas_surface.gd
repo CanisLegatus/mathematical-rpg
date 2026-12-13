@@ -8,8 +8,8 @@ const WIDTH := 5
 const BRASS := Color("#dcb56b")
 const PALE := Color("#f6e5bb")
 const QUIET := Color("#aa9d82")
-const FOG := Color("#191b20")
-const INK := Color("#15191b")
+const FOG := Color("#181c13")
+const INK := Color("#11150e")
 const BIOME_TINTS: Array[Color] = [
 	Color("#c7b995"), Color("#75bfbd"), Color("#b7c786"), Color("#8faea0"),
 	Color("#7caabd"), Color("#c7b372"), Color("#e0bd88"), Color("#b794b3"),
@@ -102,8 +102,18 @@ func _draw_territories() -> void:
 		return
 	var grid := _grid()
 	var unit := grid.size.x / float(WIDTH)
-	draw_rect(grid.grow(4), Color("#171a1c"))
-	draw_rect(grid.grow(4), Color(BRASS, 0.70), false, 1)
+	var center := grid.get_center()
+	var radius := minf(grid.size.x * 0.60, size.x * 0.48)
+	for scale_value: float in [1.0, 0.94]:
+		draw_arc(center, radius * scale_value, 0, TAU, 96, Color(BRASS, 0.22), 1.0, true)
+	for mark in range(24):
+		var facing := Vector2.from_angle(float(mark) * TAU / 24.0)
+		var inset := 7.0 if mark % 6 == 0 else 3.0
+		draw_line(center + facing * (radius - inset), center + facing * radius, Color(BRASS, 0.43), 1.0, true)
+	draw_rect(grid.grow(3), Color(BRASS, 0.70), false, 1)
+	var north := Vector2(26.0, maxf(24, grid.position.y - 34.0))
+	if grid.position.y > 55.0:
+		_draw_compass(north)
 	for y in range(WIDTH):
 		for x in range(WIDTH):
 			var cell := Vector2i(x, y)
@@ -112,12 +122,12 @@ func _draw_territories() -> void:
 			var status := int(sector.get("status", 0))
 			var biome := int(sector.get("biome", -1))
 			if status == 0:
-				draw_rect(rect, Color(FOG, 0.91))
+				draw_rect(rect.grow(-1), Color(FOG, 0.88))
 				_center_text(rect.get_center() + Vector2(0, 1), "?", clampi(int(unit * 0.30), 13, 23), QUIET)
 			else:
-				var base := Color("#20272a")
+				var base := Color("#302c1c")
 				var tint := base.lerp(_tint(biome), 0.44 if status == 2 else 0.28)
-				draw_rect(rect, tint)
+				draw_rect(rect.grow(-1), tint)
 				# Relief without a photograph: a thin pressed edge only on
 				# known sectors, with a bright icon that reads over the fill.
 				draw_line(rect.position + Vector2(2, 2), rect.position + Vector2(unit - 2, 2),
@@ -163,7 +173,7 @@ func _draw_sector_badge(rect: Rect2, at: Vector3i, sector: Dictionary) -> void:
 	var biome := int(sector.get("biome", -1))
 	var radius := unit * 0.285
 	var plaque := _octagon(center, radius)
-	draw_colored_polygon(plaque, Color("#312921"))
+	draw_colored_polygon(plaque, Color("#252416"))
 	_outline(plaque, Color("#e1bd79"), 1.25)
 	_biome_mark(center, radius * 0.58, biome, PALE)
 	var main := at == _world.coordinates

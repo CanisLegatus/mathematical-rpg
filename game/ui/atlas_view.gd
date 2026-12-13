@@ -4,10 +4,10 @@ extends Control
 
 signal closed
 
-const GOLD := Color("#dcb56b")
-const PAPER := Color("#f1e2bd")
-const MUTED := Color("#b7aa8d")
-const SLATE := Color("#232b2e")
+const Engraving = preload("res://game/ui/engraved_arena_style.gd")
+const GOLD := Engraving.GOLD
+const PAPER := Engraving.IVORY
+const MUTED := Engraving.MUTED
 
 var _world: WorldState
 var _local := false
@@ -25,6 +25,7 @@ var _layer_buttons: Array[Button] = []
 var _world_tab: Button
 var _local_tab: Button
 var _home: Button
+var _back: Button
 var _close: Button
 var _eyebrow: Label
 var _depth_heading: Label
@@ -39,7 +40,7 @@ var _legend: Label
 func _ready() -> void:
 	mouse_filter = MOUSE_FILTER_STOP
 	theme = DungeonStyle.make_theme()
-	var base := DungeonStyle.shade(Color("#111619"))
+	var base := DungeonStyle.shade(Engraving.INK)
 	add_child(base)
 	base.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 
@@ -57,9 +58,9 @@ func _ready() -> void:
 	var heading_stack := DungeonStyle.column(-1)
 	heading_stack.size_flags_horizontal = SIZE_EXPAND_FILL
 	heading_row.add_child(heading_stack)
-	_eyebrow = DungeonStyle.label("MRPG  ·  КАРТОГРАФИЯ", 11, GOLD, true)
+	_eyebrow = Engraving.label("КАРТОГРАФИЯ", 12, GOLD)
 	heading_stack.add_child(_eyebrow)
-	_heading = DungeonStyle.label("Карта владений", 29, PAPER, true)
+	_heading = Engraving.label("Атлас экспедиции", 29)
 	_heading.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	heading_stack.add_child(_heading)
 	_close = _button("×", 44, 25)
@@ -68,6 +69,11 @@ func _ready() -> void:
 	_close.size_flags_vertical = SIZE_SHRINK_CENTER
 	_close.pressed.connect(func() -> void: closed.emit())
 	heading_row.add_child(_close)
+	var rule := ColorRect.new()
+	rule.color = Color(GOLD, 0.48)
+	rule.custom_minimum_size.y = 1
+	rule.mouse_filter = MOUSE_FILTER_IGNORE
+	layout.add_child(rule)
 
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 6)
@@ -91,7 +97,7 @@ func _ready() -> void:
 
 	var frame := Panel.new()
 	frame.mouse_filter = MOUSE_FILTER_IGNORE
-	frame.add_theme_stylebox_override("panel", _slab(Color("#151b2089"), Color("#786041"), 0))
+	frame.add_theme_stylebox_override("panel", Engraving.skin("panel", 0))
 	_map_frame.add_child(frame)
 	frame.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_painter_clip = Control.new()
@@ -115,9 +121,6 @@ func _ready() -> void:
 		var depth := _button(str(z), 44, 16)
 		depth.custom_minimum_size.x = 48
 		depth.toggle_mode = true
-		for style: StringName in [&"normal", &"hover", &"pressed", &"hover_pressed"]:
-			var pill := depth.get_theme_stylebox(style) as StyleBoxFlat
-			pill.set_corner_radius_all(13)
 		depth.pressed.connect(_choose_layer.bind(z))
 		depth.tooltip_text = "Ярус Z %d" % z
 		_rings.add_child(depth)
@@ -127,16 +130,16 @@ func _ready() -> void:
 	_details.mouse_filter = MOUSE_FILTER_IGNORE
 	_body.add_child(_details)
 	_card = PanelContainer.new()
-	_card.add_theme_stylebox_override("panel", _slab(SLATE, Color("#947344"), 11))
+	_card.add_theme_stylebox_override("panel", Engraving.skin("panel", 16))
 	_details.add_child(_card)
-	var records := DungeonStyle.column(2)
+	var records := DungeonStyle.column(4)
 	_card.add_child(records)
-	_name = DungeonStyle.label("", 23, PAPER, true)
+	_name = Engraving.label("", 26)
 	_name.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	records.add_child(_name)
-	_coordinates = DungeonStyle.label("", 12, GOLD, true)
+	_coordinates = Engraving.label("", 12, GOLD)
 	_coordinates.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	records.add_child(_coordinates)
+	records.add_child(_name)
 	_faction = DungeonStyle.label("", 14, PAPER)
 	_faction.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	records.add_child(_faction)
@@ -147,16 +150,17 @@ func _ready() -> void:
 	_legend.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_legend.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_details.add_child(_legend)
-	_home = _button("К игроку", 44, 16)
+	var footer := HBoxContainer.new()
+	footer.add_theme_constant_override("separation", 6)
+	_details.add_child(footer)
+	_home = _button("К игроку", 44, 15)
+	_home.tooltip_text = "Показать текущее положение Путника"
 	_home.pressed.connect(_return_to_player)
-	_details.add_child(_home)
-
-	var flourish := Control.new()
-	flourish.mouse_filter = MOUSE_FILTER_IGNORE
-	add_child(flourish)
-	flourish.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	flourish.draw.connect(_draw_frame.bind(flourish))
-	flourish.resized.connect(flourish.queue_redraw)
+	footer.add_child(_home)
+	_back = _button("Назад на карту", 44, 15)
+	_back.size_flags_horizontal = SIZE_EXPAND_FILL
+	_back.pressed.connect(func() -> void: closed.emit())
+	footer.add_child(_back)
 	resized.connect(_fit_layout)
 	_fit_layout()
 	hide()
@@ -185,11 +189,6 @@ func _tab(caption: String, local: bool) -> Button:
 	var value := _button(caption, 43, 16)
 	value.size_flags_horizontal = SIZE_EXPAND_FILL
 	value.toggle_mode = true
-	var selected := _slab(Color("#372f21d9"), GOLD, 5)
-	selected.set_border_width_all(0)
-	selected.border_width_bottom = 3
-	value.add_theme_stylebox_override("pressed", selected)
-	value.add_theme_stylebox_override("hover_pressed", selected)
 	value.add_theme_color_override("font_pressed_color", PAPER)
 	value.add_theme_color_override("font_hover_pressed_color", PAPER)
 	value.pressed.connect(_choose_tab.bind(local))
@@ -226,7 +225,7 @@ func _return_to_player() -> void:
 func _refresh() -> void:
 	if _world == null:
 		return
-	_heading.text = "План подземелья" if _local else "Карта владений"
+	_heading.text = "План подземелья" if _local else "Атлас экспедиции"
 	_local_tab.set_pressed_no_signal(_local)
 	_world_tab.set_pressed_no_signal(not _local)
 	_rings.visible = not _local
@@ -284,14 +283,15 @@ func _fit_layout() -> void:
 	_details.size_flags_vertical = SIZE_SHRINK_CENTER if landscape else SIZE_FILL
 	_scale_label(_eyebrow, 11, density)
 	_scale_label(_heading, 26 if landscape else 29, density)
-	_scale_label(_name, 20 if landscape else 23, density)
+	_scale_label(_name, 20 if landscape else 26, density)
 	_scale_label(_coordinates, 12, density)
 	_scale_label(_faction, 14, density)
 	_scale_label(_connections, 11, density)
 	_scale_label(_legend, 11, density)
 	_scale_label(_depth_heading, 11, density)
 	_scale_button(_close, 46, 44, 25, density)
-	_scale_button(_home, 46, 44, 16, density)
+	_scale_button(_home, 46, 44, 14, density)
+	_scale_button(_back, 46, 44, 14, density)
 	_scale_button(_world_tab, 44, 43, 16, density)
 	_scale_button(_local_tab, 44, 43, 16, density)
 	for depth in _layer_buttons:
@@ -320,37 +320,10 @@ func _place_rings() -> void:
 	_rings.size = minimum
 
 
-func _draw_frame(layer: Control) -> void:
-	var area := Rect2(Vector2(5, 5), layer.size - Vector2(10, 10))
-	if area.size.x < 30 or area.size.y < 30:
-		return
-	layer.draw_style_box(_slab(Color.TRANSPARENT, Color("#a5824e"), 0), area)
-	layer.draw_style_box(_slab(Color.TRANSPARENT, Color("#68543b"), 0), area.grow(-4))
-	for axis: Vector2 in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
-		var corner := area.get_center() - (area.size * 0.5 - Vector2.ONE * 8) * axis
-		layer.draw_polyline(PackedVector2Array([corner + axis * Vector2(0, 24), corner,
-			corner + axis * Vector2(24, 0)]), GOLD, 1.0, true)
-		layer.draw_colored_polygon(PackedVector2Array([corner + axis * Vector2(4, 4), corner + axis * Vector2(11, 5),
-			corner + axis * Vector2(5, 11)]), GOLD)
-
-
-static func _slab(background: Color, stroke: Color, margin: int) -> StyleBoxFlat:
-	var slab := DungeonStyle.box(background, stroke, margin)
-	slab.set_corner_radius_all(4)
-	return slab
-
-
 static func _button(caption: String, height: int, points: int) -> Button:
 	var button := DungeonStyle.button(caption, height, points)
-	button.add_theme_font_override("font", DungeonStyle.SERIF)
-	button.add_theme_color_override("font_color", PAPER)
-	button.add_theme_color_override("font_hover_color", PAPER)
-	button.add_theme_color_override("font_pressed_color", Color("#291e15"))
-	button.add_theme_color_override("font_hover_pressed_color", Color("#291e15"))
-	button.add_theme_stylebox_override("normal", _slab(Color("#21292ce0"), Color("#7d6240"), 5))
-	button.add_theme_stylebox_override("hover", _slab(Color("#3a3530"), GOLD, 5))
-	button.add_theme_stylebox_override("pressed", _slab(Color("#eac477"), GOLD, 5))
-	button.add_theme_stylebox_override("hover_pressed", _slab(Color("#ffdb95"), GOLD, 5))
+	Engraving.hud_button(button, false, false, points)
+	button.add_theme_stylebox_override("hover_pressed", Engraving.skin("chosen", 5))
 	return button
 
 

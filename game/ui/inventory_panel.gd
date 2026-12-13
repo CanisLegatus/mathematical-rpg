@@ -5,11 +5,12 @@ signal closed
 signal item_action_requested(item_id: String, action: String)
 signal world_window_changed(height: float)
 
+const Art = preload("res://game/ui/engraved_arena_style.gd")
 const ART := "res://assets/ui/inventory/"
 const PANEL_SURFACE = preload("res://game/ui/inventory_paper.gdshader")
 const SERIF = preload("res://assets/NotoSerif-Bold.ttf")
 const SANS = preload("res://assets/NotoSans-Regular.ttf")
-const INK := Color("#201f17")
+const INK := Color("#10130d")
 const GOLD := Color("#cda967")
 const PALE := Color("#efdbab")
 const MUTED := Color("#c0ab82")
@@ -17,8 +18,8 @@ const TEAL := Color("#182b27")
 const BROWN := Color("#654c29")
 const TABS := [
 	["all", "Все", "backpack"],
-	["consumables", "Расходники", "potion"],
-	["equipment", "Снаряжение", "armor"],
+	["consumables", "Расход.", "potion"],
+	["equipment", "Экип.", "armor"],
 	["keys", "Ключи", "key"],
 	["books", "Книги", "book"],
 ]
@@ -48,6 +49,9 @@ var _material: TextureRect
 var _surface_mat: ShaderMaterial
 var _header: TextureRect
 var _title_plate: TextureRect
+var _eyebrow: Label
+var _switch_marker: Button
+var _wardrobe_frame: Panel
 var _contents_plate: TextureRect
 var _hero_halo: TextureRect
 var _hero_ground: TextureRect
@@ -63,6 +67,7 @@ var _wear_slots: Array[Button] = []
 var _wear_labels: Array[Label] = []
 var _portrait: TextureRect
 var _detail: Panel
+var _detail_kicker: Label
 var _item_name: Label
 var _item_detail: Label
 var _action: Button
@@ -134,6 +139,10 @@ func _build() -> void:
 	_surface_mat = ShaderMaterial.new()
 	_surface_mat.shader = PANEL_SURFACE
 	_material.material = _surface_mat
+	_wardrobe_frame = Panel.new()
+	_wardrobe_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_wardrobe_frame.add_theme_stylebox_override("panel", Art.skin("panel", 0))
+	_sheet.add_child(_wardrobe_frame)
 	_connectors = Control.new()
 	_connectors.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_sheet.add_child(_connectors)
@@ -149,25 +158,30 @@ func _build() -> void:
 	_header.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_title_plate = _paint(_sheet)
 	_title_plate.texture = _asset("paper_plate")
-	_title = _label(_sheet, "", 27, INK, true)
-	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_eyebrow = _label(_sheet, "ВЕЩИ ПУТНИКА", 11, GOLD, true)
+	_title = _label(_sheet, "", 27, PALE, true)
+	_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_title.clip_text = true
 	_title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 
 	_close = _button("×", 21)
-	_quiet_button(_close)
 	_close.tooltip_text = "Закрыть"
 	_close.name = "CloseInventory"
 	_close.pressed.connect(dismiss)
 	_switch = _button("", 12)
-	_quiet_button(_switch)
+	_switch.clip_text = true
 	_switch.name = "SwitchInventoryView"
 	_switch.pressed.connect(_switch_view)
+	_switch_marker = _button("", 14)
+	_switch_marker.name = "CurrentInventoryView"
+	_switch_marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_set_skin(_switch_marker, true, "button")
 
 	for tab: Array in TABS:
 		var b := _button("", 11)
 		b.name = "Category_" + str(tab[0])
 		(b.get_node("Caption") as Label).text = str(tab[1])
+		b.tooltip_text = {"consumables": "Расходники", "equipment": "Снаряжение"}.get(tab[0], tab[1])
 		_set_icon(b, str(tab[2]), true)
 		b.pressed.connect(_set_category.bind(str(tab[0])))
 		_tabs.append(b)
@@ -180,6 +194,7 @@ func _build() -> void:
 
 	_hero_halo = _paint(_sheet)
 	_hero_halo.texture = _asset("hero_halo")
+	_hero_halo.modulate = Color(0.82, 0.74, 0.52, 0.57)
 	_hero_halo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_hero_ground = _paint(_sheet)
 	_hero_ground.texture = _asset("hero_ground")
@@ -211,11 +226,13 @@ func _build() -> void:
 	_page_count.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 
 	_detail = Panel.new()
-	_detail.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	_detail.add_theme_stylebox_override("panel", Art.skin("panel", 0))
+	_detail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_sheet.add_child(_detail)
-	_item_name = _label(_detail, "", 15, PALE, true)
+	_detail_kicker = _label(_detail, "", 10, GOLD, true)
+	_item_name = _label(_detail, "", 17, PALE, true)
 	_item_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_item_detail = _label(_detail, "", 12, MUTED)
+	_item_detail = _label(_detail, "", 13, MUTED)
 	_item_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_item_detail.max_lines_visible = 2
 	_item_detail.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -262,63 +279,73 @@ func _layout() -> void:
 	_rect(_material, 0, 0, width, height)
 	_surface_mat.set_shader_parameter("panel_size", Vector2(width, height))
 	_rect(_connectors, 0, 0, width, height)
-	var head_icon := 40.0 if bag else 37.0
-	var title_size := 27 if width >= 365.0 else 20
-	var close_x := width - 49.0
-	var switch_width := 0.0 if _combat_bag else ((82.0 if bag else 72.0) if width >= 365.0 else 49.0)
-	if not bag:
-		title_size = 24 if width >= 365.0 else 17
-	elif _combat_bag:
-		title_size = 25 if width >= 365.0 else 19
-	_rect(_header, 14, 14, head_icon, 41)
+	var title_size := 27 if width >= 365.0 else 21
+	var close_x := width - 58.0
+	var nav_y := 69.0 if not wide else 52.0
+	var nav_h := 40.0 if not wide else 37.0
+	var tab_y := (68.0 if _combat_bag else nav_y + nav_h + 8.0) if not wide else 96.0
+	var nav_w := (width - 32.0) * 0.5
+	if wide:
+		nav_w = width * 0.24
+		tab_y = 63.0
+		nav_y = 12.0
+	_rect(_header, close_x - 37.0, 15, 30, 34)
+	_rect(_eyebrow, 17, 7, 180, 18)
 	_title.add_theme_font_size_override("font_size", title_size)
-	var headline_width := minf(306.0 if _combat_bag else 224.0, close_x - switch_width - head_icon - 25.0)
-	var headline_left := minf((width - headline_width) * 0.5, close_x - switch_width - headline_width - 4.0)
-	_rect(_title_plate, headline_left - 8.0, 15, headline_width + 16.0, 39)
-	_rect(_title, headline_left, 12, headline_width, 44)
-	_rect(_switch, close_x - switch_width - 3, 14, switch_width, 41)
-	_rect(_close, close_x, 14, 39, 41)
-	_switch.text = ("Экипировка" if switch_width > 50.0 else "→") if bag else ("‹ Рюкзак" if switch_width > 50.0 else "‹")
+	_rect(_title_plate, 0, 0, 1, 1)
+	_rect(_title, 17, 22, close_x - 62, 33)
+	if wide:
+		_rect(_switch_marker, width - nav_w * 2.0 - 67.0 if bag else width - nav_w - 62.0, nav_y, nav_w, nav_h)
+		_rect(_switch, width - nav_w - 62.0 if bag else width - nav_w * 2.0 - 67.0, nav_y, nav_w, nav_h)
+		_header.hide()
+	else:
+		_rect(_switch_marker, 14.0 if bag else 18.0 + nav_w, nav_y, nav_w, nav_h)
+		_rect(_switch, 18.0 + nav_w if bag else 14.0, nav_y, nav_w, nav_h)
+	_rect(_close, close_x, 11, 44, 44)
+	_switch_marker.text = "Предметы" if bag else "Снаряжение"
+	_switch.text = "Снаряжение" if bag else "Предметы"
 	_switch.tooltip_text = "Перейти к снаряжению" if bag else "Вернуться к рюкзаку"
-	_rect(_rule, 15, 58, width - 30, 1)
+	_rect(_rule, 15, 60 if not wide else 57, width - 30, 1)
 	if bag:
 		var tab_gap := 4.0
 		var tab_area := width * 0.60 if wide else width - 28.0
 		var tab_width := (tab_area - 4.0 * tab_gap) / 5.0
 		for i in range(_tabs.size()):
 			var button := _tabs[i]
-			_rect(button, 14.0 + i * (tab_width + tab_gap), 66, tab_width, 48)
-			_place_decor(button, 0.16, 0.05, 0.68, 0.62)
+			_rect(button, 14.0 + i * (tab_width + tab_gap), tab_y, tab_width, 40)
+			_place_decor(button, 0.25, 0.07, 0.50, 0.52)
 			_place_caption(button, 0.0, 0.57, 1.0, 0.37)
 			(button.get_node("Caption") as Label).add_theme_font_size_override("font_size", 10 if tab_width >= 69 else 9)
 	else:
 		var center_hero := width * (0.255 if wide else 0.50)
 		var portrait_width := minf(width * (0.31 if wide else 0.56), 242.0)
-		var portrait_top := 67.0
-		var portrait_height := height - 153.0 if wide else height * (0.49 if height >= 690.0 else 0.445)
+		var portrait_top := 69.0 if wide else 127.0
+		var portrait_height := height - 155.0 if wide else height * 0.38
 		_rect(_portrait, center_hero - portrait_width * 0.5, portrait_top, portrait_width, portrait_height)
 		var scenery := minf(portrait_width, portrait_height * 0.69)
 		_rect(_hero_halo, center_hero - scenery * 0.50, portrait_top + 2.0, scenery, scenery)
 		_rect(_hero_ground, center_hero - portrait_width * 0.61, portrait_top + portrait_height - 34.0, portrait_width * 1.22, 46)
-		var s := clampf(width * (0.085 if wide else 0.185), 45.0, 80.0)
+		_rect(_wardrobe_frame, 14, portrait_top - 8, width * 0.48 - 14 if wide else width - 28, portrait_height + 24)
+		var s := clampf(minf(width * (0.085 if wide else 0.185), portrait_height * 0.28), 43.0, 80.0)
 		var slot_offset := portrait_width * 0.46 + s * 0.44
 		var y1 := portrait_top + portrait_height * 0.09
 		var y2 := portrait_top + portrait_height * 0.38
 		var y3 := portrait_top + portrait_height * 0.67
 		var positions := [Vector2(center_hero - slot_offset - s * 0.5, y1),
 			Vector2(center_hero - slot_offset - s * 0.5, y2),
+			Vector2(center_hero - slot_offset - s * 0.5, y3),
 			Vector2(center_hero + slot_offset - s * 0.5, y1),
 			Vector2(center_hero + slot_offset - s * 0.5, y2),
-			Vector2(center_hero + slot_offset - s * 0.5, y3),
-			Vector2(center_hero - slot_offset - s * 0.5, y3)]
+			Vector2(center_hero + slot_offset - s * 0.5, y3)]
 		for i in range(_wear_slots.size()):
 			var p: Vector2 = positions[i]
 			_rect(_wear_slots[i], clampf(p.x, 12.0, width - s - 12.0), p.y, s, s)
-			_rect(_wear_labels[i], _wear_slots[i].position.x - 6, p.y + s + 1, s + 12, 17)
+			_rect(_wear_labels[i], _wear_slots[i].position.x, p.y + s - 19, s, 17)
+			_place_decor(_wear_slots[i], 0.14, 0.07, 0.72, 0.59)
 		_connectors.queue_redraw()
 
-	var grid_top := 121.0 if bag else (106.0 if wide else height * (0.645 if height >= 690.0 else 0.60))
-	var grid_bottom := height - (112.0 if bag else 113.0)
+	var grid_top := (tab_y + 47.0) if bag else (104.0 if wide else maxf(348.0, height * 0.635))
+	var grid_bottom := height - (151.0 if bag else 123.0)
 	var grid_x := 14.0
 	var grid_width := width - 28.0
 	if wide:
@@ -341,7 +368,7 @@ func _layout() -> void:
 	var grid_end := grid_top + rows * cell + (rows - 1) * gap
 	var detail_width := width - 28.0
 	var detail_x := 14.0
-	var detail_y := height - 102.0
+	var detail_y := height - 110.0
 	var action_y := height - 56.0
 	var pager_y := grid_end + 2.0
 	if wide:
@@ -349,21 +376,23 @@ func _layout() -> void:
 		detail_x = width - detail_width - 14.0
 		detail_y = 120.0 if bag else maxf(grid_end + 2.0, height - 100.0)
 		action_y = height - 60.0
-	if _prev.visible:
-		if wide and not bag:
-			pager_y = maxf(62.0, grid_top - 34.0)
-		elif not wide:
-			pager_y = height - 105.0
-			detail_x += (45.0 if _next.visible else 0.0)
-			detail_width -= 90.0
+	if _prev.visible and not bag:
+		pager_y = maxf(62.0, grid_top - 34.0)
+		_contents.hide()
+		_wardrobe_divider.hide()
 	_rect(_prev, grid_x, pager_y, 40, 35)
 	_rect(_next, grid_x + used - 40, pager_y, 40, 35)
 	_rect(_page_count, grid_x + 40, pager_y, used - 80.0, 35)
-	_page_count.visible = _prev.visible and (wide or _selection().is_empty())
-	var description_height := 96.0 if wide and bag else 41.0
+	_page_count.visible = _prev.visible
+
+	var description_height := height - detail_y - 10.0
 	_rect(_detail, detail_x, detail_y, detail_width, description_height)
-	_rect(_item_name, 7, 0, detail_width - 14, 21 if wide and bag else 18)
-	_rect(_item_detail, 7, 22 if wide and bag else 18, detail_width - 14, description_height - (22 if wide and bag else 18))
+	var has_kicker := not bag
+	_rect(_detail_kicker, 10, 5, detail_width - 20, 15)
+	_detail_kicker.visible = has_kicker and not _selected_slot.is_empty()
+	var title_y := 18.0 if _detail_kicker.visible else 6.0
+	_rect(_item_name, 10, title_y, detail_width - 20, 24)
+	_rect(_item_detail, 10, title_y + 24, detail_width - 20, maxf(23, action_y - detail_y - title_y - 27))
 	_rect(_action, width - detail_width - 14.0 if wide else 14.0, action_y, detail_width if wide else width - 28.0, 43)
 	if visible:
 		world_window_changed.emit(top if bag else 0.0)
@@ -376,7 +405,7 @@ func _draw_links() -> void:
 	var link := Color("#a68d5880")
 	for i in range(_wear_slots.size()):
 		var slot := _wear_slots[i].get_rect()
-		var left := i < 2 or i == 5
+		var left := i < 3
 		var from := Vector2(slot.end.x if left else slot.position.x, slot.get_center().y)
 		var target := Vector2(hero.get_center().x + (-1.0 if left else 1.0) * hero.size.x * 0.24, from.y + (7.0 if i % 2 == 0 else -5.0))
 		var elbow := Vector2(lerpf(from.x, target.x, 0.42), from.y)
@@ -390,39 +419,37 @@ func _refresh() -> void:
 	var bag := _view == "bag"
 	_back.visible = not bag
 	_back.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_material.texture = _asset(ART + ("parchment-fiber.webp" if bag else "leather-matte.webp"))
-	_surface_mat.set_shader_parameter("parchment", bag)
-	_sheet.add_theme_stylebox_override("panel", StyleBoxEmpty.new() if _material.texture != null else
-		_box(Color("#d2b685") if bag else Color("#172a25"), BROWN if bag else GOLD, 2, 8))
-	_material.modulate = Color.WHITE
+	# Leather is the substrate; the same engraved frame and contrast rules as combat sit above it.
+	_material.texture = _asset(ART + "leather-matte.webp")
+	_surface_mat.set_shader_parameter("parchment", false)
+	_sheet.add_theme_stylebox_override("panel", Art.skin("panel", 0))
+	_material.modulate = Color("#353825")
 	_header.texture = _glyph_texture("backpack" if bag else "armor")
-	_header.modulate = INK if bag else PALE
-	_title.text = ("БОЕВОЙ РЮКЗАК" if _combat_bag else "РЮКЗАК") if bag else "СНАРЯЖЕНИЕ"
+	_header.show()
+	_header.modulate = PALE
+	_title.text = ("Боевой рюкзак" if _combat_bag else "Рюкзак") if bag else "Снаряжение"
 	_switch.visible = not _combat_bag
-	_title_plate.visible = not bag and _title_plate.texture != null
-	_title.add_theme_color_override("font_color", INK if bag or _title_plate.visible else PALE)
-	var control_ink := Color("#4c3922") if bag else PALE
-	for control in [_switch, _close]:
-		control.add_theme_color_override("font_color", control_ink)
-		control.add_theme_color_override("font_hover_color", control_ink)
-		control.add_theme_color_override("font_pressed_color", control_ink)
-	_rule.color = Color("#6a4e2f79") if bag else Color("#bc9b5899")
+	_switch_marker.visible = not _combat_bag
+	_eyebrow.text = "СНАРЯЖЕНИЕ В БОЮ" if _combat_bag else "ВЕЩИ ПУТНИКА"
+	_title_plate.hide()
+	_rule.color = Color("#bc9b5899")
+	_wardrobe_frame.visible = not bag
 	_wardrobe_divider.visible = not bag
 	_connectors.visible = not bag
 	_connectors.queue_redraw()
 	_portrait.visible = not bag
 	_hero_halo.visible = not bag
 	_hero_ground.visible = not bag
-	_contents_plate.visible = not bag and _contents_plate.texture != null
+	_contents_plate.hide()
 	_contents.visible = not bag
-	_contents.add_theme_color_override("font_color", INK if _contents_plate.visible else PALE)
+	_contents.add_theme_color_override("font_color", GOLD)
 	for i in range(_tabs.size()):
 		_tabs[i].visible = bag
 		var marked := str(TABS[i][0]) == _category
 		_set_skin(_tabs[i], marked, "button")
 		var tab_label := _tabs[i].get_node("Caption") as Label
-		tab_label.add_theme_color_override("font_color", INK if marked else PALE)
-		(_tabs[i].get_node("ItemArt") as TextureRect).modulate = INK if marked else PALE
+		tab_label.add_theme_color_override("font_color", PALE)
+		(_tabs[i].get_node("ItemArt") as TextureRect).modulate = PALE
 	for i in range(_wear_slots.size()):
 		var s := _wear_slots[i]
 		var key := str(WEAR[i][0])
@@ -458,13 +485,13 @@ func _refresh() -> void:
 		count_label.visible = count > 1
 		s.disabled = item.is_empty()
 		s.tooltip_text = str(item.get("name", "Пустой слот"))
-	_prev.visible = pages > 1
-	_next.visible = pages > 1
+	_prev.visible = bag or pages > 1
+	_next.visible = bag or pages > 1
 	_prev.disabled = _page <= 0
 	_next.disabled = _page >= pages - 1
 	_page_count.visible = pages > 1
 	_page_count.text = "%d / %d" % [_page + 1, pages]
-	_page_count.add_theme_color_override("font_color", INK if bag else PALE)
+	_page_count.add_theme_color_override("font_color", PALE)
 	_refresh_detail()
 	_layout()
 
@@ -475,8 +502,11 @@ func _refresh_detail() -> void:
 	var entry := _selection()
 	var action := str(entry.get("action", ""))
 	var bag := _view == "bag"
-	_item_name.add_theme_color_override("font_color", INK if bag else PALE)
-	_item_detail.add_theme_color_override("font_color", Color("#574429") if bag else MUTED)
+	_detail_kicker.text = "ВЫБРАНО"
+	for slot: Array in WEAR:
+		if slot[0] == _selected_slot:
+			_detail_kicker.text = "ВЫБРАНО  /  " + String(slot[1]).to_upper()
+			break
 	_item_name.text = str(entry.get("name", "Пустой слот" if not _selected_slot.is_empty() else ""))
 	_item_detail.text = _notice if not _notice.is_empty() else str(entry.get("description", "Здесь пока ничего не надето." if not _selected_slot.is_empty() else ""))
 	_action.visible = bag or not entry.is_empty()
@@ -484,7 +514,7 @@ func _refresh_detail() -> void:
 	var default_labels := {"use": "Использовать", "equip": "Надеть", "unequip": "Снять"}
 	var caption := str(entry.get("action_label", default_labels.get(action, "Использовать")))
 	_action.text = caption
-	_action_caption.text = caption if not bag else caption.to_upper()
+	_action_caption.text = caption
 	var action_tint := MUTED if _action.disabled else PALE
 	_action_caption.add_theme_color_override("font_color", action_tint)
 	_action_mark.modulate = Color(0.7, 0.65, 0.55) if _action.disabled else Color.WHITE
@@ -609,28 +639,13 @@ func _button(caption := "", points := 15, parent: Control = null) -> Button:
 	return b
 
 
-func _quiet_button(button: Button) -> void:
-	button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
-	button.add_theme_stylebox_override("hover", _box(Color("#9b78462a"), Color("#8a623689"), 1, 5))
-	button.add_theme_stylebox_override("pressed", _box(Color("#9b78464a"), Color("#8a623689"), 1, 5))
-
-
 func _set_skin(button: Button, selected: bool, art: String) -> void:
 	var selection := button.get_node("SelectionFrame") as Panel
-	selection.visible = selected and art != "button"
-	if art == "button":
-		var base := Color("#e8cb8f") if selected else TEAL
-		var edge := Color("#8a6236") if selected else GOLD
-		button.add_theme_stylebox_override("normal", _box(base, edge, 1, 5))
-		button.add_theme_stylebox_override("hover", _box(base.lightened(0.10), edge, 2, 5))
-		button.add_theme_stylebox_override("pressed", _box(base.darkened(0.09), edge, 2, 5))
-		button.add_theme_stylebox_override("disabled", _box(Color("#2e342a"), BROWN, 1, 5))
-		return
-	var fallback := Color("#3d3021") if art == "slot_light" else TEAL
-	button.add_theme_stylebox_override("normal", _skin(art, fallback, selected, Color.WHITE))
-	button.add_theme_stylebox_override("hover", _skin(art, fallback.lightened(0.13), true, Color(1.12, 1.12, 1.12)))
-	button.add_theme_stylebox_override("pressed", _skin(art, fallback.darkened(0.12), true, Color(0.82, 0.87, 0.79)))
-	button.add_theme_stylebox_override("disabled", _skin(art, fallback.darkened(0.15), false, Color(0.77, 0.74, 0.66)))
+	selection.hide()
+	button.add_theme_stylebox_override("normal", Art.skin("chosen" if selected else "button", 0))
+	button.add_theme_stylebox_override("hover", Art.skin("chosen", 0))
+	button.add_theme_stylebox_override("pressed", Art.skin("cast", 0))
+	button.add_theme_stylebox_override("disabled", Art.skin("button" if art != "button" else "muted", 0))
 
 
 func _skin(art: String, color: Color, selected: bool, modulate: Color) -> StyleBox:
@@ -653,7 +668,7 @@ func _glyph_texture(key: String) -> Texture2D:
 
 
 func _action_background(tint: Color) -> StyleBox:
-	return _skin(ART + "action-frame.svg", TEAL, false, tint)
+	return Art.skin("cast" if tint.r >= 0.95 else ("chosen" if tint.r > 0.75 else "muted"), 3)
 
 
 func _set_icon(button: Button, key: String, as_glyph := false) -> void:

@@ -5,8 +5,10 @@ signal accepted
 signal flee_requested
 signal submitted(value: String)
 
-const BRICK := Color("#d28171")
-const PAPER := Color("#e6d3ac")
+const Chrome := preload("res://game/ui/engraved_story_chrome.gd")
+const BRICK := EngravedArenaStyle.RED
+const PAPER := EngravedArenaStyle.IVORY
+var _tag: Label
 var _heading: Label
 var _detail: Label
 var _choice: HBoxContainer
@@ -23,26 +25,29 @@ var _ready_to_accept := false
 
 
 func _ready() -> void:
-	add_theme_stylebox_override("panel", DungeonStyle.box(Color("#1b1719f7"), Color("#846249"), 12))
+	Chrome.panel(self, 13)
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	var contents := DungeonStyle.column(7)
+	var contents := DungeonStyle.column(6)
 	add_child(contents)
-	_heading = DungeonStyle.label("СТЫЧКА", 19, PAPER, true)
+	_tag = Chrome.caption("СТЫЧКА", BRICK)
+	contents.add_child(_tag)
+	_heading = EngravedArenaStyle.label("На вас напали", 23)
+	_heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	contents.add_child(_heading)
-	_detail = DungeonStyle.label("", 13, Color("#c1ab90"))
-	_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_detail = Chrome.prose("", EngravedArenaStyle.MUTED, 13)
 	contents.add_child(_detail)
+	contents.add_child(Chrome.divider())
 	_choice = HBoxContainer.new()
 	_choice.add_theme_constant_override("separation", 6)
 	contents.add_child(_choice)
-	_accept = DungeonStyle.button("Принять бой", 46, 15)
+	_accept = Chrome.button("Принять бой", true, 15, 46)
 	_accept.size_flags_horizontal = SIZE_EXPAND_FILL
 	_choice.add_child(_accept)
 	_accept.pressed.connect(func() -> void:
 		if _ready_to_accept:
 			_ready_to_accept = false
 			accepted.emit())
-	_flee = DungeonStyle.button("Сбежать", 46, 15)
+	_flee = Chrome.button("Сбежать", false, 15, 46)
 	_flee.size_flags_horizontal = SIZE_EXPAND_FILL
 	_choice.add_child(_flee)
 	_flee.pressed.connect(func() -> void:
@@ -51,7 +56,7 @@ func _ready() -> void:
 
 	_challenge = DungeonStyle.column(5)
 	contents.add_child(_challenge)
-	_equation = DungeonStyle.label("", 24, PAPER, true)
+	_equation = EngravedArenaStyle.label("", 25)
 	_equation.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_challenge.add_child(_equation)
 	var timing := HBoxContainer.new()
@@ -60,7 +65,7 @@ func _ready() -> void:
 	_bar.size_flags_horizontal = SIZE_EXPAND_FILL
 	_bar.size_flags_vertical = SIZE_SHRINK_CENTER
 	timing.add_child(_bar)
-	_clock = DungeonStyle.label("", 13, BRICK)
+	_clock = EngravedArenaStyle.label("", 13, BRICK)
 	timing.add_child(_clock)
 
 	var input_row := HBoxContainer.new()
@@ -69,17 +74,21 @@ func _ready() -> void:
 	_entry.placeholder_text = "Ответ"
 	_entry.max_length = 9
 	_entry.virtual_keyboard_enabled = false
+	_entry.custom_minimum_size.y = 44
+	_entry.add_theme_stylebox_override("normal", EngravedArenaStyle.skin("button", 7))
 	_entry.size_flags_horizontal = SIZE_EXPAND_FILL
 	input_row.add_child(_entry)
-	_submit = DungeonStyle.button("Ответить", 36, 14)
+	_submit = Chrome.button("Ответить", true, 14)
 	input_row.add_child(_submit)
 	_submit.pressed.connect(_answer)
 	_entry.text_submitted.connect(func(_value: String) -> void: _answer())
 	var keys := GridContainer.new()
+	keys.add_theme_constant_override("h_separation", 5)
+	keys.add_theme_constant_override("v_separation", 5)
 	keys.columns = 6
 	_challenge.add_child(keys)
 	for label: String in ["1", "2", "3", "4", "5", "⌫", "6", "7", "8", "9", "0"]:
-		var key := DungeonStyle.button(label, 36, 15)
+		var key := Chrome.button(label, false, 15)
 		key.size_flags_horizontal = SIZE_EXPAND_FILL
 		keys.add_child(key)
 		key.pressed.connect(_key.bind(label))
@@ -90,7 +99,8 @@ func _ready() -> void:
 func present(encounter: FieldEncounter) -> void:
 	_trial = null
 	_ready_to_accept = false
-	_heading.text = "ВЫ НАПАЛИ" if encounter.player_initiated else "НА ВАС НАПАЛИ"
+	_tag.text = "СТЫЧКА  /  ВХОД В БОЙ" if encounter.player_initiated else "СТЫЧКА  /  ВНЕЗАПНОЕ НАПАДЕНИЕ"
+	_heading.text = "Вы напали" if encounter.player_initiated else "На вас напали"
 	_detail.text = "%d в бою · выносливость %d/%d" % [encounter.roster.size(), encounter.stamina_left(),
 		encounter._world.player.field_stamina_max()]
 	_choice.visible = not encounter.player_initiated
@@ -115,7 +125,8 @@ func enable_choices(encounter: FieldEncounter) -> void:
 
 func present_trial(encounter: FieldEncounter) -> void:
 	_trial = encounter.trial
-	_heading.text = "ВЫРВАТЬСЯ ИЗ БОЯ"
+	_tag.text = "СТЫЧКА  /  ПРОВЕРКА"
+	_heading.text = "Вырваться из боя"
 	_detail.text = "Попытка уже потратила силы. Осталось %d/%d." % [encounter.stamina_left(),
 		encounter._world.player.field_stamina_max()]
 	_choice.hide()

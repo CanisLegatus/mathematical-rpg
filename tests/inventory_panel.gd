@@ -38,10 +38,11 @@ func _run() -> void:
 	_check(panel._slots[0].get_node("Count").text == "2", "stack displays count on the slot")
 	_check(panel._slots[0].size.x >= 44 and panel._slots[0].size.y >= 44, "portrait items have large hit targets")
 	_check(panel._material.texture != null and panel._header.texture != null
-		and panel._slots[0].get_node("ItemArt").texture != null, "production parchment, header and inventory art load")
-	_check(panel._material.texture.get_width() >= 1024 and panel._material.texture.get_height() >= 1536
-		and panel._surface_mat.get_shader_parameter("parchment"),
-		"Portrait paper is a high-resolution texture separate from the silhouette")
+		and panel._slots[0].get_node("ItemArt").texture != null, "engraved materials, header and inventory art load")
+	_check(panel._sheet.get_theme_stylebox("panel") is StyleBoxTexture
+		and not panel._surface_mat.get_shader_parameter("parchment")
+		and panel._switch_marker.visible and panel._switch_marker.text == "Предметы",
+		"inventory uses the common engraved frame and shows both pages")
 	_click(viewport, panel._slots[0])
 	_check(panel._item_name.text == "Полевая аптечка" and panel._action.visible, "actual UI click selects item and shows Use")
 	_click(viewport, panel._action)
