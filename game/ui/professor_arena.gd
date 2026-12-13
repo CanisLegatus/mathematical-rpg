@@ -11,6 +11,7 @@ const MUTED := Color("#c1b6a6")
 const BLUE := Color("#99d3f0")
 const EDGE := Color("#80613e")
 const OPENING := "«Начинайте. Мне любопытно, где вы ошибётесь»."
+const Engraving = preload("res://game/ui/engraved_arena_style.gd")
 const BG := "res://assets/professor/arena_background.jpg"
 enum SkeletonBackdrop { CORRIDOR, HALL, CRYPT }
 const SKELETON_BACKDROPS := [
@@ -31,6 +32,13 @@ const MAX_CROWD := ShieldSkeletonDuel.MAX_OPPONENTS
 const SPECTATOR_SHADER: Shader = preload("res://game/ui/combat_spectator.gdshader")
 const DAMAGE_LENS: Shader = preload("res://game/ui/professor_damage_lens.gdshader")
 
+var _engraved: EngravedCombatHUD
+var _resources: Control
+var _telemetry: CombatGroundTelemetry
+var _healing_slot := BattleInitiative.PLAYER
+var _roster: PopupMenu
+var _ground_due := 0.0
+var _ground_roster: Array[Dictionary] = []
 var _duel: ProfessorDuel
 var _root: VBoxContainer
 var _stage: Control
@@ -150,39 +158,50 @@ var _feedback: Control
 var _player_shadow: Polygon2D
 var _playing := false
 var _session := 0
-var _chrome_scale := 1.0
 
 
 func _ready() -> void:
 	hide()
 	theme = DungeonStyle.make_theme()
-	var base := DungeonStyle.shade(Color("#0d1118"))
+	var base := DungeonStyle.shade(Engraving.INK)
 	add_child(base)
 	base.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 
-	_root = DungeonStyle.column(8)
+	_root = DungeonStyle.column(5)
 	add_child(_root)
 	_root.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
-	_root.offset_left = 12
-	_root.offset_right = -12
-	_root.offset_top = 10
-	_root.offset_bottom = -10
+	_root.offset_left = 8
+	_root.offset_right = -8
+	_root.offset_top = 6
+	_root.offset_bottom = -7
 	_root.mouse_filter = MOUSE_FILTER_IGNORE
 
 	var heading := HBoxContainer.new()
 	heading.add_theme_constant_override("separation", 6)
 	_root.add_child(heading)
-	_venue = DungeonStyle.label("СТАРАЯ ЗАСТАВА", 11, MUTED)
-	_venue.size_flags_horizontal = SIZE_EXPAND_FILL
+	_venue = DungeonStyle.label("", 11, MUTED)
+	_venue.hide()
 	heading.add_child(_venue)
-	var nameplate := _pill("СПАРРИНГ", 15, GOLD, EDGE)
-	nameplate.size_flags_horizontal = SIZE_EXPAND_FILL
-	heading.add_child(nameplate)
-	_nameplate = nameplate.get_child(0) as Label
-	_round = DungeonStyle.label("", 12, GOLD)
-	_round.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_round.size_flags_horizontal = SIZE_EXPAND_FILL
-	heading.add_child(_round)
+	_nameplate = DungeonStyle.label("", 11, MUTED)
+	_nameplate.hide()
+	heading.add_child(_nameplate)
+	_turn_rail = CombatPortraitRail.new()
+	_turn_rail.size_flags_horizontal = SIZE_EXPAND_FILL
+	heading.add_child(_turn_rail)
+	var round_frame := PanelContainer.new()
+	round_frame.add_theme_stylebox_override("panel", Engraving.skin("button", 5))
+	round_frame.custom_minimum_size = Vector2(76, 52)
+	round_frame.size_flags_vertical = SIZE_SHRINK_CENTER
+	heading.add_child(round_frame)
+	var round_lines := DungeonStyle.column(-4)
+	round_frame.add_child(round_lines)
+	var round_title := Engraving.label("РАУНД", 12, Engraving.GOLD)
+	round_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	round_lines.add_child(round_title)
+	_round = Engraving.label("01", 25, Engraving.GOLD)
+	_round.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_round.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	round_lines.add_child(_round)
 	_combat_backpack = _button("", GOLD)
 	_combat_backpack.name = "CombatBackpack"
 	_combat_backpack.custom_minimum_size.x = 48
@@ -193,19 +212,20 @@ func _ready() -> void:
 	_combat_backpack.tooltip_text = "Боевой рюкзак (I)"
 	_combat_backpack.focus_mode = Control.FOCUS_NONE
 	_combat_backpack.pressed.connect(func() -> void: combat_inventory_requested.emit())
-	heading.add_child(_combat_backpack)
 	_combat_backpack.hide()
 
 	var fighters := HBoxContainer.new()
 	fighters.add_theme_constant_override("separation", 7)
 	_root.add_child(fighters)
+	fighters.hide()
+	fighters.add_child(_combat_backpack)
 	_left = _fighter(fighters, "Путник", Color("#7db7bc"))
 	_right = _fighter(fighters, "Профессор Жульбэн", Color("#d48466"))
 	_friendly_strip = HFlowContainer.new()
 	_friendly_strip.add_theme_constant_override("h_separation", 6)
 	_friendly_strip.add_theme_constant_override("v_separation", 4)
 	_friendly_strip.mouse_filter = MOUSE_FILTER_IGNORE
-	_root.add_child(_friendly_strip)
+	fighters.add_child(_friendly_strip)
 	_friendly_strip.hide()
 	var roster := _pill("", 12, BLUE, Color("#42626b"))
 	roster.mouse_filter = MOUSE_FILTER_IGNORE
@@ -213,7 +233,7 @@ func _ready() -> void:
 	_friendly_summary = roster.get_child(0) as Label
 	_target_row = HBoxContainer.new()
 	_target_row.add_theme_constant_override("separation", 5)
-	_root.add_child(_target_row)
+	fighters.add_child(_target_row)
 	for slot in range(3):
 		var button := Button.new()
 		button.custom_minimum_size.y = 42.0
@@ -224,8 +244,6 @@ func _ready() -> void:
 		_target_row.add_child(button)
 		_target_buttons.append(button)
 	_target_row.hide()
-	_turn_rail = CombatPortraitRail.new()
-	_root.add_child(_turn_rail)
 
 	var body := HBoxContainer.new()
 	body.add_theme_constant_override("separation", 8)
@@ -233,9 +251,9 @@ func _ready() -> void:
 	_root.add_child(body)
 
 	var stage_panel := PanelContainer.new()
-	stage_panel.add_theme_stylebox_override("panel", _panel(Color("#252b31"), EDGE, 2))
+	stage_panel.add_theme_stylebox_override("panel", Engraving.frame("panel", 1))
 	_stage = Control.new()
-	_stage.custom_minimum_size = Vector2(220, 180)
+	_stage.custom_minimum_size = Vector2(190, 160)
 	_stage.size_flags_horizontal = SIZE_EXPAND_FILL
 	_stage.size_flags_vertical = SIZE_EXPAND_FILL
 	_stage.clip_contents = true
@@ -248,19 +266,25 @@ func _ready() -> void:
 	_build_stage()
 
 	_actions_panel = PanelContainer.new()
-	_actions_panel.add_theme_stylebox_override("panel", _panel(Color("#171d26"), EDGE, 10))
+	var clear := StyleBoxEmpty.new()
+	for side in [SIDE_LEFT, SIDE_RIGHT, SIDE_TOP, SIDE_BOTTOM]:
+		clear.set_content_margin(side, 0)
+	_actions_panel.add_theme_stylebox_override("panel", clear)
 	_actions_panel.size_flags_horizontal = SIZE_EXPAND_FILL
+	_engraved = EngravedCombatHUD.new()
+	_resources = _engraved.create_resources()
+	_root.add_child(_resources)
 	_root.add_child(_actions_panel)
-	var controls := DungeonStyle.column(7)
+	var controls := DungeonStyle.column(4)
 	_actions_panel.add_child(controls)
-	_status = DungeonStyle.label("", 15, BLUE, true)
+	_status = Engraving.label("", 14, Engraving.GOLD)
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	controls.add_child(_status)
-	_result = DungeonStyle.label("", 13, PAPER)
+	_result = Engraving.label("", 11, Engraving.MUTED)
 	_result.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_result.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_result.custom_minimum_size.y = 36
+	_result.custom_minimum_size.y = 17
 	_result.max_lines_visible = 2
 	controls.add_child(_result)
 	_action_grid = DungeonStyle.column(5)
@@ -271,6 +295,27 @@ func _ready() -> void:
 	_add_action(ProfessorDuel.Action.STRIKE, "Удар", "Выносливость · физический урон без задачи", Color("#b56c50"))
 	_add_action(ProfessorDuel.Action.BLOCK, "Защита", "Вместо атаки: блок и повышенный шанс уворота. В конце обмена вернётся до 5 выносливости.", Color("#728b8d"))
 	_add_action(ProfessorDuel.Action.CAST, "Исчисление", "Математическое заклинание · задача", Color("#6096bb"))
+	# Keep the keyboard/quick-cast wiring available; portrait controls no longer
+	# require a native popup before selecting a spell and its recipient.
+	_physical_actions.get_parent().remove_child(_physical_actions)
+	(_buttons[ProfessorDuel.Action.CAST] as Control).get_parent().hide()
+	_action_grid.add_child(_engraved)
+	_engraved.setup(_physical_actions)
+	_engraved.illustrate_physical(_buttons[ProfessorDuel.Action.STRIKE], _buttons[ProfessorDuel.Action.BLOCK])
+	_engraved.selected.connect(_select_engraved_spell)
+	_engraved.cast_requested.connect(_cast_engraved)
+	_engraved.roster_requested.connect(_show_engraved_roster)
+	_engraved.mode_changed.connect(_refresh_engraved_choice)
+	_roster = PopupMenu.new()
+	_roster.name = "BattleRoster"
+	_roster.add_theme_stylebox_override("panel", Engraving.frame("panel", 7))
+	_roster.add_theme_stylebox_override("hover", Engraving.frame("chosen", 3))
+	_roster.add_theme_font_override("font", Engraving.SERIF)
+	_roster.add_theme_color_override("font_color", Engraving.IVORY)
+	_roster.add_theme_color_override("font_disabled_color", Engraving.MUTED)
+	_roster.id_pressed.connect(_select_roster_slot)
+	add_child(_roster)
+
 
 	_spell_menu = PopupMenu.new()
 	_spell_menu.name = "QuickSpellMenu"
@@ -283,7 +328,7 @@ func _ready() -> void:
 
 	_question_box = DungeonStyle.column(5)
 	controls.add_child(_question_box)
-	_question = DungeonStyle.label("", 23, PAPER, true)
+	_question = Engraving.label("", 27)
 	_question.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_question.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_question_box.add_child(_question)
@@ -324,7 +369,8 @@ func _ready() -> void:
 	_answer.placeholder_text = "Ответ"
 	_answer.virtual_keyboard_enabled = false
 	_answer.size_flags_horizontal = SIZE_EXPAND_FILL
-	_answer.custom_minimum_size.y = 42
+	_answer.custom_minimum_size.y = 39
+	_answer.add_theme_stylebox_override("normal", Engraving.frame("button", 5))
 	_answer.max_length = 9
 	_answer.alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_answer.text_submitted.connect(_send_answer)
@@ -386,6 +432,11 @@ func _build_stage() -> void:
 		_scene.add_child(marker)
 		marker.hide()
 		_stack_markers.append(marker)
+	_telemetry = CombatGroundTelemetry.new()
+	_telemetry.mouse_filter = MOUSE_FILTER_IGNORE
+	_telemetry.z_index = 7
+	_scene.add_child(_telemetry)
+	_telemetry.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	_knowledge_fx = KnowledgeSpellFX.new()
 	_knowledge_fx.name = "KnowledgeSpellFX"
 	_knowledge_fx.z_index = 12
@@ -480,7 +531,7 @@ func _add_friendly_rig() -> void:
 	hp.z_index = 7
 	for style: StringName in [&"background", &"fill"]:
 		var ink := StyleBoxFlat.new()
-		ink.bg_color = Color("#192833") if style == &"background" else Color("#8ec1bf")
+		ink.bg_color = Color("#192833") if style == &"background" else Engraving.GREEN
 		ink.set_corner_radius_all(2)
 		hp.add_theme_stylebox_override(style, ink)
 	_scene.add_child(hp)
@@ -787,20 +838,27 @@ func _set_turn_horizon(slots: Array) -> void:
 		for i in encounter.friendly_actors.size():
 			if not encounter.friendly_actors[i].art_id.is_empty():
 				custom[BattleInitiative.friendly_slot(i)] = encounter.friendly_actors[i].art_id
-	_turn_rail.show_horizon(slots, kinds, custom)
+	var health := {}
+	if _duel != null:
+		for option: Dictionary in _duel.healing_targets():
+			health[option["slot"]] = float(option["hp"]) / maxi(1, option["cap"])
+	_turn_rail.show_horizon(slots, kinds, custom, health)
 
 
 func _sync_turn_horizon() -> void:
-	if _skeleton_mode and (_duel as ShieldSkeletonDuel).initiative_enabled and not _is_finished():
+	if _is_finished():
+		_set_turn_horizon([])
+	elif _skeleton_mode and (_duel as ShieldSkeletonDuel).initiative_enabled:
 		_set_turn_horizon((_duel as ShieldSkeletonDuel).upcoming_turns())
 	else:
-		_set_turn_horizon([])
+		_set_turn_horizon([BattleInitiative.PLAYER, 0])
 
 
 func _responsive(body: HBoxContainer, stage_panel: PanelContainer) -> void:
 	var landscape := size.x > size.y * 1.16 and size.x >= 620.0
 	# An answer and its reaction prompt must not vertical-jump the rendered arena.
-	_actions_panel.custom_minimum_size.y = 0.0 if landscape else 321.0
+	_actions_panel.custom_minimum_size.y = 0.0 if landscape else (315.0 if size.y < 760.0 else 365.0)
+	_resources.custom_minimum_size.y = 0
 	if landscape and _actions_panel.get_parent() != body:
 		_actions_panel.reparent(body, false)
 		_actions_panel.custom_minimum_size.x = 375.0
@@ -810,26 +868,8 @@ func _responsive(body: HBoxContainer, stage_panel: PanelContainer) -> void:
 		_actions_panel.reparent(_root, false)
 		_actions_panel.custom_minimum_size.x = 0.0
 		_actions_panel.size_flags_horizontal = SIZE_EXPAND_FILL
-	var scale_now := 1.45 if landscape else 1.0
-	if not is_equal_approx(scale_now, _chrome_scale):
-		_chrome_scale = scale_now
-		_scale_chrome(_root, scale_now)
-
-
-func _scale_chrome(node: Node, factor: float) -> void:
-	if node == _stage:
-		return
-	if node is Label or node is Button or node is LineEdit or node is ProgressBar:
-		var control := node as Control
-		if not control.has_meta(&"portrait_min"):
-			control.set_meta(&"portrait_min", control.custom_minimum_size)
-			control.set_meta(&"portrait_font", control.get_theme_font_size("font_size"))
-		var portrait_min: Vector2 = control.get_meta(&"portrait_min")
-		var portrait_font: int = control.get_meta(&"portrait_font")
-		control.custom_minimum_size = portrait_min * factor
-		control.add_theme_font_size_override("font_size", roundi(portrait_font * factor))
-	for child: Node in node.get_children():
-		_scale_chrome(child, factor)
+	_engraved.compact(landscape, size.x, size.y)
+	_turn_rail._fit()
 
 
 func _layout_stage() -> void:
@@ -846,11 +886,7 @@ func _layout_stage() -> void:
 	var crowded := _friendly_hp.size() > 2 or _is_massive()
 	# One shared display unit for the entire tableau. A narrower viewport or
 	# crowded roster can shrink the whole cast, never one side or one sprite.
-	var usable_height := h
-	# A hidden target selector frees HUD space, not physical metres in
-	# the arena. Keep the same zoom in solo and ordinary group encounters.
-	if _skeleton_mode and (not group or _is_massive()):
-		usable_height -= _target_buttons[0].get_combined_minimum_size().y + _root.get_theme_constant("separation")
+	var usable_height := h  # The target selector no longer reserves different space by encounter.
 	var width_share := 0.26 if crowded else 0.38
 	var fighter_height := maxf(1.0, minf(usable_height * 0.52, w * width_share))
 	_hero.size = WoodcutHeroAnimator.box_for_stature(fighter_height)
@@ -1142,12 +1178,9 @@ static func _pill(message: String, font_size: int, color: Color, border: Color) 
 
 
 static func _button(title: String, accent: Color) -> Button:
-	var btn := DungeonStyle.button(title, 42, 13)
-	btn.add_theme_stylebox_override("normal", _panel(Color("#202a34"), accent.darkened(0.16), 5))
-	btn.add_theme_stylebox_override("hover", _panel(Color("#31404d"), accent, 5))
-	btn.add_theme_stylebox_override("pressed", _panel(Color("#172a34"), accent.lightened(0.18), 5))
-	btn.add_theme_stylebox_override("disabled", _panel(Color("#191d25"), Color("#363843"), 5))
-	btn.add_theme_color_override("font_disabled_color", Color("#918b82"))
+	var btn := DungeonStyle.button(title, 38, 13)
+	Engraving.button(btn, false, false, 14)
+	btn.add_theme_color_override("font_focus_color", accent.lightened(0.4))
 	return btn
 
 
@@ -1184,7 +1217,7 @@ func _is_group() -> bool:
 
 
 func _pick_stage_target(event: InputEvent) -> void:
-	if _duel == null or _playing or _combat_inventory_open or not _is_group() or _duel.phase != ProfessorDuel.Phase.CHOOSE:
+	if not _active_choice():
 		return
 	var pointer := Vector2.ZERO
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
@@ -1199,7 +1232,7 @@ func _pick_stage_target(event: InputEvent) -> void:
 	_last_target_tap_at = now
 	_last_target_tap = pointer
 	var local_point := (pointer - _scene.position) / _scene.scale
-	if _stage_target_at(local_point):
+	if _pick_engraved_heal(local_point) or _stage_target_at(local_point):
 		_stage.accept_event()
 
 
@@ -1272,7 +1305,7 @@ func _refresh_targets() -> void:
 			button.visible = show_slot and not massive
 		var is_fanned := _fan_stack >= 0 and massive and _stack_of(slot) == _fan_stack if show_slot else false
 		var exposed := show_slot and not _playing and (_duel as ShieldSkeletonDuel).exposed_at(slot)
-		_target_badges[slot].visible = show_slot and _slot_hp[slot] > 0 and (not massive or is_fanned or slot == _display_slot or _slot_charge[slot] or exposed)
+		_target_badges[slot].visible = show_slot and _slot_hp[slot] > 0 and (is_fanned or _slot_charge[slot] or exposed)
 		if not show_slot:
 			continue
 		var hp := _slot_hp[slot]
@@ -1299,6 +1332,10 @@ func present(duel: ProfessorDuel, backdrop := SkeletonBackdrop.CRYPT) -> void:
 	_session += 1
 	_playing = false
 	_duel = duel
+	_ground_roster.clear()
+	_ground_due = 0.0
+	_healing_slot = BattleInitiative.PLAYER
+	_engraved.reset(duel)
 	_combat_inventory_open = false
 	_skeleton_mode = duel is ShieldSkeletonDuel
 	_configure_friendlies(duel)
@@ -1375,12 +1412,12 @@ func _update() -> void:
 	if not _playing:
 		_sync_turn_horizon()
 		_refresh_friendly_badges()
-		_round.text = "РАУНД %02d" % _duel.round_number
+		_round.text = "%02d" % _duel.round_number
 		_set_stance(_duel.player_guarding, _duel.professor_guarding, _duel.professor_charged)
 		_sync_meters()
 		_result.text = _upper_result
 	_action_grid.visible = not composing and not ended
-	# Reserve the header space during reactions and playback so the scene cannot jump.
+	# Inventory is reachable through the List menu, not an extra header badge.
 	_combat_backpack.visible = _duel.combat_inventory_available()
 	_combat_backpack.disabled = not choosing or not _duel.can_open_combat_inventory()
 	for action: int in _buttons:
@@ -1396,6 +1433,9 @@ func _update() -> void:
 	if not choosing:
 		_spell_menu.hide()
 		_heal_menu.hide()
+		_roster.hide()
+	if not composing:
+		_engraved.clock(false)
 	_question_box.visible = composing
 	_clock_row.visible = question or reacting
 	_clock_split.visible = reacting
@@ -1404,7 +1444,8 @@ func _update() -> void:
 	_send.disabled = not (question or reacting)
 	for key: Button in _keypad_grid.get_children():
 		key.disabled = not (question or reacting)
-	_result.visible = not composing
+	_status.visible = composing or ended
+	_result.visible = ended
 	if question or reacting:
 		_question.text = _duel.question_prompt
 	if not _incoming.is_empty():
@@ -1451,6 +1492,9 @@ func _update() -> void:
 
 	if choosing and _skeleton_mode and (_duel as ShieldSkeletonDuel).guard_returned_without_attack():
 		_result.text = "Защита принята. По инициативе у тебя ещё ход; противник пока не атаковал."
+	_refresh_engraved_choice()
+	if not _playing:
+		_ground_roster = _duel.healing_targets()
 
 
 func _set_stance(player_guarding: bool, professor_guarding: bool, professor_charged: bool) -> void:
@@ -1494,6 +1538,7 @@ func _set_meter(meter: Dictionary, amount: int, maximum: int, cap := -1) -> void
 	if limit < maximum:
 		var reason := "Исчисление заблокировано" if meter.get("arcane", false) else "Тяжёлые ранения"
 		detail.tooltip_text = "%s: −%d к максимуму" % [reason, maximum - limit]
+	_engraved.resources([_left["hp"]["amount"], _left["stamina"]["amount"], _left["calc"]["amount"]])
 
 
 func _change_visible_hp(actor: String, amount: int) -> void:
@@ -1616,6 +1661,7 @@ func _update_clock(remaining_ms: int) -> void:
 	_clock_fill.bg_color = tone
 	_clock_readout.text = "%.1f с" % (ceilf(float(maxi(0, remaining_ms)) / 100.0) / 10.0)
 	_clock_readout.add_theme_color_override("font_color", tone)
+	_engraved.clock(true, ratio, _clock_readout.text, tone)
 
 
 func _send_answer(value: String) -> void:
@@ -1693,6 +1739,10 @@ func _process(delta: float) -> void:
 			marker.position = Vector2(leader.position.x + leader.size.x * 0.55 - marker.size.x * 0.5,
 				leader.position.y + leader.size.y * 0.99)
 			marker.show()
+	_ground_due -= delta
+	if _ground_due <= 0.0:
+		_ground_due = 1.0 / 30.0
+		_sync_ground_telemetry()
 	_apply_camera(delta)
 
 
@@ -3177,7 +3227,7 @@ func _reset_visuals() -> void:
 func _float_feedback(caption: String, anchor: float, color: Color, world_pin := Vector2.INF) -> void:
 	if caption.is_empty():
 		return
-	var marker := DungeonStyle.label(caption, roundi(22.0 * _chrome_scale), color, true)
+	var marker := DungeonStyle.label(caption, 22, color, true)
 	marker.add_theme_color_override("font_outline_color", Color("#151219"))
 	marker.add_theme_constant_override("outline_size", 6)
 	marker.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -3222,3 +3272,144 @@ func _leave() -> void:
 	_reset_visuals()
 	hide()
 	closed.emit()
+
+func _refresh_engraved_choice() -> void:
+	if _duel == null:
+		return
+	var title := "Путника"
+	var valid := false
+	for option: Dictionary in _duel.healing_targets():
+		if option["slot"] == _healing_slot:
+			valid = true
+			if _healing_slot != BattleInitiative.PLAYER:
+				title = String(option["title"])
+				title = {"Стражник": "стражника", "Капитан": "капитана"}.get(title, title)
+			break
+	if not valid:
+		_healing_slot = BattleInitiative.PLAYER
+	_engraved.update_choice(_duel, _active_choice(), title)
+	_engraved.set_defense_title((_buttons[ProfessorDuel.Action.BLOCK] as Button).text)
+	var urgent := _result.text.begins_with("Таран") or _result.text.begins_with("В хватке") or "контрудар" in _result.text
+	_engraved.status(_result.text, urgent or _playing)
+	var enemy: Label = _right["name"]
+	var health: Label = _right["hp"]["amount"]
+	var stance: Label = _right["stance"]
+	_engraved.opponent(enemy.text, health.text, stance.text)
+
+
+func _select_engraved_spell(spec: Dictionary) -> void:
+	if _active_choice() and _duel.select_spell_family(spec["id"], spec["tier"], true):
+		_update()
+
+
+func _cast_engraved() -> void:
+	if not _active_choice() or not _duel.spell_can_prepare(_duel.spell_family, _duel.spell_tier):
+		return
+	if _duel.spell_family == "heal" and not _duel.select_healing_target(_healing_slot):
+		_choose_healing_target()
+		return
+	_commit_action(ProfessorDuel.Action.CAST)
+
+
+func _show_engraved_roster() -> void:
+	if not _active_choice():
+		return
+	_roster.clear()
+	var healing := _engraved.magic and _engraved.category == "heal"
+	_roster.add_separator("Выбор цели лечения" if healing else "Бойцы · здоровье")
+	if _combat_backpack.visible:
+		_roster.add_item("Боевой рюкзак", 100)
+		_roster.set_item_metadata(_roster.item_count - 1, [])
+		_roster.set_item_disabled(_roster.item_count - 1, _combat_backpack.disabled)
+	var options := _duel.healing_targets()
+	for i in options.size():
+		var option: Dictionary = options[i]
+		var side := {"self": "Вы", "ally": "Союзник", "enemy": "Враг"}
+		_roster.add_item("%s · %s · %d/%d" % [side[option["side"]], option["title"], option["hp"], option["cap"]], i)
+		_roster.set_item_metadata(_roster.item_count - 1, [option["slot"], healing])
+		_roster.set_item_disabled(_roster.item_count - 1, not healing and (option["side"] != "enemy" or not _is_group()))
+	_open_combat_popup(_roster, _engraved._list, mini(390, 35 * options.size() + (55 if _combat_backpack.visible else 24)))
+
+
+func _select_roster_slot(id: int) -> void:
+	var i := _roster.get_item_index(id)
+	if not _active_choice() or i < 0:
+		return
+	if id == 100:
+		if _combat_backpack.visible and not _combat_backpack.disabled:
+			combat_inventory_requested.emit()
+		return
+	var data: Array = _roster.get_item_metadata(i)
+	if data[1]:
+		_healing_slot = data[0]
+		_refresh_engraved_choice()
+	elif data[0] >= 0:
+		_pick_target(data[0])
+
+
+func _pick_engraved_heal(point: Vector2) -> bool:
+	if not _engraved.magic or _engraved.category != "heal":
+		return false
+	var nearest := INF
+	var found := false
+	var slot := BattleInitiative.PLAYER
+	for option: Dictionary in _duel.healing_targets():
+		var figure := _figure_for_slot(option["slot"])
+		if figure == null or not figure.visible:
+			continue
+		var feet := _spell_feet(option["slot"])
+		var center := Vector2(feet.x, feet.y - 0.42 * figure.size.y)
+		var area := Rect2(center - figure.size * Vector2(0.31, 0.42), figure.size * Vector2(0.62, 0.87))
+		var distance := point.distance_squared_to(center)
+		if area.has_point(point) and distance < nearest:
+			found = true
+			nearest = distance
+			slot = option["slot"]
+	if found:
+		_healing_slot = slot
+		_refresh_engraved_choice()
+	return found
+
+
+func _figure_for_slot(slot: int) -> Control:
+	if slot == BattleInitiative.PLAYER:
+		return _hero
+	var f := BattleInitiative.friendly_index(slot)
+	if f >= 0:
+		return _friendly_rigs[f] if f < _friendly_rigs.size() else null
+	return _rigs[slot] if _skeleton_mode and slot >= 0 and slot < _rigs.size() else _professor
+
+
+func _sync_ground_telemetry() -> void:
+	var heal := not _playing and _engraved.magic and _engraved.category == "heal" and _duel.phase in [ProfessorDuel.Phase.CHOOSE, ProfessorDuel.Phase.QUESTION]
+	var options := _ground_roster
+	var items: Array[Dictionary] = []
+	for option: Dictionary in options:
+		var slot: int = option["slot"]
+		var art := _figure_for_slot(slot)
+		if art == null or not art.visible or art.modulate.a < 0.18:
+			continue
+		if slot >= 0 and _is_massive() and _fan_stack < 0 and slot != _display_slot:
+			var members := _stack_members(_stack_of(slot))
+			if members.is_empty() or members[-1] != slot:
+				continue
+		var feet := _spell_feet(slot)
+		var f := BattleInitiative.friendly_index(slot)
+		var hp := int(option["hp"])
+		if slot == BattleInitiative.PLAYER:
+			hp = int((_left["hp"]["bar"] as ProgressBar).value)
+		elif f >= 0 and f < _friendly_hp.size():
+			hp = _friendly_hp[f]
+		elif _is_group() and slot >= 0 and slot < _slot_hp.size():
+			hp = _slot_hp[slot]
+		elif slot >= 0:
+			hp = int((_right["hp"]["bar"] as ProgressBar).value)
+		var selected := (slot == _healing_slot if heal else slot == _display_slot and slot >= 0) and not _playing
+		if slot >= 0 and not heal and _engraved.magic and _duel.spell_family == "starfall" and _duel.phase == ProfessorDuel.Phase.CHOOSE:
+			selected = false
+		if _friendly_hp.size() > 2 and f >= 0 and not selected:
+			continue # This rank already has a visible stand-mounted meter.
+		items.append({"feet": feet, "width": clampf(art.size.x * 0.54, 18.0, 66.0), "top": art.position.y,
+			"friendly": slot < 0, "title": option["title"] if selected else "", "selected": selected,
+			"hp": hp, "max_hp": option["cap"]})
+	_telemetry.update_fighters(items)
